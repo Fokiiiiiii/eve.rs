@@ -1,4 +1,5 @@
 use super::*;
+use crate::drones::{DroneFlight, DroneWorkProfile};
 use crate::ship::ModuleSpec;
 use crate::world::{Body, Detail};
 
@@ -5516,22 +5517,73 @@ fn a_structure_in_a_state_that_disables_docking_refuses_the_ship() {
 }
 
 #[test]
-fn a_structure_takes_the_hulls_its_docks_are_for_and_no_bigger() {
-    // (structure type, ship group, is taken): Astrahus subcapital, Fortizar capital, Keepstar supercapital
-    let cases = [
-        (35_832, 27, true),
-        (35_832, 547, false),
-        (35_832, 30, false),
-        (35_833, 547, true),
-        (35_833, 30, false),
-        (35_834, 30, true),
+fn a_structure_takes_the_hulls_its_undock_points_allow() {
+    // The client's undock_point categories are the authoritative docking-size limit.
+    let mut cases = vec![
+        (35_832, 27, true), (35_832, 547, false), (35_832, 30, false),
+        (35_833, 547, true), (35_833, 30, false), (35_834, 30, true), (40_340, 30, true),
+        (35_827, 485, true), (35_827, 659, false),
+        (35_836, 883, true), (35_836, 547, false), (35_836, 5_120, false),
     ];
+    for type_id in [47_512, 47_513, 47_514, 47_515, 47_516] {
+        cases.extend([(type_id, 547, true), (type_id, 30, false)]);
+    }
     for (type_id, group, taken) in cases {
         let mut scene = near_the_structure(type_id, group, 111);
         let out = scene.command(SESSION, Command::Dock { station_id: STRUCTURE }, NOON);
         let refused = matches!(out.first(), Some(Out::Refused { reason: "SHIP_TOO_LARGE", .. }));
         assert_eq!(!refused, taken, "type {type_id}, group {group}: {out:?}");
     }
+}
+
+#[test]
+fn docking_leaves_active_drones_and_fighters_with_the_normal_departure_path() {
+    let mut scene = near_the_structure(35_834, 27, 111);
+    let mut drone = spec();
+    drone.ship_id = 9_988_400_001_950;
+    drone.character_id = 0;
+    drone.type_id = 2_454;
+    drone.category_id = 18;
+    drone.modules.clear();
+    let (drone_session, _) = scene
+        .launch_drone(
+            SESSION,
+            drone,
+            DroneFlight {
+                weapon: None,
+                graphic_id: 1_099,
+                orbit_distance: 700.0,
+                attack_range: 0.0,
+                cruise_fraction: 0.0,
+                work: DroneWorkProfile::default(),
+                effect: None,
+            },
+            NOON,
+        )
+        .unwrap();
+    let mut fighter = spec();
+    fighter.ship_id = 9_988_400_001_951;
+    fighter.type_id = 405;
+    fighter.name = "Templar".to_string();
+    fighter.modules.clear();
+    let (fighter_session, _) = scene.launch_fighter(SESSION, fighter, 1, 0.5, 2, NOON).unwrap();
+
+    let request = scene.command(SESSION, Command::Dock { station_id: STRUCTURE }, NOON);
+    assert!(matches!(request.last(), Some(Out::Accepted { session: SESSION, command: 4, .. })));
+    let ready = scene.poll(NOON + seconds(4));
+    assert!(matches!(ready.as_slice(), [Out::Accepted { command: DOCKING_READY_COMMAND, .. }]));
+    let completed = scene.command(
+        SESSION,
+        Command::DockingDecision { station_id: STRUCTURE, allowed: true },
+        NOON + seconds(4),
+    );
+
+    assert!(matches!(completed.iter().find(|out| matches!(out, Out::Docked { .. })), Some(Out::Docked { .. })));
+    assert!(!scene.contains(SESSION));
+    assert!(scene.contains(drone_session));
+    assert!(scene.contains(fighter_session));
+    assert_eq!(scene.controller_of_drone(drone_session), Some(0));
+    assert_eq!(scene.controller_of_drone(fighter_session), Some(0));
 }
 
 #[test]

@@ -13,7 +13,7 @@ public sealed record GmPilot(long CharacterId, ClientSession? Session);
 /// <summary>
 /// Where a relocation takes a pilot: a solar system, with the place in it (<see cref="Position"/> and <see cref="Direction"/>; null for the system's anchor).
 /// </summary>
-public sealed record GmDestination(int SolarSystemId, string SolarSystemName, IReadOnlyList<double>? Position = null, IReadOnlyList<double>? Direction = null, long? StationId = null);
+public sealed record GmDestination(int SolarSystemId, string SolarSystemName, IReadOnlyList<double>? Position = null, IReadOnlyList<double>? Direction = null, long? StationId = null, long? StructureId = null, double? StructureRadius = null);
 
 /// <summary>What the teleport commands need from the host: the names the game master gives, the pilots that are connected, and the relocation itself.</summary>
 public interface IGmRelocation
@@ -37,6 +37,8 @@ public interface IGmRelocation
     Task<GmDestination?> ItemPlaceAsync(ClientSession caller, long itemId, CancellationToken cancellationToken);
 
     Task<GmDestination?> StationAsync(long stationId, CancellationToken cancellationToken);
+
+    Task<GmDestination?> StructureAsync(long structureId, CancellationToken cancellationToken);
 
     /// <summary>Moves the session's pilot to the destination; null when it is there, else the words of the refusal.</summary>
     Task<string?> MoveAsync(ClientSession session, GmDestination destination, CancellationToken cancellationToken);
@@ -213,6 +215,8 @@ public sealed class TeleportCommands(
             return new GmDestination(system.Id, system.Name);
         if (long.TryParse(token, out var id) && await relocation.StationAsync(id, cancellationToken) is { } station)
             return station;
+        if (long.TryParse(token, out id) && await relocation.StructureAsync(id, cancellationToken) is { } structure)
+            return structure;
         if (await relocation.FindPilotAsync(token, cancellationToken) is { Session: { } other })
             return await relocation.PlaceOfAsync(other, cancellationToken);
         // a place in space needs a direction (the ship's nose): the simulation refuses one without

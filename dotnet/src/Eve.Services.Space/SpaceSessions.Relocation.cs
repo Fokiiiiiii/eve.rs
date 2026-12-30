@@ -36,7 +36,8 @@ public sealed partial class SpaceSessions
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, PendingDockedEntry> _pendingDockedEntries = new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ClientSession, SemaphoreSlim> _relocationGates = new();
 
-    private sealed record PendingStationTransfer(int System, long Station, string TimerKey);
+    private sealed record PendingDockableTransfer(int System, long LocationId, bool IsStructure,
+        IReadOnlyList<double>? Position, double? StructureRadius, string TimerKey);
     private static readonly TimeSpan UndockStationTransferTimeout = TimeSpan.FromSeconds(30);
     private long _undockStationTransferTimers;
 
@@ -45,6 +46,83 @@ public sealed partial class SpaceSessions
     {
         if (_stations.Get(stationId) is not { } station || station.SolarSystemId != solarSystemId)
             return "The requested station is invalid.";
+        if (!_pilots.ContainsKey((ulong)session.SessionId) && session.GetInt("stationid") == stationId) return null;
+        if (_pilots.TryGetValue((ulong)session.SessionId, out var pilot) && pilot.AwaitingUndockBind)
+            return await RelocateToDockableAsync(session, solarSystemId, station.Id, station.ConstellationId, station.RegionId,
+                expectedShipId, isStructure: false, position: [station.X, station.Y, station.Z], structureRadius: null, cancellationToken);
+
+        if (session.CharacterId is not { } characterId ||
+            await _ships.LoadAsync(characterId, cancellationToken) is not { } snapshot)
+            return "Active ship not found for this character.";
+        await _statics.EnsureTypesAsync([station.TypeId, snapshot.Ship.TypeId], cancellationToken);
+        var stationType = _statics.Type(station.TypeId);
+        var shipType = _statics.Type(snapshot.Ship.TypeId);
+        if (shipType is not null && shipType.PackagedVolume > station.MaxShipVolumeDockable)
+            return "This ship is too large for this station.";
+        if (stationType is null || shipType is null ||
+            !stationType.Attributes.TryGetValue(162, out var stationRadius) || !double.IsFinite(stationRadius) || stationRadius <= 0 ||
+            !shipType.Attributes.TryGetValue(162, out var shipRadius) || !double.IsFinite(shipRadius) || shipRadius <= 0 ||
+            SafeDockingPose([station.X, station.Y, station.Z], stationRadius, shipRadius) is not { } pose)
+            return "A safe docking position for this station is unavailable.";
+
+        var moved = await RelocateAsync(session, solarSystemId, pose.Position, pose.Direction, cancellationToken);
+        if (moved is not null) return moved;
+        return await RelocateToDockableAsync(session, solarSystemId, station.Id, station.ConstellationId, station.RegionId,
+            expectedShipId, isStructure: false, position: [station.X, station.Y, station.Z], structureRadius: null, cancellationToken);
+    }
+
+    public async Task<string?> RelocateToStructureAsync(ClientSession session, int solarSystemId, long structureId,
+        IReadOnlyList<double> position, double structureRadius, long expectedShipId, CancellationToken cancellationToken)
+    {
+        if (session.GetInt("structureid") == structureId) return null;
+        if (StructureExistsAsync is null || !await StructureExistsAsync(structureId, cancellationToken) ||
+            StructureDockingAllowedAsync is { } allowed && !await allowed(session.CharacterId ?? 0, structureId, cancellationToken) ||
+            _systems.Get(solarSystemId) is null)
+            return "The requested structure is invalid or docking access is denied.";
+        if (position.Count != 3 || position.Any(value => !double.IsFinite(value)) || !double.IsFinite(structureRadius) || structureRadius <= 0)
+            return "A safe docking position for the structure is unavailable.";
+
+        if (_pilots.TryGetValue((ulong)session.SessionId, out var pendingPilot) && pendingPilot.AwaitingUndockBind)
+            return await RelocateToDockableAsync(session, solarSystemId, structureId, 0, 0, expectedShipId, isStructure: true,
+                position: position, structureRadius: structureRadius, cancellationToken);
+
+        if (session.CharacterId is not { } characterId ||
+            await _ships.LoadAsync(characterId, cancellationToken) is not { } snapshot ||
+            _statics.Type(snapshot.Ship.TypeId) is not { } shipType ||
+            !shipType.Attributes.TryGetValue(162, out var shipRadius) || !double.IsFinite(shipRadius) || shipRadius <= 0)
+            return "A safe docking position for the structure is unavailable.";
+
+        if (SafeDockingPose(position, structureRadius, shipRadius) is not { } pose)
+            return "A safe docking position for the structure is unavailable.";
+        var moved = await RelocateAsync(session, solarSystemId, pose.Position, pose.Direction, cancellationToken);
+        if (moved is not null) return moved;
+        if (StructureExistsAsync is null || !await StructureExistsAsync(structureId, cancellationToken) ||
+            StructureDockingAllowedAsync is { } recheck && !await recheck(characterId, structureId, cancellationToken))
+            return "The requested structure is invalid or docking access is denied.";
+        return await RelocateToDockableAsync(session, solarSystemId, structureId, 0, 0, expectedShipId, isStructure: true,
+            position: position, structureRadius: structureRadius, cancellationToken);
+    }
+
+
+    private static (IReadOnlyList<double> Position, IReadOnlyList<double> Direction)? SafeDockingPose(
+        IReadOnlyList<double> center, double structureRadius, double shipRadius)
+    {
+        if (center.Count != 3 || center.Any(value => !double.IsFinite(value)) ||
+            !double.IsFinite(structureRadius) || structureRadius <= 0 || !double.IsFinite(shipRadius) || shipRadius <= 0)
+            return null;
+        var centerLength = Math.Sqrt(center.Sum(value => value * value));
+        var outward = centerLength > 0
+            ? center.Select(value => value / centerLength).ToArray()
+            : [1d, 0d, 0d];
+        var distance = structureRadius + shipRadius + 1_000d;
+        var position = center.Select((value, axis) => value + outward[axis] * distance).ToArray();
+        return (position, outward.Select(value => -value).ToArray());
+    }
+
+    private async Task<string?> RelocateToDockableAsync(ClientSession session, int solarSystemId, long locationId,
+        int constellationId, int regionId, long expectedShipId, bool isStructure, IReadOnlyList<double>? position,
+        double? structureRadius, CancellationToken cancellationToken)
+    {
         var id = (ulong)session.SessionId;
         var gate = _relocationGates.GetValue(session, _ => new SemaphoreSlim(1, 1));
         if (!await gate.WaitAsync(0, cancellationToken)) return "A space relocation is still being resolved.";
@@ -64,34 +142,49 @@ public sealed partial class SpaceSessions
                     return "The active pilot is no longer available.";
                 if (pilot.AwaitingUndockBind)
                 {
-                    if (pilot.StationAfterUndock is { } pending)
-                        pilot.StationAfterUndock = pending with { System = solarSystemId, Station = stationId };
+                    if (pilot.DockableAfterUndock is { } pending)
+                        pilot.DockableAfterUndock = pending with
+                        {
+                            System = solarSystemId, LocationId = locationId, IsStructure = isStructure,
+                            Position = position?.ToArray(), StructureRadius = structureRadius,
+                        };
                     else
                     {
-                        var key = $"space.station-after-undock:{Interlocked.Increment(ref _undockStationTransferTimers)}";
-                        pilot.StationAfterUndock = new PendingStationTransfer(solarSystemId, stationId, key);
+                        var key = $"space.dockable-after-undock:{Interlocked.Increment(ref _undockStationTransferTimers)}";
+                        pilot.DockableAfterUndock = new PendingDockableTransfer(solarSystemId, locationId, isStructure,
+                            position?.ToArray(), structureRadius, key);
                         _timers.Set(key, UndockStationTransferTimeout, () =>
                         {
-                            if (ClearStationAfterUndock(pilot, key) is not null && !session.IsClosed &&
+                            if (ClearDockableAfterUndock(pilot, key) is not null && !session.IsClosed &&
                                 _pilots.TryGetValue(id, out var current) && ReferenceEquals(current, pilot))
-                                NotifyStationTransferFailure(session, "Station transfer expired before the undock ballpark was ready.");
+                                NotifyStationTransferFailure(session, isStructure
+                                    ? "Structure transfer expired before the undock ballpark was ready."
+                                    : "Station transfer expired before the undock ballpark was ready.");
                         });
                     }
-                    return "Station transfer queued until the undock ballpark is ready.";
+                    return isStructure
+                        ? "Structure transfer queued until the undock ballpark is ready."
+                        : "Station transfer queued until the undock ballpark is ready.";
                 }
+            }
+            if (isStructure)
+            {
+                await DockStructureAsync(session, locationId, expectedShipId, cancellationToken);
+                return null;
             }
             if (Interlocked.CompareExchange(ref pilot.PublicMoveInFlight, 1, 0) != 0)
                 return "A space relocation is still being resolved.";
             try
             {
+                await RequestStationDockAsync(id, locationId, cancellationToken);
                 CommandReply condition;
                 try { condition = await _sim.CommandAsync(id, SimCommands.GetCondition, [], cancellationToken); }
                 catch (SimUnavailableException) { return "Space is not available right now. Try again in a moment."; }
                 if (!condition.Accepted || condition.Condition is null)
                     return "The ship condition could not be saved.";
-                await FinishDockingAsync(pilot, stationId, condition.Condition,
-                    (station.SolarSystemId, station.ConstellationId, station.RegionId));
-                if (session.GetInt("stationid") != stationId)
+                await FinishDockingAsync(pilot, locationId, condition.Condition,
+                    (solarSystemId, constellationId, regionId));
+                if (session.GetInt("stationid") != locationId)
                     return "The pilot could not be moved to the station.";
                 _sim.Leave(id, LeaveWhy.Jumped);
                 return null;
@@ -101,13 +194,13 @@ public sealed partial class SpaceSessions
         finally { gate.Release(); }
     }
 
-    private PendingStationTransfer? ClearStationAfterUndock(Pilot pilot, string? timerKey = null)
+    private PendingDockableTransfer? ClearDockableAfterUndock(Pilot pilot, string? timerKey = null)
     {
         lock (pilot)
         {
-            if (pilot.StationAfterUndock is not { } pending || (timerKey is not null && pending.TimerKey != timerKey))
+            if (pilot.DockableAfterUndock is not { } pending || (timerKey is not null && pending.TimerKey != timerKey))
                 return null;
-            pilot.StationAfterUndock = null;
+            pilot.DockableAfterUndock = null;
             _timers.Cancel(pending.TimerKey);
             return pending;
         }
@@ -115,11 +208,11 @@ public sealed partial class SpaceSessions
 
     private void CompleteUndockBind(Pilot pilot)
     {
-        PendingStationTransfer? destination;
+        PendingDockableTransfer? destination;
         lock (pilot)
         {
             pilot.AwaitingUndockBind = false;
-            destination = ClearStationAfterUndock(pilot);
+            destination = ClearDockableAfterUndock(pilot);
         }
         if (destination is null) return;
 
@@ -129,8 +222,12 @@ public sealed partial class SpaceSessions
             if (session.IsClosed || _dying.ContainsKey(pilot.ShipId) ||
                 !_pilots.TryGetValue((ulong)session.SessionId, out var current) || !ReferenceEquals(current, pilot))
                 return;
-            var failure = await RelocateToStationAsync(session, destination.System, destination.Station,
-                pilot.ShipId, CancellationToken.None);
+            var failure = destination.IsStructure
+                ? destination.Position is { } position && destination.StructureRadius is { } radius
+                    ? await RelocateToStructureAsync(session, destination.System, destination.LocationId, position, radius,
+                        pilot.ShipId, CancellationToken.None)
+                    : "A safe docking position for the structure is unavailable."
+                : await RelocateToStationAsync(session, destination.System, destination.LocationId, pilot.ShipId, CancellationToken.None);
             if (failure is not null)
                 NotifyStationTransferFailure(session, failure);
         });

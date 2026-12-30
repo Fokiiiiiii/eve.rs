@@ -211,6 +211,47 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
     internal async Task<bool> IsDeployedAsync(long structureId, CancellationToken cancellationToken) =>
         await ReadDeployedStructureAsync(structureId, cancellationToken) is not null;
 
+    internal async Task<int?> SolarSystemOfDeployedStructureAsync(long structureId, CancellationToken cancellationToken)
+    {
+        if (await ReadDeployedStructureAsync(structureId, cancellationToken) is not { } structure)
+            return null;
+        var solarSystemId = Positive(Integer(structure["solarSystemID"]));
+        return solarSystemId is > 0 and <= int.MaxValue ? (int)solarSystemId : null;
+    }
+
+    internal async Task<IReadOnlyList<double>?> PositionOfDeployedStructureAsync(long structureId, CancellationToken cancellationToken)
+    {
+        if (await ReadDeployedStructureAsync(structureId, cancellationToken) is not { } structure ||
+            structure["position"] is not JsonObject position)
+            return null;
+        return [Coordinate(position["x"]), Coordinate(position["y"]), Coordinate(position["z"])];
+
+        static double Coordinate(JsonNode? node) =>
+            double.TryParse(node?.ToString(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var value) && double.IsFinite(value) ? value : 0;
+    }
+
+
+    internal async Task<double?> RadiusOfDeployedStructureAsync(long structureId, CancellationToken cancellationToken)
+    {
+        if (await ReadDeployedStructureAsync(structureId, cancellationToken) is not { } structure)
+            return null;
+        var typeId = Positive(Integer(structure["typeID"]));
+        var typeRows = await sde.ReadAsync("typeDogma", [typeId], cancellationToken);
+        if (typeRows.SingleOrDefault() is not { } type || !type.Doc.TryGetProperty("dogmaAttributes", out var attributes) ||
+            attributes.ValueKind != JsonValueKind.Array)
+            return null;
+        foreach (var attribute in attributes.EnumerateArray())
+        {
+            if (!attribute.TryGetProperty("attributeID", out var id) || id.GetInt32() != 162 ||
+                !attribute.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Number)
+                continue;
+            var radius = value.GetDouble();
+            return double.IsFinite(radius) && radius > 0 ? radius : null;
+        }
+        return null;
+    }
+
     private async Task<JsonObject?> ReadDeployedStructureAsync(long structureId, CancellationToken cancellationToken)
     {
         if (structureId <= 0)

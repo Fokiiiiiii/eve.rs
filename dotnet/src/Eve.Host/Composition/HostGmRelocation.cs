@@ -61,13 +61,32 @@ internal sealed class HostGmRelocation(SpaceSessions space, SolarSystemCatalog s
     public Task<GmDestination?> StationAsync(long stationId, CancellationToken cancellationToken)
     {
         var station = stations.Get(stationId);
-        return Task.FromResult(station is null ? null : new GmDestination(station.SolarSystemId, station.SolarSystemName, StationId: station.Id));
+        return Task.FromResult(station is null ? null : new GmDestination(station.SolarSystemId, station.SolarSystemName,
+            [station.X, station.Y, station.Z], StationId: station.Id));
+    }
+
+    public async Task<GmDestination?> StructureAsync(long structureId, CancellationToken cancellationToken)
+    {
+        if (space.StructureSolarSystemAsync is not { } systemOf ||
+            await systemOf(structureId, cancellationToken) is not { } systemId || systems.Get(systemId) is not { } system ||
+            space.StructurePositionAsync is not { } positionOf ||
+            await positionOf(structureId, cancellationToken) is not { Count: 3 } position ||
+            space.StructureRadiusAsync is not { } radiusOf ||
+            await radiusOf(structureId, cancellationToken) is not { } radius)
+            return null;
+        return new GmDestination(systemId, system.Name, position, StructureId: structureId, StructureRadius: radius);
     }
 
     public Task<string?> MoveAsync(ClientSession session, GmDestination destination, CancellationToken cancellationToken) =>
         destination.StationId is { } stationId
-            ? session.GetInt("shipid") is { } shipId
-                ? space.RelocateToStationAsync(session, destination.SolarSystemId, stationId, shipId, cancellationToken)
+            ? session.GetInt("shipid") is { } stationShipId
+                ? space.RelocateToStationAsync(session, destination.SolarSystemId, stationId, stationShipId, cancellationToken)
                 : Task.FromResult<string?>("The session has no active ship.")
-            : space.RelocateAsync(session, destination.SolarSystemId, destination.Position, destination.Direction, cancellationToken);
+            : destination is { StructureId: { } structureId, Position: { } structurePosition, StructureRadius: { } structureRadius }
+                ? session.GetInt("shipid") is { } structureShipId
+                    ? space.RelocateToStructureAsync(session, destination.SolarSystemId, structureId, structurePosition, structureRadius, structureShipId, cancellationToken)
+                    : Task.FromResult<string?>("The session has no active ship.")
+                : destination.StructureId is not null
+                    ? Task.FromResult<string?>("The structure safe docking position is unavailable.")
+                    : space.RelocateAsync(session, destination.SolarSystemId, destination.Position, destination.Direction, cancellationToken);
 }

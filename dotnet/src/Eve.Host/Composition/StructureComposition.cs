@@ -537,6 +537,12 @@ internal sealed partial class CharacterServicesComposition
         if (spaceSessions is not null)
             spaceSessions.StructureExistsAsync = structureDirectoryReadModel.IsDeployedAsync;
         if (spaceSessions is not null)
+            spaceSessions.StructureSolarSystemAsync = structureDirectoryReadModel.SolarSystemOfDeployedStructureAsync;
+        if (spaceSessions is not null)
+            spaceSessions.StructurePositionAsync = structureDirectoryReadModel.PositionOfDeployedStructureAsync;
+        if (spaceSessions is not null)
+            spaceSessions.StructureRadiusAsync = structureDirectoryReadModel.RadiusOfDeployedStructureAsync;
+        if (spaceSessions is not null)
             spaceSessions.StructureDockingAllowedAsync = StructureDockingAllowedAsync;
         if (spaceSessions is not null)
         {

@@ -7,7 +7,8 @@ namespace Eve.Universe;
 public sealed record Station(
     long Id, int TypeId, string Name, long OwnerId, string OwnerName, long? FactionId, string FactionName, int OperationId, long OrbitId,
     int SolarSystemId, string SolarSystemName, int ConstellationId, string ConstellationName, int RegionId, string RegionName,
-    double Security, double ReprocessingStationsTake, int ReprocessingHangarFlag, double X = 0, double Y = 0, double Z = 0);
+    double Security, double ReprocessingStationsTake, int ReprocessingHangarFlag, double X = 0, double Y = 0, double Z = 0,
+    double MaxShipVolumeDockable = 50_000_000);
 
 /// <summary>The stations of the game, with the names the client shows, read from the static data.</summary>
 public sealed class StationCatalog
@@ -109,7 +110,8 @@ public sealed class StationCatalog
                 doc.TryGetProperty("orbitID", out var orbit) && orbit.ValueKind == JsonValueKind.Number ? orbit.GetInt64() : 0,
                 system, place.Name, place.Constellation, constellationName, place.Region, regionName, place.Security,
                 Number(doc, "reprocessingStationsTake"), (int)Number(doc, "reprocessingHangarFlag"),
-                PositionAxis(doc, "x"), PositionAxis(doc, "y"), PositionAxis(doc, "z")));
+                PositionAxis(doc, "x"), PositionAxis(doc, "y"), PositionAxis(doc, "z"),
+                Number(doc, "maxShipVolume") > 0 ? Number(doc, "maxShipVolume") : 50_000_000));
             servicesByStationId[row.Key] = operationData.Services;
         }
         return new StationCatalog(list, servicesByStationId);

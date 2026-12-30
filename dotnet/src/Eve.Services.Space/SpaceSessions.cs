@@ -106,7 +106,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public bool TetherRepairing;
         public bool BallparkBound;
         public bool AwaitingUndockBind;
-        public PendingStationTransfer? StationAfterUndock;
+        public PendingDockableTransfer? DockableAfterUndock;
         public TetherGeometry? TetherGeometry;
         public SemaphoreSlim TetherPolicyGate { get; } = new(1, 1);
         public int TetherPeriodicRefresh;
@@ -159,6 +159,12 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
     /// <summary>The persisted deployables used for force-field password matching.</summary>
     public PgDeployedStore? DeployedRecords { get; set; }
     public Func<long, CancellationToken, Task<bool>>? StructureExistsAsync { get; set; }
+
+    public Func<long, CancellationToken, Task<int?>>? StructureSolarSystemAsync { get; set; }
+
+    public Func<long, CancellationToken, Task<IReadOnlyList<double>?>>? StructurePositionAsync { get; set; }
+
+    public Func<long, CancellationToken, Task<double?>>? StructureRadiusAsync { get; set; }
 
     /// <summary>The fleet a character is in (its id), or null when it is in none: a command burst reaches the ships of its source's fleet (track C6).</summary>
     public Func<long, CancellationToken, Task<long?>>? FleetIdOfAsync { get; set; }
@@ -2184,7 +2190,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     private async Task OnSessionClosedAsync(ClientSession session)
     {
         if (_pilots.TryGetValue((ulong)session.SessionId, out var closing) && ReferenceEquals(closing.Session, session))
-            ClearStationAfterUndock(closing);
+            ClearDockableAfterUndock(closing);
         try { await EndStructureControlAsync(session, true, CancellationToken.None); }
         catch (Exception error) { _log?.Invoke($"structure control cleanup on disconnect failed: {error.Message}"); }
         finally { ForgetStructureObserver(session); }

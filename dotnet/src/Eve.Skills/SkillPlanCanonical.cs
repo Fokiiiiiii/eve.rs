@@ -26,10 +26,10 @@ public static class SkillPlanCanonical
             }
         }
 
-        var visiting = new HashSet<int>();
+        var absorbed = new HashSet<int>();
         void Absorb(int skillTypeId)
         {
-            if (!visiting.Add(skillTypeId))
+            if (!absorbed.Add(skillTypeId))
                 return;
             foreach (var need in catalog.Get(skillTypeId)?.Needs ?? [])
             {
@@ -40,13 +40,13 @@ public static class SkillPlanCanonical
                     target[need.TypeId] = level;
                 Absorb(need.TypeId);
             }
-            visiting.Remove(skillTypeId);
         }
         foreach (var skillTypeId in rootOrder)
             Absorb(skillTypeId);
 
         var ordered = new List<SkillPlanRequirement>();
-        var emitted = new HashSet<int>();
+        absorbed.Clear();
+        var emitted = absorbed;
         var emitting = new HashSet<int>();
         void Emit(int skillTypeId)
         {

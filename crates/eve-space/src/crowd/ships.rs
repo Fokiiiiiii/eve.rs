@@ -83,7 +83,21 @@ impl Scene {
     /// Bound clients that may still hold a wreck in their view, including a pilot waiting for its replacement capsule.
     pub(crate) fn wreck_view_sessions(&self) -> Vec<SessionId> {
         let mut sessions = self.view_sessions();
-        sessions.extend(self.widowed.iter().filter(|(_, widow)| widow.bound).map(|(session, _)| *session));
+        // A controlled structure may temporarily also be represented as a pilot.
+        if self.controlled_structures.iter().any(|(&session, observer)| {
+            observer.bound && self.pilots.get(&session).is_some_and(|pilot| pilot.bound)
+        }) {
+            let mut unique = BTreeSet::new();
+            sessions.retain(|session| unique.insert(*session));
+        }
+        // While controlling a structure, the prior bound ship view can remain in widowed.
+        // It is still one client; keep the widow only when no bound active view was listed.
+        sessions.extend(self.widowed.iter().filter_map(|(&session, widow)| {
+            (widow.bound
+                && !self.pilots.get(&session).is_some_and(|pilot| pilot.bound)
+                && !self.controlled_structures.get(&session).is_some_and(|observer| observer.bound))
+            .then_some(session)
+        }));
         sessions
     }
 

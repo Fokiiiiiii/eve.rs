@@ -189,9 +189,7 @@ impl Scene {
         let watchers = self.watchers_of(wreck);
         let mut out = Vec::with_capacity(watchers.len() * 2 + 1);
         for &watcher in &watchers {
-            if let Some(pilot) = self.pilots.get_mut(&watcher) {
-                pilot.sees_wrecks.insert(id);
-            }
+            self.set_sees_wreck(watcher, id, true);
         }
         match watchers.as_slice() {
             [] => {}

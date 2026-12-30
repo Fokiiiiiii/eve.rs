@@ -249,6 +249,86 @@ fn jettison_shares_both_updates_without_reordering_the_effects_or_reply() {
 }
 
 #[test]
+fn a_jettisoned_container_is_tracked_by_the_bound_structure_observer() {
+    let at = NOON + 2 * SECOND;
+    let mut scene = both();
+    let placement = crate::scene::tests::structure_placement(&scene, at);
+    let structure_id = placement.structure_id;
+    scene.place_structure(placement, at);
+    scene.control_structure(A, scene.solar_system_id(), structure_id, spec().character_id, true, 1, at);
+    scene.bind(A, at);
+    let position = scene.structure_body(structure_id).unwrap().position;
+    scene.pilots.get_mut(&B).unwrap().ship.position =
+        Vec3::new(position.x + 100_000.0, position.y + 100_000.0, position.z + 100_000.0);
+    scene.reconcile(at);
+    assert!(scene.sees_ship(A, B));
+    assert!(scene.widowed[&A].bound);
+    assert!(scene.controlled_structures[&A].bound);
+    assert_eq!(scene.wreck_view_sessions(), [B, A]);
+
+    let id = 9_988_400_002_948;
+    let mut can = can_for(B, id, 275.0);
+    can.launcher_id = scene.pilots[&B].ship.spec.ship_id;
+    let placed = scene.place_container(B, can, at);
+    assert_eq!(placed.iter().map(Out::session).collect::<Vec<_>>(), [B, B, A, A, B]);
+    for pair in placed[..4].as_chunks::<2>().0 {
+        assert_eq!(names(&pair[0]), ["AddBalls2"]);
+        assert_eq!(names(&pair[1]), ["OnSpecialFX"]);
+        assert_eq!(stamps(&pair[0]), stamps(&pair[1]));
+    }
+    assert!(
+        matches!(placed.last(), Some(Out::ContainerPlaced { session: B, container_id, .. }) if *container_id == id)
+    );
+    assert!(scene.sees_wreck(A, id));
+    assert!(scene.sees_wreck(B, id));
+
+    let filled = scene.change_wreck(id, Some(false), None, at);
+    assert_eq!(filled.iter().map(Out::session).collect::<Vec<_>>(), [B, A]);
+    assert!(filled.iter().all(|out| names(out) == ["OnSlimItemChange"]));
+    assert_eq!(stamps(&filled[0]), stamps(&placed[0]));
+    assert_eq!(stamps(&filled[1]), stamps(&placed[2]));
+    assert_eq!(stamps(&filled[0]), stamps(&filled[1]));
+    let messages = crate::sim::Sim::messages(filled);
+    assert_shared_notification(&messages, [0, 1]);
+    assert!(scene.reconcile_wrecks(at + SECOND).is_empty());
+
+    let removed = scene.remove_wreck(id, 0, at + 2 * SECOND);
+    assert_eq!(removed.iter().map(Out::session).collect::<Vec<_>>(), [B, A]);
+    assert!(removed.iter().all(|out| names(out) == ["RemoveBalls"]));
+    assert!(!scene.sees_wreck(A, id));
+    assert!(!scene.sees_wreck(B, id));
+}
+
+#[test]
+fn wreck_view_sessions_preserve_order_and_one_view_per_bound_session() {
+    let mut scene = both();
+    let widow_session = 900;
+    scene.widowed.insert(A, crate::scene::Widow { bound: true, ..Default::default() });
+    scene.widowed.insert(widow_session, crate::scene::Widow { bound: true, ..Default::default() });
+    scene.controlled_structures.insert(
+        A,
+        crate::scene::ControlledStructureObserver {
+            structure_id: 60_000_001,
+            character_id: 1,
+            previous_ship: None,
+            needs_initial_ballpark: false,
+            bound: true,
+            sees: Default::default(),
+            sees_wrecks: Default::default(),
+            sees_abyssal_traces: Default::default(),
+            sees_asteroids: Default::default(),
+        },
+    );
+    assert_eq!(scene.wreck_view_sessions(), [A, B, widow_session]);
+    scene.pilots.get_mut(&A).unwrap().bound = false;
+    assert_eq!(scene.wreck_view_sessions(), [B, A, widow_session]);
+    scene.controlled_structures.get_mut(&A).unwrap().bound = false;
+    assert_eq!(scene.wreck_view_sessions(), [B, A, widow_session]);
+    scene.widowed.get_mut(&A).unwrap().bound = false;
+    assert_eq!(scene.wreck_view_sessions(), [B, widow_session]);
+}
+
+#[test]
 fn mining_depletion_shares_ore_notices_skips_the_miner_and_keeps_entry_order() {
     let mut scene = third_viewer();
     let id = 9_988_400_002_949;

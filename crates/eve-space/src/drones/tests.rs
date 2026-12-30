@@ -2504,3 +2504,57 @@ fn a_companion_launch_shares_circling_without_reordering_the_controller_notice()
         assert!(scene.pilots[&observer].sees.contains(&companion));
     }
 }
+
+#[test]
+fn taking_in_a_drone_shares_the_removal_without_reordering_the_controller_notice() {
+    let (mut scene, drone, _) = launched();
+    let position = scene.pilots[&drone].ship.position;
+    let observers = [PLAYER + 50, PLAYER + 30];
+    for (i, observer) in observers.into_iter().enumerate() {
+        let mut ship = crate::scene::tests::spec();
+        ship.ship_id += 100 + i as i64;
+        ship.character_id += 100 + i as i64;
+        ship.owner_id = ship.character_id;
+        scene
+            .enter_in_space(
+                observer,
+                ship,
+                [position.x + 200.0 + i as f64 * 20.0, position.y, position.z],
+                [1.0, 0.0, 0.0],
+                LATER,
+            )
+            .unwrap();
+        scene.bind(observer, LATER);
+    }
+    let watchers = scene.observers_of(drone);
+    assert_eq!(watchers, [PLAYER, observers[0], observers[1]]);
+    let removed = scene.take_in(drone, PLAYER, LATER + SECOND);
+    let notifications: Vec<_> = removed
+        .iter()
+        .filter(|out| matches!(out, Out::Notify { name: "DoDestinyUpdate", .. }))
+        .collect();
+    assert_eq!(notifications.iter().map(|out| out.session()).collect::<Vec<_>>(), watchers);
+    assert_eq!(names_of(std::slice::from_ref(notifications[0])), ["OnDroneStateChange", "RemoveBalls"]);
+    for out in notifications.iter().skip(1) {
+        assert_eq!(names_of(std::slice::from_ref(*out)), ["RemoveBalls"]);
+    }
+    let args_of = |out: &Out| match out {
+        Out::Notify { args, .. } => args.clone(),
+        _ => panic!("expected removal"),
+    };
+    let own = args_of(notifications[0]);
+    let first = args_of(notifications[1]);
+    let second = args_of(notifications[2]);
+    assert_eq!(&*first, &*second);
+    assert!(std::ptr::eq(first.as_slice(), second.as_slice()));
+    let (Value::List(own_actions), Value::List(common_actions)) = (&own[0], &first[0]) else {
+        panic!("expected Destiny actions")
+    };
+    assert_eq!(own_actions.last(), common_actions.first());
+    assert_eq!(first.into_bytes(), second.into_bytes());
+    assert!(scene.session_of(DRONE_SHIP).is_none());
+    assert!(!scene.drones.contains_key(&drone));
+    for observer in watchers {
+        assert!(!scene.pilots[&observer].sees.contains(&drone));
+    }
+}

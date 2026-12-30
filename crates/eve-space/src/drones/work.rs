@@ -439,7 +439,16 @@ impl Scene {
                 other.sees.remove(&session);
             }
         }
+        let shared_remove = (watchers.len() > 1
+            && watchers.iter().filter(|&&watcher| fighter || watcher != controller).take(2).count() == 2)
+            .then(|| crate::scene::NotifyArgs::shared(payload::destiny_update(
+                vec![payload::remove_ships(stamp, [drone_id])], false,
+            )));
         for watcher in watchers {
+            if (fighter || watcher != controller) && let Some(shared) = &shared_remove {
+                out.push(Self::shared_update(watcher, shared));
+                continue;
+            }
             let mut actions = Vec::new();
             if watcher == controller && !fighter {
                 actions.push(payload::action(

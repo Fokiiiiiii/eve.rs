@@ -21,9 +21,7 @@ fn or_zero(value: Value) -> Value {
 /// `set(x or [])`: the members of a collection (the keys of a dictionary), as a set.
 fn to_set(value: &Value) -> Value {
     match value {
-        Value::Dict(entries) if !entries.is_empty() => {
-            Value::set(entries.iter().map(|(key, _)| key.clone()))
-        }
+        Value::Dict(entries) if !entries.is_empty() => Value::set(entries.iter().map(|(key, _)| key.clone())),
         Value::Tuple(items) | Value::List(items) | Value::Set(items) if !items.is_empty() => {
             Value::set(items.iter().cloned())
         }
@@ -562,25 +560,17 @@ mod tests {
 
     #[test]
     fn converting_collections_to_sets_preserves_first_python_equal_key_order() {
-        let items = vec![
-            Value::Int(3),
-            Value::Bool(true),
-            Value::Int(1),
-            Value::Str("1".into()),
-            Value::Int(3),
-        ];
+        let items =
+            vec![Value::Int(3), Value::Bool(true), Value::Int(1), Value::Str("1".into()), Value::Int(3)];
         let expected = Value::Set(vec![Value::Int(3), Value::Bool(true), Value::Str("1".into())]);
         assert_eq!(to_set(&Value::List(items.clone())), expected);
         assert_eq!(to_set(&Value::Tuple(items.clone())), expected);
         assert_eq!(to_set(&Value::Set(items.clone())), expected);
         let dictionary = Value::Dict(items.into_iter().map(|key| (key, Value::Int(9))).collect());
         assert_eq!(to_set(&dictionary), expected);
-        for empty in [
-            Value::None,
-            Value::Str("not a collection".into()),
-            Value::Dict(vec![]),
-            Value::List(vec![]),
-        ] {
+        for empty in
+            [Value::None, Value::Str("not a collection".into()), Value::Dict(vec![]), Value::List(vec![])]
+        {
             assert_eq!(to_set(&empty), Value::Set(vec![]));
         }
     }

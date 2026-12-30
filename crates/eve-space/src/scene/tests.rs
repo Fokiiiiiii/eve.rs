@@ -2651,6 +2651,47 @@ fn hull_kill_marks_survive_refresh_and_notify_only_on_change() {
 }
 
 #[test]
+fn kill_marks_reach_an_existing_observer_before_the_subject_binds() {
+    let mut scene = Scene::new(system());
+    let subject = spec();
+    let mut observer = spec();
+    let observer_session = SESSION + 1;
+    observer.ship_id += 100;
+    observer.character_id += 100;
+    observer.owner_id = observer.character_id;
+    observer.modules.clear();
+    let direction = [1.0, 0.0, 0.0];
+    scene.enter_in_space(observer_session, observer, [9_500.0, 0.0, 0.0], direction, NOON).unwrap();
+    scene.bind(observer_session, NOON);
+    let arrival = scene.enter_in_space(SESSION, subject.clone(), [10_000.0, 0.0, 0.0], direction, NOON).unwrap();
+    assert!(arrival.iter().any(|out| out.session() == observer_session));
+    assert!(scene.pilots[&observer_session].sees.contains(&SESSION));
+    assert!(!scene.pilots[&SESSION].bound);
+    assert!(scene.pilots[&SESSION].sees.is_empty());
+
+    let sent = scene.set_kill_marks(SESSION, 42, NOON);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].session(), observer_session);
+    let actions = actions_of(&sent[0]);
+    let [(name, args)] = actions.as_slice() else { panic!("{actions:?}") };
+    assert_eq!(name, "OnSlimItemChange");
+    let [Value::Object { args, .. }] = args.as_slice() else { panic!("{args:?}") };
+    let Value::Dict(fields) = &**args else { panic!("{args:?}") };
+    assert!(fields.contains(&(crate::wire::word("itemID"), id(subject.ship_id))));
+    assert!(fields.contains(&(crate::wire::word("kills"), int(42))));
+    let stamp = scene.next_stamp;
+    assert!(scene.set_kill_marks(SESSION, 42, NOON).is_empty());
+    assert_eq!(scene.next_stamp, stamp);
+
+    let mut alone = Scene::new(system());
+    alone.enter_in_space(SESSION, subject, [10_000.0, 0.0, 0.0], direction, NOON).unwrap();
+    let stamp = alone.next_stamp;
+    assert!(alone.set_kill_marks(SESSION, 42, NOON).is_empty());
+    assert_eq!(alone.pilots[&SESSION].ship.kills, 42);
+    assert_eq!(alone.next_stamp, stamp);
+}
+
+#[test]
 fn a_change_of_the_security_status_shows_the_slim_item_again_to_the_pilot() {
     let mut scene = scene();
     let mut penalised = spec();

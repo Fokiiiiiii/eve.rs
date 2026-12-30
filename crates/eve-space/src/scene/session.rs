@@ -459,12 +459,17 @@ impl Scene {
             return Vec::new();
         }
         pilot.ship.kills = count;
-        if !pilot.bound && pilot.sees.is_empty() {
+        let bound = pilot.bound;
+        let mut recipients = self.observers_of(session);
+        if bound {
+            recipients.insert(0, session);
+        }
+        if recipients.is_empty() {
             return Vec::new();
         }
         let stamp = self.next_stamp(now);
         let change = payload::ship_slim_item_change(stamp, &self.pilots[&session].ship);
-        self.tell_all(session, vec![change])
+        Self::broadcast_body_change(recipients, change)
     }
 
     /// The client asked for the state again (`UpdateStateRequest`): every ball as it is now.

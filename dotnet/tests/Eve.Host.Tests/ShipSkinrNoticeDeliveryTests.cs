@@ -295,6 +295,10 @@ public sealed class ShipSkinrNoticeDeliveryTests
         const long character = 90_000_001;
         var jobId = Guid.NewGuid();
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync(nowUnixMs: now);
+        // The background runner could claim the start or notice before the subscriber exists,
+        // or while the explicit RunDueAsync calls are contending for the same jobs. With the
+        // manual clock held at now, an early delivery attempt would wait for a future retry.
+        await rig.Scheduler.StopAsync();
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
@@ -316,8 +320,15 @@ public sealed class ShipSkinrNoticeDeliveryTests
             await transaction.CommitAsync();
         }
         var subscriber = rig.Gateway.Notices.Subscribe(1); subscriber.Character = character;
-        await rig.Scheduler.RunDueAsync();
-        await rig.Scheduler.RunDueAsync();
+        Assert.False(subscriber.Frames.Reader.TryPeek(out _));
+        var sequenceKey = jobId.ToString("N");
+        Assert.True(await rig.Scheduler.RunNowAsync(ShipSkinrSequenceJobs.StartKind, sequenceKey));
+        Assert.Null(await rig.Scheduler.FindAsync(ShipSkinrSequenceJobs.StartKind, sequenceKey));
+        var completion = await rig.Scheduler.FindAsync(ShipSkinrSequenceJobs.Kind, sequenceKey);
+        Assert.NotNull(completion);
+        Assert.Equal(now + 60_000, completion.RunAtMs);
+        Assert.False(subscriber.Frames.Reader.TryPeek(out _));
+        Assert.True(await rig.Scheduler.RunNowAsync(GatewayNoticeDelivery.Kind, $"skinr:{jobId:N}:started"));
         Assert.True(subscriber.Frames.Reader.TryRead(out var frame));
         Assert.Equal("eve_public.cosmetic.ship.skin.thirdparty.sequencing.job.api.StartedNotice", NoticeType(frame));
         Assert.Equal(jobId.ToByteArray(bigEndian: true), Message(Message(NoticePayload(frame), 1), 1).ToArray());

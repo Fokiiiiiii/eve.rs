@@ -319,6 +319,7 @@ impl Brains {
             let tree = brain.tree.core.id;
             self.trees.remove(&tree);
             self.shared.events.forget_tree(tree);
+            self.shared.blackboards.forget_tree_observers(tree);
             self.shared.discard_tree_deliveries(tree);
             self.state.notifications.retain(|n| n.observer.tree != tree);
             self.state.sensors.remove(&brain.ship_id);
@@ -799,6 +800,12 @@ mod tests {
         ]);
         assert_eq!(shared.scheduled_call_count(), 4);
         assert_eq!(shared.pending.len(), 5);
+        let scope = eve_behaviors::blackboards::entity_group_scope(9);
+        let board = shared.blackboards.get_blackboard(scope).unwrap();
+        board.send_message("retained", 0, Value::Int(9));
+        board.message_channel("retained").add_observer(removed);
+        board.message_channel("retained").add_observer(kept);
+        board.add_all_observer(removed);
 
         brains.forget(first);
         brains.forget(first);
@@ -807,6 +814,9 @@ mod tests {
         assert_eq!(brains.shared.scheduled_call_count(), 2);
         assert_eq!(brains.shared.next_call_due(), Some(3 * SECOND));
         assert_eq!(brains.shared.pending, [kept_event.clone(), kept_call.clone()]);
+        let board = brains.shared.blackboards.get_blackboard(scope).unwrap();
+        assert_eq!(board.message_channel("retained").last_message_value(), Value::Int(9));
+        assert_eq!(board.send_message("retained", 1, Value::Int(10)).1, [kept]);
 
         brains.shared.now = SECOND;
         brains.shared.fire_due_calls();
@@ -830,6 +840,9 @@ mod tests {
         brains.forget(second);
         assert!(brains.shared.pending.is_empty());
         assert!(brains.shared.next_call_due().is_none());
+        let board = brains.shared.blackboards.get_blackboard(scope).unwrap();
+        assert_eq!(board.message_channel("retained").last_message_value(), Value::Int(10));
+        assert!(board.send_message("retained", 2, Value::Int(11)).1.is_empty());
 
         brains.insert(first, tree_of(Counter(count)), context_of(NPC_SHIP));
         assert_ne!(brains.brains[&first].tree.core.id, removed.tree);

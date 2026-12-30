@@ -491,6 +491,16 @@ impl BlackboardManager {
         Ok(self.get_blackboard(scope)?.message_channel(name))
     }
 
+    /// Retire a permanently removed tree's observers without changing channel history or scope state.
+    pub fn forget_tree_observers(&mut self, tree: TreeId) {
+        for board in self.blackboards.values_mut() {
+            board.all_observers.retain(|observer| observer.tree != tree);
+            for channel in board.channels.values_mut() {
+                channel.observers.retain(|observer| observer.tree != tree);
+            }
+        }
+    }
+
     pub fn clean_up(&mut self) {
         for blackboard in self.blackboards.values_mut() {
             blackboard.reset();
@@ -546,6 +556,56 @@ mod tests {
 
     fn observer(handler: u16) -> Observer {
         Observer { tree: 1, task: 2, handler }
+    }
+
+    #[test]
+    fn a_forgotten_tree_loses_only_its_observers_across_retained_blackboards() {
+        let mut manager = BlackboardManager::new(2);
+        let gone = Observer { tree: 1, task: 1, handler: 0 };
+        let first = Observer { tree: 2, task: 1, handler: 0 };
+        let second = Observer { tree: 3, task: 1, handler: 0 };
+        let scopes = [item_scope(100_000_001), entity_group_scope(9)];
+        for scope in scopes {
+            let board = manager.get_blackboard(scope).unwrap();
+            board.send_message("history", 1, Value::Int(10));
+            board.send_message("history", 2, Value::Int(20));
+            assert!(board.create_message_channel("empty", 0));
+            for observer in [first, gone, second] {
+                board.message_channel("history").add_observer(observer);
+            }
+            board.message_channel("empty").add_observer(gone);
+            for observer in [gone, second, gone, first, second] {
+                board.add_all_observer(observer);
+            }
+        }
+        let removed = dungeon_scope(5);
+        manager.get_blackboard(removed).unwrap();
+        manager.remove_blackboard(removed);
+
+        manager.forget_tree_observers(99);
+        manager.forget_tree_observers(gone.tree);
+        manager.forget_tree_observers(gone.tree);
+        assert_eq!(manager.blackboard_count(), 2);
+        assert_eq!(manager.get_blackboard(removed).err(), Some(BlackboardError::Deleted));
+        for scope in scopes {
+            let board = manager.get_blackboard(scope).unwrap();
+            assert_eq!(
+                board.message_channel_list().iter().map(|channel| channel.name.as_str()).collect::<Vec<_>>(),
+                ["history", "empty"]
+            );
+            assert_eq!(
+                board.message_channel("history").messages(),
+                [MessageData { time: 2, value: Value::Int(20) }, MessageData { time: 1, value: Value::Int(10) }]
+            );
+            assert_eq!(board.message_channel("history").observers(), [first, second]);
+            assert!(board.message_channel("empty").observers().is_empty());
+            assert_eq!(board.message_channel("empty").history_length(), 0);
+            assert_eq!(
+                board.send_message("history", 3, Value::Int(30)).1,
+                [first, second, second, first, second]
+            );
+            assert_eq!(board.clear_channel("empty").1, [second, first, second]);
+        }
     }
 
     #[test]

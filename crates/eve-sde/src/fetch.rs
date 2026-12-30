@@ -331,16 +331,14 @@ fn publish_directory_with(
         rename(dir, backup)?;
     }
     if let Err(error) = rename(partial, dir) {
-        if had_old {
-            if let Err(rollback) = rename(backup, dir) {
-                return Err(io::Error::new(
-                    error.kind(),
-                    format!(
-                        "{error}; previous SDE preserved at {} (restore failed: {rollback})",
-                        backup.display()
-                    ),
-                ));
-            }
+        if had_old && let Err(rollback) = rename(backup, dir) {
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "{error}; previous SDE preserved at {} (restore failed: {rollback})",
+                    backup.display()
+                ),
+            ));
         }
         return Err(error);
     }

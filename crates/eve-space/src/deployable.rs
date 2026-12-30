@@ -927,8 +927,11 @@ impl Scene {
             }
             *active = placement.active;
             ball.position = position;
-            let watchers = ball.watchers.clone();
+            let watchers: Vec<_> = ball.watchers.iter().copied().collect();
             let stamp = self.next_stamp(now);
+            if watchers.is_empty() {
+                return Vec::new();
+            }
             let mut actions = Vec::new();
             if moved {
                 actions.push(payload::action(
@@ -944,7 +947,7 @@ impl Scene {
                     payload::action(stamp, "SetBallInteractive", [id(deployable_id), int(free)]),
                 ]);
             }
-            return watchers.into_iter().map(|watcher| Self::update(watcher, actions.clone())).collect();
+            return Self::broadcast_update(watchers, actions);
         }
         let deployable = Deployable {
             id: deployable_id,

@@ -121,8 +121,12 @@ impl Scene {
         out.extend(self.drop_targeting(ship_id, &pilot.targeting, Some("Exploding"), now));
         self.destroyed.push(ship_id);
         let stamp = self.next_stamp(now);
-        for watcher in told_of_it {
-            out.push(Self::update(watcher, payload::destruction(stamp, ship_id)));
+        if told_of_it.len() > 1 {
+            out.extend(Self::broadcast_update(told_of_it, payload::destruction(stamp, ship_id)));
+        } else {
+            for watcher in told_of_it {
+                out.push(Self::update(watcher, payload::destruction(stamp, ship_id)));
+            }
         }
         // a drone that is destroyed is gone: its controller is told what the reference tells (idle, nobody's) and nothing is left of it
         let drone = ship.npc.as_ref().and_then(|npc| npc.drone.as_ref());

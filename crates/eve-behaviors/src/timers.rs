@@ -14,12 +14,18 @@ pub struct Timer {
 }
 
 /// The timers that are running.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct TimerManager {
     active: BTreeMap<i64, Timer>,
     next_id: i64,
     /// Lower bound on the next deadline; cancellation may leave it earlier than the actual deadline.
     earliest_possible_due: Option<i64>,
+}
+
+impl Default for TimerManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TimerManager {
@@ -105,6 +111,9 @@ mod tests {
         let a = timers.start_timer(0, 100, 5, address());
         let b = timers.start_timer(0, 50, 5, address());
         assert_eq!((a, b), (1, 2));
+        let mut default = TimerManager::default();
+        assert_eq!(default.start_timer(0, 100, 5, address()), a);
+        assert_eq!(default.start_timer(0, 50, 5, address()), b);
         assert!(timers.take_due(49).is_empty());
         assert_eq!(timers.take_due(100).iter().map(|t| t.id).collect::<Vec<_>>(), [2, 1]);
         assert_eq!(timers.active_count(), 0);

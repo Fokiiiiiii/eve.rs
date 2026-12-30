@@ -1,5 +1,6 @@
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Services;
 using Eve.Services.Slash;
 
 namespace Eve.Services.Dogma.Tests;
@@ -213,5 +214,52 @@ public async Task Mutate_max_is_listed_and_server_gated_to_the_item_giving_roles
         Assert.Equal("ESS main-bank link request sent. Check the ESS status notification for the result.",
             Assert.IsType<PyStr>(await CallAsync(service, "/ess link", Gm(new ClientSession()))).Value);
         Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public async Task Unexpected_command_exceptions_keep_the_cause_and_use_a_non_refusal_reply()
+    {
+        foreach (var error in new Exception[]
+        {
+            new ArgumentException("Sequence contains no elements."),
+            new InvalidOperationException("Sequence contains no elements."),
+            new Exception("database details"),
+        })
+        {
+            var service = Service();
+            Assert.True(service.TryAdd("failure", (_, _) => throw error));
+
+            var failure = await Assert.ThrowsAsync<RpcFailureWithReplyException>(() => CallAsync(service, "/failure"));
+
+            Assert.Equal("Command failed. Check its result before retrying.", failure.Reply);
+            Assert.Same(error, failure.InnerException);
+            Assert.DoesNotContain(error.Message, failure.Reply);
+        }
+    }
+
+    [Fact]
+    public async Task User_errors_argument_refusals_and_cancellation_pass_through_unchanged()
+    {
+        var service = Service();
+        var userError = MachoErrors.ThrowUserError("CommandRefused");
+
+        Assert.Same(userError, await Assert.ThrowsAsync<MachoWrappedException>(() =>
+        {
+            Assert.True(service.TryAdd("failure", (_, _) => Task.FromException<string>(userError)));
+            return CallAsync(service, "/failure");
+        }));
+
+        var cancelled = new OperationCanceledException();
+        Assert.Same(cancelled, await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+        {
+            var canceledService = Service();
+            Assert.True(canceledService.TryAdd("cancel", (_, _) => Task.FromException<string>(cancelled)));
+            return CallAsync(canceledService, "/cancel");
+        }));
+
+        var argument = new RpcArgumentException("Pilot-readable input error.");
+        var argumentService = Service();
+        Assert.True(argumentService.TryAdd("argument", (_, _) => Task.FromException<string>(argument)));
+        Assert.Same(argument, await Assert.ThrowsAsync<RpcArgumentException>(() => CallAsync(argumentService, "/argument")));
     }
 }

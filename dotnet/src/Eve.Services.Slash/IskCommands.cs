@@ -57,8 +57,16 @@ public sealed class IskCommands(WalletTransactions wallets, NpgsqlDataSource sou
             var now = nowMs();
             await using var connection = await source.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-            var balance = await wallets.AdjustAsync(connection, transaction, character, target - current, 0, GmCashTransferRefType, "gm setisk", now,
-                $"gm-setisk:{character}:{now}:{Guid.NewGuid():N}", cancellationToken);
+            decimal balance;
+            try
+            {
+                balance = await wallets.AdjustAsync(connection, transaction, character, target - current, 0, GmCashTransferRefType, "gm setisk", now,
+                    $"gm-setisk:{character}:{now}:{Guid.NewGuid():N}", cancellationToken);
+            }
+            catch (MoneyLimitException)
+            {
+                return "Wallet change failed: ISK balance would exceed the maximum.";
+            }
             await transaction.CommitAsync(cancellationToken);
             wallets.AnnounceCommitted(new WalletBalanceChange(character, 1000, balance));
         }
@@ -84,6 +92,10 @@ public sealed class IskCommands(WalletTransactions wallets, NpgsqlDataSource sou
         catch (InsufficientFundsException)
         {
             return "Wallet change failed: insufficient funds.";
+        }
+        catch (MoneyLimitException)
+        {
+            return "Wallet change failed: ISK balance would exceed the maximum.";
         }
         await transaction.CommitAsync(cancellationToken);
         wallets.AnnounceCommitted(new WalletBalanceChange(character, 1000, balance));

@@ -975,7 +975,7 @@ enter_task!(
                 balls_in_range = t.world().ball_ids_and_dist_in_range(commander_id, max_range);
             }
         }
-        let threat_set = if t.has_attribute("threatTargetSetAddres") {
+        let threat_set = if t.has_attribute("threatTargetSetAddress") {
             let Some(set) = t.value_at("threatTargetSetAddress") else { return };
             Some(set)
         } else {
@@ -1668,6 +1668,35 @@ mod tests {
                 (Value::Int(700), Value::Set(vec![Value::Int(20)])),
                 (Value::Int(701), Value::Set(vec![Value::Int(20), Value::Int(21)]))
             ])
+        );
+    }
+
+    #[test]
+    fn targets_by_combat_range_group_respects_the_configured_target_set() {
+        let mut rig = Rig::new();
+        rig.world.add_ball(5, [0.0; 3], 1);
+        rig.world.add_ball(20, [100.0, 0.0, 0.0], 1);
+        rig.world.add_ball(21, [500.0, 0.0, 0.0], 1);
+        for id in [20, 21] {
+            rig.world.slims.get_mut(&id).unwrap().category_id = CATEGORY_SHIP;
+        }
+        rig.post(
+            ScopeType::Item,
+            "Ranges",
+            Value::Dict(vec![(Value::Int(700), Value::Float(200.0)), (Value::Int(701), Value::Float(600.0))]),
+        );
+        rig.post(ScopeType::Item, "Commander", Value::Int(5));
+        rig.post(ScopeType::Item, "Threats", ids(&[21]));
+        let attrs = Attrs::new()
+            .with("rangeByEntityTypeAddress", item("Ranges"))
+            .with("commanderAddress", item("Commander"))
+            .with("threatTargetSetAddress", item("Threats"))
+            .with("targetsByEntityTypeAddress", item("Out"));
+        rig.run(Box::new(GenerateTargetSetsByCombatRangesInGroup), attrs);
+        assert_eq!(rig.last_error, None);
+        assert_eq!(
+            rig.last(ScopeType::Item, "Out"),
+            Value::Dict(vec![(Value::Int(701), Value::Set(vec![Value::Int(21)]))])
         );
     }
 

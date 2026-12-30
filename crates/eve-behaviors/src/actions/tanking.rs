@@ -108,12 +108,14 @@ impl EntityTank {
 
     fn start_tanking(&mut self, t: &mut TaskCtx<'_, '_>) {
         let (Some(item_id), Some(effect_id)) = (self.item_id, self.effect_id) else { return };
-        self.is_tanking = true;
-        t.subscribe_item(
-            item_id,
-            EventKey::with(message::ON_EFFECT_STARTED, effect_id),
-            self.repaired_handler(),
-        );
+        if !self.is_tanking {
+            self.is_tanking = true;
+            t.subscribe_item(
+                item_id,
+                EventKey::with(message::ON_EFFECT_STARTED, effect_id),
+                self.repaired_handler(),
+            );
+        }
         let owner_id = self.owner_id;
         t.eat_exceptions(|t| {
             if t.world().active_effect_target_id(item_id, effect_id).is_some() {
@@ -374,6 +376,59 @@ mod tests {
         );
         rig.send_event(1, key, &[]);
         assert!(rig.world.take_calls().is_empty());
+    }
+
+    #[test]
+    fn damaged_tank_reentries_keep_one_repair_observer_and_retry_activation_and_stop() {
+        let mut rig = rig();
+        set_health(&mut rig, 0.5, 1.0);
+        start(&mut rig);
+        let effect = EFFECT_ENTITY_SHIELD_BOOSTING_MEDIUM;
+        let key = EventKey::with(message::ON_EFFECT_STARTED, effect);
+        assert_eq!(rig.shared.events.subscribers(1, key).len(), 1);
+        rig.world.take_calls();
+
+        rig.world.active_effect_targets.insert((1, effect), None);
+        for _ in 0..4 {
+            rig.tree.request_reset(&mut rig.ctx, &mut rig.shared, &mut rig.world);
+            rig.tick().unwrap();
+            assert_eq!(rig.shared.events.subscribers(1, key).len(), 1);
+            assert!(rig.world.take_calls().is_empty());
+        }
+
+        rig.world.active_effect_targets.remove(&(1, effect));
+        rig.world.activation_error = Some(WorldError::Runtime("temporary activation failure".into()));
+        rig.tree.request_reset(&mut rig.ctx, &mut rig.shared, &mut rig.world);
+        rig.tick().unwrap();
+        assert_eq!(rig.shared.events.subscribers(1, key).len(), 1);
+        assert!(rig.world.take_calls().is_empty());
+
+        rig.world.activation_error = None;
+        rig.tree.request_reset(&mut rig.ctx, &mut rig.shared, &mut rig.world);
+        rig.tick().unwrap();
+        assert_eq!(rig.shared.events.subscribers(1, key).len(), 1);
+        assert_eq!(rig.world.take_calls(), [format!("activate(7, 1, {effect}, None, 100)")]);
+
+        set_health(&mut rig, 1.0, 1.0);
+        rig.world.stop_effect_error = Some(WorldError::Runtime("temporary stop failure".into()));
+        rig.send_event(1, key, &[]);
+        assert_eq!(rig.world.take_calls(), [format!("stop_effect({effect}, 1, false)")]);
+        assert_eq!(rig.shared.events.subscribers(1, key).len(), 1);
+
+        rig.world.stop_effect_error = None;
+        rig.send_event(1, key, &[]);
+        assert_eq!(rig.world.take_calls(), [format!("stop_effect({effect}, 1, false)")]);
+        assert!(rig.shared.events.subscribers(1, key).is_empty());
+        rig.send_event(1, key, &[]);
+        assert!(rig.world.take_calls().is_empty());
+
+        set_health(&mut rig, 0.5, 1.0);
+        rig.tree.request_reset(&mut rig.ctx, &mut rig.shared, &mut rig.world);
+        rig.tick().unwrap();
+        assert_eq!(rig.shared.events.subscribers(1, key).len(), 1);
+        assert_eq!(rig.world.take_calls(), [format!("activate(7, 1, {effect}, None, 100)")]);
+        rig.tree.release(&mut rig.ctx, &mut rig.shared, &mut rig.world);
+        assert!(rig.shared.events.subscribers(1, key).is_empty());
     }
 
     #[test]

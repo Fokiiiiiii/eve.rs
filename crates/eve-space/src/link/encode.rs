@@ -12,9 +12,11 @@ pub(super) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 pub(super) fn put_condition(out: &mut Vec<u8>, condition: &Condition) {
-    for number in [condition.damage, condition.armor_damage, condition.shield_charge, condition.charge] {
-        out.extend_from_slice(&number.to_le_bytes());
-    }
+    out.extend_from_slice(
+        [condition.damage, condition.armor_damage, condition.shield_charge, condition.charge]
+            .map(f64::to_le_bytes)
+            .as_flattened(),
+    );
 }
 
 pub(super) fn put_vitals(out: &mut Vec<u8>, vitals: &Vitals) {
@@ -859,6 +861,49 @@ fn put_remote_what(out: &mut Vec<u8>, what: &Remote) {
             out.push(8);
             for number in strength {
                 out.extend_from_slice(&number.to_le_bytes());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn condition_encoding_preserves_float_bits_order_and_existing_prefix() {
+        let bits = [
+            0,
+            0x8000_0000_0000_0000,
+            0x3ff0_0000_0000_0000,
+            0xbfe0_0000_0000_0000,
+            0x7ff0_0000_0000_0000,
+            0xfff0_0000_0000_0000,
+            0x7ff8_0000_0000_0001,
+            0x7ff8_0000_0000_0002,
+            0x0000_0000_0000_0001,
+        ];
+        let mut actual = vec![9, 8, 7];
+        let mut expected = actual.clone();
+        for damage in bits {
+            for armor_damage in bits {
+                for shield_charge in bits {
+                    for charge in bits {
+                        actual.truncate(3);
+                        expected.truncate(3);
+                        let condition = Condition {
+                            damage: f64::from_bits(damage),
+                            armor_damage: f64::from_bits(armor_damage),
+                            shield_charge: f64::from_bits(shield_charge),
+                            charge: f64::from_bits(charge),
+                        };
+                        for number in [damage, armor_damage, shield_charge, charge] {
+                            expected.extend_from_slice(&number.to_le_bytes());
+                        }
+                        put_condition(&mut actual, &condition);
+                        assert_eq!(actual, expected);
+                    }
+                }
             }
         }
     }

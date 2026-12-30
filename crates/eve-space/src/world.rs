@@ -420,6 +420,25 @@ fn reserve_celestial_children<T>(bodies: &mut Vec<T>, children: usize) {
     }
 }
 
+fn assemble_bodies(mut stations: Vec<Body>, mut celestials: Vec<Body>, mut gates: Vec<Body>) -> Vec<Body> {
+    // Keep each group's stable ID order, but move the celestial allocation into
+    // systems with no stations and reserve the known final length in one step.
+    stations.sort_by_key(|body| body.id);
+    celestials.sort_by_key(|body| body.id);
+    gates.sort_by_key(|body| body.id);
+    let count = stations.len() + celestials.len() + gates.len();
+    let mut bodies = if stations.is_empty() {
+        celestials
+    } else {
+        stations.reserve_exact(count - stations.len());
+        stations.extend(celestials);
+        stations
+    };
+    bodies.reserve_exact(count - bodies.len());
+    bodies.extend(gates);
+    bodies
+}
+
 impl WorldIndex {
     fn type_info(&self, type_id: i64) -> Option<&TypeInfo> {
         self.types.get(&type_id)
@@ -558,14 +577,11 @@ impl WorldIndex {
             .systems
             .into_iter()
             .map(|(id, info)| {
-                let mut bodies = stations.remove(&id).unwrap_or_default();
-                bodies.sort_by_key(|body| body.id);
-                for group in [&mut celestials, &mut gates] {
-                    if let Some(mut next) = group.remove(&id) {
-                        next.sort_by_key(|body| body.id);
-                        bodies.extend(next);
-                    }
-                }
+                let mut bodies = assemble_bodies(
+                    stations.remove(&id).unwrap_or_default(),
+                    celestials.remove(&id).unwrap_or_default(),
+                    gates.remove(&id).unwrap_or_default(),
+                );
                 // Release formatting growth slack; these names are immutable in the shared static world.
                 for body in &mut bodies {
                     if body.name.capacity() > body.name.len() {
@@ -593,6 +609,39 @@ impl WorldIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_body_assembly_preserves_group_and_duplicate_order() {
+        let body = |id, kind, label: &str| Body {
+            id,
+            type_id: 0,
+            group_id: 0,
+            category_id: 0,
+            owner_id: 1,
+            name: label.to_owned(),
+            kind,
+            position: Vec3::new(0.0, 0.0, 0.0),
+            radius: 0.0,
+            graphic_id: None,
+            detail: Detail::None,
+        };
+        let stations = vec![body(9, BodyKind::Station, "s9"), body(2, BodyKind::Station, "s2")];
+        let celestials = vec![
+            body(6, BodyKind::Planet, "p6"),
+            body(3, BodyKind::Moon, "m3"),
+            body(6, BodyKind::Star, "star6"),
+        ];
+        let gates = vec![body(8, BodyKind::Stargate, "g8"), body(1, BodyKind::Stargate, "g1")];
+        for (s, c, g, expected) in [
+            (stations, celestials.clone(), gates.clone(), vec!["s2", "s9", "m3", "p6", "star6", "g1", "g8"]),
+            (vec![], celestials, gates.clone(), vec!["m3", "p6", "star6", "g1", "g8"]),
+            (vec![], vec![], gates, vec!["g1", "g8"]),
+            (vec![], vec![], vec![], vec![]),
+        ] {
+            let bodies = assemble_bodies(s, c, g);
+            assert_eq!(bodies.iter().map(|body| body.name.as_str()).collect::<Vec<_>>(), expected);
+        }
+    }
 
     fn load_fixture(label: &str, types: &str, groups: &str, dogma: &str) -> (World, Sde) {
         let directory = std::env::temp_dir().join(format!("eve-space-world-{label}-{}", std::process::id()));

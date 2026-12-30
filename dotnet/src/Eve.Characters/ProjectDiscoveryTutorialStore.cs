@@ -125,8 +125,8 @@ public sealed class ProjectDiscoveryTutorialStore(NpgsqlDataSource source, strin
             "VALUES ($1, $2 = 'skip', CASE $2 WHEN 'reset' THEN 0 WHEN 'skip' THEN 8 ELSE 1 END, $3, CASE WHEN $2 = 'increase' THEN 1 ELSE 0 END, $2 = 'skip') " +
             "ON CONFLICT (character_id) DO UPDATE SET " +
             "finished = CASE $2 WHEN 'reset' THEN false WHEN 'skip' THEN true ELSE project_discovery_tutorials.tutorial_level >= 7 END, " +
-            "tutorial_level = CASE $2 WHEN 'reset' THEN 0 WHEN 'skip' THEN 8 ELSE LEAST(8, project_discovery_tutorials.tutorial_level + 1) END, " +
-            "participation_steps = CASE $2 WHEN 'reset' THEN 0 WHEN 'skip' THEN 0 ELSE CASE WHEN project_discovery_tutorials.participation_skipped OR project_discovery_tutorials.finished THEN project_discovery_tutorials.participation_steps ELSE LEAST(8, project_discovery_tutorials.participation_steps + 1) END END, " +
+            "tutorial_level = CASE $2 WHEN 'reset' THEN 0 WHEN 'skip' THEN 8 ELSE LEAST(7, project_discovery_tutorials.tutorial_level) + 1 END, " +
+            "participation_steps = CASE $2 WHEN 'reset' THEN 0 WHEN 'skip' THEN 0 ELSE CASE WHEN project_discovery_tutorials.participation_skipped OR project_discovery_tutorials.finished THEN project_discovery_tutorials.participation_steps ELSE LEAST(7, project_discovery_tutorials.participation_steps) + 1 END END, " +
             "participation_skipped = CASE $2 WHEN 'reset' THEN false WHEN 'skip' THEN true ELSE project_discovery_tutorials.participation_skipped END, " +
             "updated_ms = EXCLUDED.updated_ms " +
             "RETURNING finished, tutorial_level");

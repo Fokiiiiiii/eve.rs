@@ -211,7 +211,7 @@ public sealed class PgSkillStore
             {
                 new() { Value = characterId },
                 new() { Value = skills.Select(skill => skill.TypeId).ToArray() },
-                new() { Value = skills.Select(skill => (short)skill.Level).ToArray() },
+                new() { Value = skills.Select(skill => checked((short)skill.Level)).ToArray() },
                 new() { Value = skills.Select(skill => skill.SkillPoints).ToArray() },
             },
         };
@@ -246,7 +246,7 @@ public sealed class PgSkillStore
                 "ON CONFLICT (character_id, type_id) DO UPDATE SET level = EXCLUDED.level, skill_points = EXCLUDED.skill_points",
                 connection, transaction)
             {
-                Parameters = { new() { Value = characterId }, new() { Value = skill.TypeId }, new() { Value = (short)skill.Level }, new() { Value = skill.SkillPoints } },
+                Parameters = { new() { Value = characterId }, new() { Value = skill.TypeId }, new() { Value = checked((short)skill.Level) }, new() { Value = skill.SkillPoints } },
             };
             await command.ExecuteNonQueryAsync(cancellationToken);
 
@@ -293,7 +293,7 @@ public sealed class PgSkillStore
             {
                 new() { Value = characterId },
                 new() { Value = final.Select(skill => skill.TypeId).ToArray() },
-                new() { Value = final.Select(skill => (short)skill.Level).ToArray() },
+                new() { Value = final.Select(skill => checked((short)skill.Level)).ToArray() },
                 new() { Value = final.Select(skill => skill.SkillPoints).ToArray() },
             },
         };

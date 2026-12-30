@@ -106,6 +106,74 @@ public class SkillStoreTests
     }
 
     [PgFact]
+    public async Task Skill_replacement_rejects_levels_that_would_narrow_to_valid_smallints()
+    {
+        await using var s = await PgSchema.CreateAsync();
+        await s.GrantAsync(41, [new(101, 2, 100)]);
+        foreach (var invalid in new[] { 65536, 65537, -65535, 131077, int.MinValue })
+        {
+            await using var connection = await s.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await Assert.ThrowsAsync<OverflowException>(() =>
+                s.Store.GrantAsync(connection, transaction, 41,
+                    [new CharacterSkill(101, 3, 200), new CharacterSkill(102, invalid, 100)]));
+            await transaction.RollbackAsync();
+            Assert.Equal(new CharacterSkill[] { new(101, 2, 100) }, await s.Store.ForCharacterAsync(41));
+        }
+    }
+
+    [PgFact]
+    public async Task Starting_batch_rejects_levels_that_would_narrow_to_valid_smallints()
+    {
+        await using var s = await PgSchema.CreateAsync();
+        foreach (var invalid in new[] { 65536, 65537, -65535, 131077, int.MinValue })
+        {
+            await using var connection = await s.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await Assert.ThrowsAsync<OverflowException>(() =>
+                s.Store.GrantStartingSkillsAsync(connection, transaction, 42,
+                    [new CharacterSkill(101, 2, 100), new CharacterSkill(102, invalid, 100)]));
+            await transaction.RollbackAsync();
+            Assert.Empty(await s.Store.ForCharacterAsync(42));
+        }
+    }
+
+    [PgFact]
+    public async Task Completion_batch_rejects_levels_that_would_narrow_to_valid_smallints()
+    {
+        await using var s = await PgSchema.CreateAsync();
+        await s.GrantAsync(43, [new(101, 2, 100)]);
+        foreach (var invalid in new[] { 65536, 65537, -65535, 131077, int.MinValue })
+        {
+            await using var connection = await s.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await Assert.ThrowsAsync<OverflowException>(() =>
+                s.Store.GrantTrainingCompletionAsync(connection, transaction, 43,
+                    [new CharacterSkill(101, 3, 200), new CharacterSkill(102, invalid, 100)], default));
+            await transaction.RollbackAsync();
+            Assert.Equal(new CharacterSkill[] { new(101, 2, 100) }, await s.Store.ForCharacterAsync(43));
+        }
+    }
+
+    [PgFact]
+    public async Task All_representable_skill_levels_roundtrip_through_each_normal_storage_path()
+    {
+        await using var s = await PgSchema.CreateAsync();
+        var rows = Enumerable.Range(0, 6)
+            .Select(level => new CharacterSkill(101 + level, level, level * 100L)).ToArray();
+        await using (var connection = await s.Source.OpenConnectionAsync())
+        {
+            await using var transaction = await connection.BeginTransactionAsync();
+            await s.Store.GrantAsync(connection, transaction, 44, rows);
+            await s.Store.GrantStartingSkillsAsync(connection, transaction, 45, rows);
+            await s.Store.GrantTrainingCompletionAsync(connection, transaction, 46, rows, default);
+            await transaction.CommitAsync();
+        }
+        foreach (var id in new long[] { 44, 45, 46 })
+            Assert.Equal(rows, await s.Store.ForCharacterAsync(id));
+    }
+
+    [PgFact]
     public async Task The_migration_can_run_again()
     {
         await using var s = await PgSchema.CreateAsync();

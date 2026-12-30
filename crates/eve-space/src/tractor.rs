@@ -175,10 +175,13 @@ impl Scene {
 
     /// What happens to a wreck, told to whoever has it in view, at the same stamp (as `remove_wreck` tells its watchers).
     fn tell_wreck(&self, wreck_id: i64, actions: Vec<Value>) -> Vec<crate::scene::Out> {
-        self.in_entry_order()
-            .into_iter()
+        let watchers = self
+            .pilots
+            .in_entry_order()
+            .iter()
+            .copied()
             .filter(|s| self.pilots[s].bound && self.pilots[s].sees_wrecks.contains(&wreck_id))
-            .map(|watcher| Scene::update(watcher, actions.clone()))
-            .collect()
+            .collect();
+        Self::broadcast_update(watchers, actions)
     }
 }

@@ -1298,3 +1298,51 @@ fn a_structure_observer_reconciles_a_ship_crossing_its_grid_in_the_same_order_as
         assert_eq!(incremental.controlled_structures[&A].sees, exhaustive.controlled_structures[&A].sees);
     }
 }
+
+#[test]
+fn tractor_start_and_release_share_the_same_notification_in_entry_order() {
+    for exclude_viewers in [false, true] {
+        let mut scene = third_viewer();
+        let id = 9_988_400_002_951;
+        let source = scene.pilots[&A].ship.spec.ship_id;
+        let at = NOON + 3 * SECOND;
+        scene.place_container(A, can_for(A, id, 275.0), at);
+        if exclude_viewers {
+            scene.pilots.get_mut(&C).unwrap().sees_wrecks.remove(&id);
+            let session = A + 100;
+            let mut ship = other_spec();
+            ship.ship_id += 100;
+            ship.character_id += 100;
+            ship.owner_id += 100;
+            let p = scene.pilots[&A].ship.position;
+            scene.enter_in_space(session, ship, [p.x + 3_000.0, p.y, p.z], [1.0, 0.0, 0.0], at).unwrap();
+            scene.pilots.get_mut(&session).unwrap().sees_wrecks.insert(id);
+            assert!(!scene.pilots[&session].bound);
+        }
+        let expected = if exclude_viewers { vec![A, B] } else { vec![A, B, C] };
+        let started = scene.tractor_pull(A, id, 400.0, 100.0, at);
+        assert_eq!(started.iter().map(Out::session).collect::<Vec<_>>(), expected);
+        for notification in &started {
+            assert_eq!(names(notification), ["SetMaxSpeed", "SetBallFree", "SetBallMass", "SetSpeedFraction", "FollowBall"]);
+        }
+        assert_eq!(scene.wreck(id).unwrap().pull.unwrap().source_ship, source);
+        let messages = crate::sim::Sim::messages(started);
+        assert_shared_notification(&messages, [0, 1]);
+        if !exclude_viewers {
+            assert_shared_notification(&messages, [1, 2]);
+        }
+        assert!(scene.tractor_pull(A, id, 400.0, 100.0, at).is_empty());
+        let stopped = scene.tractor_release(id, source, at + SECOND);
+        assert_eq!(stopped.iter().map(Out::session).collect::<Vec<_>>(), expected);
+        for notification in &stopped {
+            assert_eq!(names(notification), ["SetMaxSpeed", "SetSpeedFraction", "SetBallVelocity", "Stop"]);
+        }
+        let messages = crate::sim::Sim::messages(stopped);
+        assert_shared_notification(&messages, [0, 1]);
+        if !exclude_viewers {
+            assert_shared_notification(&messages, [1, 2]);
+        }
+        assert!(scene.wreck(id).unwrap().pull.is_none());
+        assert!(scene.tractor_release(id, source, at + SECOND).is_empty());
+    }
+}

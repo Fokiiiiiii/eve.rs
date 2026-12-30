@@ -102,8 +102,8 @@ impl Scene {
         for (session, structure_id) in inserted {
             let Some(pilot) = self.pilots.remove(&session) else { continue };
             if let Some(state) = self.structure_modules.get_mut(&structure_id) {
-                state.spec = pilot.ship.spec.clone();
-                state.modules = pilot.modules.clone();
+                state.spec = pilot.ship.spec;
+                state.modules = pilot.modules;
                 state.targeting = pilot.targeting;
             }
             if let Some(health) = self.structure_health.get_mut(&structure_id) {

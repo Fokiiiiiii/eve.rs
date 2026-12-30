@@ -1,5 +1,6 @@
 using Eve.Inventory;
 using Eve.Marshal;
+using Eve.Ships;
 
 namespace Eve.Services.Dogma.Tests;
 
@@ -76,6 +77,40 @@ public class LoadCommandTests
         var mutation = await rig.Items.Mutations.GetAsync(copied[0].Id);
         Assert.Equal(0.75, mutation!.RollFractions![9]);
         Assert.Equal(125, mutation.MutatedValues[9]);
+    }
+
+    [PgFact]
+    public async Task Clipfit_creates_the_fitted_ship_and_puts_each_item_in_its_own_hold()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: 587);
+        var session = Rig.Session(pilot.CharacterId);
+        async Task<(string Reply, Item[] Aboard)> ClipFitAsync(int hull, string rows)
+        {
+            var before = (await rig.Items.InLocationAsync(Rig.Station, pilot.CharacterId)).Select(row => row.Id).ToHashSet();
+            var reply = await rig.SlashAsync(session, $"/clipfit {hull} {rows} {Convert.ToBase64String("My fit"u8)}");
+            var ship = Assert.Single(await rig.Items.InLocationAsync(Rig.Station, pilot.CharacterId), row => !before.Contains(row.Id));
+            Assert.Equal((hull, "My fit", ItemFlags.Hangar), (ship.TypeId, ship.CustomName, ship.Flag));
+            return (reply, [.. await rig.Items.InLocationAsync(ship.Id, pilot.CharacterId)]);
+        }
+
+        // Rifter: a gun, and its ammunition in the cargo hold
+        var rifter = await ClipFitAsync(587, "185:5:100,484:27:1");
+        Assert.Contains(rifter.Aboard, row => (row.TypeId, row.Flag, row.Singleton) == (484, 27, true));
+        Assert.Contains(rifter.Aboard, row => (row.TypeId, row.Flag, row.Quantity) == (185, ItemFlags.Cargo, 100));
+        // Thanatos: fighters in their bay, fuel in the fuel bay, and nothing lost
+        var carrier = await ClipFitAsync(23911, "23055:158:9,17887:5:8000,2488:87:5");
+        Assert.Contains(carrier.Aboard, row => (row.TypeId, row.Flag, row.Quantity) == (23055, CharacterShips.FighterBayFlag, 9));
+        Assert.Equal(8000, carrier.Aboard.Where(row => row.TypeId == 17887).Sum(row => row.Quantity));
+        Assert.Contains(carrier.Aboard, row => row.TypeId == 17887 && row.Flag == 133);
+        Assert.Equal(5, carrier.Aboard.Where(row => row.TypeId == 2488).Sum(row => row.Quantity));
+        // Vexor: drones in the drone bay
+        Assert.Contains((await ClipFitAsync(626, "2488:87:5")).Aboard, row => (row.TypeId, row.Flag, row.Quantity) == (2488, CharacterShips.DroneBayFlag, 5));
+
+        Assert.StartsWith("Reading", await rig.SlashAsync(session, "/clipfit"));
+        Assert.StartsWith("Usage", await rig.SlashAsync(session, "/clipfit 587 484:27:2"));
+        Assert.StartsWith("Usage", await rig.SlashAsync(session, "/clipfit 587 hello"));
+        Assert.Equal("Only ship fittings can be created.", await rig.SlashAsync(session, "/clipfit 484 484:27:1"));
     }
 
     [PgFact]

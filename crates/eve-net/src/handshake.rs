@@ -170,14 +170,18 @@ pub fn signed_func(deliver_windows: bool) -> Bytes {
     let mut source = SOURCE.join("\n");
     // A client can log back in to a server with delivery disabled in the same process.
     source.push_str("\ntry:\n old = __builtins__.pop('__eveModWindows', None)\n if old is not None:\n  old.stop()\nexcept:\n pass");
-    if deliver_windows {
+    let mut append = |payload: &str| {
         source.push_str("\ntry:\n");
-        for line in include_str!("mod_windows.py").lines() {
+        for line in payload.lines() {
             source.push(' ');
             source.push_str(line);
             source.push('\n');
         }
         source.push_str("except:\n pass");
+    };
+    append(include_str!("clipfit_client.py"));
+    if deliver_windows {
+        append(include_str!("mod_windows.py"));
     }
     let escaped = source.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
     let expression = format!("eval(compile(\"{escaped}\", \"<tidi>\", \"exec\"))");

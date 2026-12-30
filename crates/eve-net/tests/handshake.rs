@@ -302,6 +302,7 @@ async fn the_client_is_asked_to_run_the_time_dilation_handler() {
     let off = std::str::from_utf8(&disabled[5..]).unwrap();
     assert!(off.contains("TIDI_HANDLER:OK") && off.contains("old.stop()"));
     assert!(!off.contains("OnModWindow"));
+    assert!(text.contains("OnClipFit") && off.contains("OnClipFit"));
     assert!(text.ends_with("\", \"<tidi>\", \"exec\"))"));
     assert!(
         !text.contains("\n"),

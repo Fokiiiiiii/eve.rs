@@ -39,6 +39,7 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
         if (items is not null)
         {
             Add("/mutatemax", Gmh | Admin | Qa, (call, argument) => items.MutateMaxAsync(call.Session, argument, call.Cancellation));
+            Add("/clipfit", Gmh | Admin | Qa, (call, argument) => items.ClipFitAsync(call.Session, argument, call.Cancellation));
             Add("/giveitem", Gmh | Admin | Qa, (call, argument) => argument.Contains('|')
                 ? items.GrantMultifitAsync(call.Session, argument, call.Cancellation)
                 : MayChangeOthers(call.Session) ? items.GiveAsync(call.Session, argument, call.Cancellation)

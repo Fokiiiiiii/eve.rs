@@ -68,22 +68,6 @@ public sealed record ItemMutationPosition(long? DockedLocationId, long? ShipId, 
 /// </summary>
 public sealed record ItemMutationChange(Item After, long PreviousLocationId, int PreviousFlag, long PreviousQuantity);
 
-/// <summary>One item the GM command has already verified is fitted to the active ship or is in an allowed reachable hold.</summary>
-public sealed record ItemMutationMaximumTarget(long ItemId, long LocationId, int Flag);
-
-/// <summary>Copies fitted state and bank membership to a mutation result ID in the same transaction.</summary>
-public delegate Task ItemMutationStateCopyAsync(
-    NpgsqlConnection connection,
-    NpgsqlTransaction transaction,
-    long shipId,
-    int flag,
-    long oldItemId,
-    long newItemId,
-    CancellationToken cancellationToken);
-
-/// <summary>The atomic result of raising zero or more items to their selected maximum mutation.</summary>
-public sealed record ItemMutationMaximumResult(long Changed, long Skipped, IReadOnlyList<ItemMutationChange> Changes, IReadOnlyDictionary<string, long> SkippedReasons);
-
 /// <summary>
 /// The mutated item that was created, with the provenance that was recorded for it, and the changes the mutation made to the inventory in the
 /// order they are announced: the mutaplasmid, the source, then the item made.
@@ -211,103 +195,50 @@ public sealed class ItemMutationService
         return outcome;
     }
 
-    /// <summary>Raises every supplied owner-checked item to the best static-data mutation in one transaction.</summary>
-    public async Task<ItemMutationMaximumResult> MaximizeAsync(
-    long characterId,
-    IReadOnlyList<ItemMutationMaximumTarget> targets,
-    ItemMutationStateCopyAsync? copyState = null,
-    CancellationToken cancellationToken = default)
+    /// <summary>
+    /// The best mutation of each item that has one and is not that already, by item id. An item that is mutated is judged by what it was made of.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<long, BestMutation>> BestAsync(IReadOnlyCollection<Item> items, CancellationToken cancellationToken)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(characterId);
-        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        long changed = 0;
-        long skipped = 0;
-        var changes = new List<ItemMutationChange>();
-        var reasons = new Dictionary<string, long>(StringComparer.Ordinal);
-        var droneCategoryId = _statics.CategoryId("Drone");
-
-        void Skip(string reason, long count)
+        var records = await _mutations.GetManyAsync([.. items.Select(item => item.Id)], cancellationToken);
+        int SourceTypeOf(Item item) => records.GetValueOrDefault(item.Id)?.SourceTypeId ?? item.TypeId;
+        await _statics.EnsureTypesAsync([.. items.Select(SourceTypeOf).Distinct()], cancellationToken);
+        var best = new Dictionary<long, BestMutation>();
+        foreach (var item in items)
         {
-            skipped += count;
-            reasons[reason] = reasons.GetValueOrDefault(reason) + count;
-        }
-
-        foreach (var target in targets.DistinctBy(target => target.ItemId).OrderBy(target => target.ItemId))
-        {
-            var item = await _items.LockAndGetAsync(connection, transaction, target.ItemId, cancellationToken);
-            if (item is null) { Skip("item missing", 1); continue; }
-            if (item.OwnerId != characterId) { Skip("wrong owner", Math.Max(1, item.Quantity)); continue; }
-            if (item.LocationId != target.LocationId || item.Flag != target.Flag) { Skip("item moved", Math.Max(1, item.Quantity)); continue; }
-
-            var stored = await _mutations.GetAsync(connection, transaction, item.Id, cancellationToken);
-            var sourceTypeId = stored?.SourceTypeId ?? item.TypeId;
-            await _statics.EnsureTypesAsync([sourceTypeId, item.TypeId], cancellationToken);
-            var isDrone = droneCategoryId is { } droneId && _statics.Type(sourceTypeId)?.CategoryId == droneId;
-            if (item.Flag == ItemFlags.InSpace && isDrone) { Skip("drone in flight", Math.Max(1, item.Quantity)); continue; }
-            if (isDrone && item.Flag is not (ItemFlags.DroneBay or ItemFlags.Cargo or ItemFlags.Hangar)) { Skip("drone outside a reachable hold", Math.Max(1, item.Quantity)); continue; }
-            if (item.Flag == ItemFlags.DroneBay && !isDrone) { Skip("not a drone", 1); continue; }
-            if (item.BlueprintLocked) { Skip("item locked", Math.Max(1, item.Quantity)); continue; }
-            if (!isDrone && !item.Singleton) { Skip("module is stacked", 1); continue; }
-
-            var sourceAttributes = _statics.Type(sourceTypeId)?.Attributes ?? new Dictionary<int, double>();
-            if (_catalog.BestPlan(sourceTypeId, sourceAttributes) is not Accepted<MutationPlan> accepted)
-            {
-                Skip("no applicable mutaplasmid", isDrone ? Math.Max(1, item.Quantity) : 1);
+            if (_statics.Type(SourceTypeOf(item)) is not { } source || _catalog.Best(source.TypeId, source.Attributes) is not { } mutation)
                 continue;
-            }
-            var plan = accepted.Value;
-            var multipliers = plan.Ranges.ToDictionary(range => range.AttributeId, range => MutationMath.BestMultiplier(range, sourceAttributes[range.AttributeId]));
-            var fractions = plan.Ranges.ToDictionary(range => range.AttributeId,
-                range => range.Min == range.Max || multipliers[range.AttributeId] == range.Min ? 0.0 : 1.0);
-            var valuesOutcome = MutationMath.MutatedValues(sourceAttributes, plan.Ranges, multipliers);
-            if (valuesOutcome is not Accepted<IReadOnlyDictionary<int, double>> values)
-            {
-                Skip("source attribute unavailable", isDrone ? Math.Max(1, item.Quantity) : 1);
+            if (records.GetValueOrDefault(item.Id) is { } record && record.MutatorTypeId == mutation.Plan.MutatorTypeId &&
+                mutation.Multipliers.All(roll => record.Multipliers.GetValueOrDefault(roll.Key) == roll.Value))
                 continue;
-            }
-            var baseValues = plan.Ranges.ToDictionary(range => range.AttributeId, range => sourceAttributes[range.AttributeId]);
-            var alreadyMaximum = item.Singleton && item.TypeId == plan.OutputTypeId && stored is not null
-                && stored.MutatorItemId == item.Id
-                && stored.MutatorTypeId == plan.MutatorTypeId
-                && SameValues(stored.Multipliers, multipliers)
-                && SameValues(stored.BaseValues, baseValues)
-                && SameValues(stored.MutatedValues, values.Value)
-                && stored.RollFractions is not null && SameValues(stored.RollFractions, fractions);
-            if (alreadyMaximum) { Skip("already maximum", 1); continue; }
-
-            var units = isDrone ? Math.Max(1, item.Quantity) : 1;
-            changes.Add(new ItemMutationChange(item with { LocationId = characterId, Flag = ItemFlags.Hangar, Quantity = 0 },
-                item.LocationId, item.Flag, item.Quantity));
-            for (long unit = 0; unit < units; unit++)
-            {
-                var resultId = await _items.CreateAsync(connection, transaction,
-                    new NewItem(plan.OutputTypeId, item.OwnerId, item.LocationId, item.Flag, 1, Singleton: true,
-                        CustomName: item.CustomName, CustomInfo: item.CustomInfo), cancellationToken);
-                var result = new Item(resultId, plan.OutputTypeId, item.OwnerId, item.LocationId, item.Flag, 1,
-                    Singleton: true, CustomName: item.CustomName, CustomInfo: item.CustomInfo);
-                if (copyState is not null)
-                    await copyState(connection, transaction, target.LocationId, target.Flag, item.Id, resultId, cancellationToken);
-                await _mutations.UpsertAsync(connection, transaction, new ItemMutationRecord(
-                    resultId, plan.MutatorTypeId, resultId, sourceTypeId, stored?.SourceItemId ?? item.Id, characterId, _nowUnixMs(),
-                    multipliers, baseValues, values.Value, fractions), cancellationToken);
-                await _events.PublishMutatedAsync(connection, transaction,
-                    new ItemMutated(resultId, plan.OutputTypeId, plan.MutatorTypeId, sourceTypeId, characterId),
-                    $"char:{characterId}", cancellationToken);
-                changes.Add(new ItemMutationChange(result, 0, 0, 0));
-                changed++;
-            }
-            await _items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
+            best[item.Id] = mutation;
         }
-
-        if (changed > 0) await transaction.CommitAsync(cancellationToken);
-        else await transaction.RollbackAsync(cancellationToken);
-        if (changed > 0) _events.Wake();
-        return new ItemMutationMaximumResult(changed, skipped, changes, reasons);
+        return best;
     }
 
-    private static bool SameValues(IReadOnlyDictionary<int, double> left, IReadOnlyDictionary<int, double> right) =>
-        left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out var value) && pair.Value.Equals(value));
+    /// <summary>
+    /// Makes one mutated item in the place of <paramref name="replaced"/>, with its provenance and its event, inside the caller's transaction. No mutaplasmid
+    /// is consumed, and the caller deletes the replaced item and calls <see cref="Wake"/> after its commit.
+    /// </summary>
+    public async Task<Item> CreateBestAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Item replaced, BestMutation mutation,
+        CancellationToken cancellationToken)
+    {
+        var plan = mutation.Plan;
+        var source = _statics.Type(plan.SourceTypeId)!.Attributes;
+        var values = ((Accepted<IReadOnlyDictionary<int, double>>)MutationMath.MutatedValues(source, plan.Ranges, mutation.Multipliers)).Value;
+        var id = await _items.CreateAsync(connection, transaction,
+            new NewItem(plan.OutputTypeId, replaced.OwnerId, replaced.LocationId, replaced.Flag, 1, Singleton: true), cancellationToken);
+        await _mutations.InsertAsync(connection, transaction, new ItemMutationRecord(
+            id, plan.MutatorTypeId, 0, plan.SourceTypeId, replaced.Id, replaced.OwnerId, _nowUnixMs(), mutation.Multipliers,
+            plan.Ranges.ToDictionary(range => range.AttributeId, range => source[range.AttributeId]), values,
+            plan.Ranges.ToDictionary(range => range.AttributeId, range => mutation.Multipliers[range.AttributeId] == range.Max ? 1d : 0d)), cancellationToken);
+        await _events.PublishMutatedAsync(connection, transaction,
+            new ItemMutated(id, plan.OutputTypeId, plan.MutatorTypeId, plan.SourceTypeId, replaced.OwnerId), $"char:{replaced.OwnerId}", cancellationToken);
+        return new Item(id, plan.OutputTypeId, replaced.OwnerId, replaced.LocationId, replaced.Flag, 1, Singleton: true, CustomName: null);
+    }
+
+    /// <summary>Asks for the events of committed mutations to be delivered now.</summary>
+    public void Wake() => _events.Wake();
 
     private async Task<ItemMutationOutcome> MutateInTransactionAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, ItemMutationRequest request, CancellationToken cancellationToken)

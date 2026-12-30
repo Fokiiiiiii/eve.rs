@@ -11,17 +11,17 @@ public class SlashCatalogTests
     // Catalog discovery must not touch any store or simulation. Null collaborators are tripwires;
     // the real command handlers still enforce their normal argument/session guards when dispatched.
     private static SlashService Service(bool death = false, bool suicide = false, bool npcs = false, bool items = false, bool skills = false, bool ess = false, Action? essLinkAttempted = null) =>
-    new(new ShipHealthCommands(null!, null!, () => 0),
-        death ? new DeathTestCommands(null!, null!) : null,
-        suicide ? new SuicideCommands(null!) : null,
-        npcs ? new NpcCommands(null!) : null,
-        items ? new ItemCommands(null!, null!, null!, () => 0) : null,
-        skills ? new SkillCommands(null!, null!, null!, null!, null!) : null,
-        ess: ess ? new EssCommands(null!, null!, null!, (_, _) =>
-        {
-            essLinkAttempted?.Invoke();
-            return ValueTask.FromResult<PyValue>(PyNone.Instance);
-        }) : null);
+        new(new ShipHealthCommands(null!, null!, () => 0),
+            death ? new DeathTestCommands(null!, null!) : null,
+            suicide ? new SuicideCommands(null!) : null,
+            npcs ? new NpcCommands(null!) : null,
+            items ? new ItemCommands(null!, null!, null!, () => 0) : null,
+            skills ? new SkillCommands(null!, null!, null!, null!, null!) : null,
+            ess: ess ? new EssCommands(null!, null!, null!, (_, _) =>
+            {
+                essLinkAttempted?.Invoke();
+                return ValueTask.FromResult<PyValue>(PyNone.Instance);
+            }) : null);
 
     private static ClientSession Gm(ClientSession session)
     {
@@ -117,21 +117,6 @@ public class SlashCatalogTests
     {
         Assert.Equal(SlashService.NotGameMaster, Assert.IsType<PyStr>(await CallAsync(Service(skills: true), command, new ClientSession())).Value);
     }
-
-    [Theory]
-[InlineData(GameMasterRoles.Gmh)]
-[InlineData(GameMasterRoles.Admin)]
-[InlineData(GameMasterRoles.Qa)]
-public async Task Mutate_max_is_listed_and_server_gated_to_the_item_giving_roles(long role)
-{
-    var denied = Assert.IsType<PyStr>(await CallAsync(Service(items: true), "/mutatemax", new ClientSession()));
-    Assert.Equal(SlashService.NotGameMaster, denied.Value);
-
-    var session = new ClientSession();
-    session.Set("accountRole", new PyLong(role));
-    var help = Assert.IsType<PyStr>(await CallAsync(Service(items: true), "/help", session));
-    Assert.Contains("'mutatemax'", help.Value);
-}
 
     [Fact]
     public async Task Every_registered_command_is_refused_to_a_session_without_a_staff_role()

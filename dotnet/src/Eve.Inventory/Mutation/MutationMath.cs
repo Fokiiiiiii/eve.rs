@@ -61,16 +61,6 @@ public static class MutationMath
         return range.Min + fraction * (range.Max - range.Min);
     }
 
-    /// <summary>Selects the multiplier endpoint that the V24 mutation window marks as positive for this base value.</summary>
-    public static double BestMultiplier(AttributeRange range, double baseValue)
-    {
-        var atMin = baseValue * range.Min;
-        var atMax = baseValue * range.Max;
-        return range.HighIsGood
-            ? atMin >= atMax ? range.Min : range.Max
-            : atMin <= atMax ? range.Min : range.Max;
-    }
-
     /// <summary>Checks a roll vector against the mutaplasmid's intervals: every mutated attribute has a roll, no other attribute does, and each roll is inside its interval (inclusive).</summary>
     public static MutationOutcome<IReadOnlyDictionary<int, double>> ValidateRolls(
         IReadOnlyList<AttributeRange> ranges, IReadOnlyDictionary<int, double> rolls)

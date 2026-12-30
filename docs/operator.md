@@ -10,7 +10,7 @@ Use `dotnet eve-host.dll --ops COMMAND ARGUMENTS` from the binary directory. In 
 | CLI only | `marketdiff SNAPSHOT`, `backupcheck DUMP` |
 | ADMIN or GMH | `incursions`, `economy [DAYS]`, `players [DAYS]` |
 | QA, GMH or ADMIN | `boostsov SYSTEM_ID` (the in-game command defaults to the current system) |
-| GMH, ADMIN or QA | `mutatemax [ITEM_ID]` (maximum mutation for the active ship's fitted modules and drone bay) |
+| GMH, ADMIN or QA | `mutatemax [ITEM_ID]` (in-game only: gives the active ship's fitted modules and the drones in its bay their best abyssal mutation) |
 | GMH, ADMIN or QA | `clipfit` (in-game only: creates the ship fitting on the player's clipboard in the current ship hangar) |
 | ADMIN or ACCOUNTMANAGEMENT | `accounts [SEARCH]`, `account ID` |
 | ADMIN | `grant ID ROLE+ROLE`, `revoke ID ROLE+ROLE` |

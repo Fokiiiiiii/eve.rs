@@ -180,6 +180,7 @@ pub fn signed_func(deliver_windows: bool) -> Bytes {
         source.push_str("except:\n pass");
     };
     append(include_str!("clipfit_client.py"));
+    append(include_str!("corp_picture_client.py"));
     if deliver_windows {
         append(include_str!("mod_windows.py"));
     }

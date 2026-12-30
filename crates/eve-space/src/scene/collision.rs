@@ -183,9 +183,11 @@ impl Scene {
             else {
                 continue;
             };
-            if !self.pilots.get(&session).is_some_and(|pilot| pilot.bound)
-                && self.observers_of(session).is_empty()
-            {
+            let mut recipients = self.observers_of(session);
+            if self.pilots.get(&session).is_some_and(|pilot| pilot.bound) {
+                recipients.insert(0, session);
+            }
+            if recipients.is_empty() {
                 continue;
             }
             let stamp = self.next_stamp(now);
@@ -217,12 +219,7 @@ impl Scene {
                     ));
                 }
             }
-            let own = if self.pilots.get(&session).is_some_and(|pilot| pilot.bound) {
-                actions.clone()
-            } else {
-                Vec::new()
-            };
-            self.backlog.extend(self.tell_split(session, own, actions));
+            self.backlog.extend(Self::broadcast_update(recipients, actions));
         }
     }
 }
@@ -667,6 +664,63 @@ mod tests {
         }
         scene.backlog.clear();
         scene
+    }
+
+    #[test]
+    fn collision_broadcast_preserves_recipients_wire_and_stamp() {
+        for bound in [false, true] {
+            for watched in [false, true] {
+                let mut scene = make_scene_with_binding(4, false);
+                scene.pilots.get_mut(&1).unwrap().bound = bound;
+                for observer in [2, 4] {
+                    let pilot = scene.pilots.get_mut(&observer).unwrap();
+                    pilot.bound = true;
+                    if watched {
+                        pilot.sees.insert(1);
+                    }
+                }
+                // Only the first ship overlaps the station; the others stay far away.
+                let pilot = scene.pilots.get_mut(&1).unwrap();
+                pilot.protected_until = 0;
+                pilot.leaving_station = None;
+                pilot.settled_at = NOON;
+                pilot.ship.position = Vec3::new(1_000_500.0, 0.0, 0.0);
+                pilot.ship.velocity = Vec3::ZERO;
+                pilot.ship.course = Course::Stop;
+                let prior_stamp = scene.next_stamp;
+                let stamp = scene.next_stamp(NOON);
+                scene.next_stamp = prior_stamp;
+
+                scene.resolve_collisions(NOON, None, None);
+
+                let ship = &scene.pilots[&1].ship;
+                assert_ne!(ship.position.x, 1_000_500.0);
+                let ship_id = id(ship.spec.ship_id);
+                let actions = vec![
+                    payload::action(stamp, "SetBallPosition", with_id(&ship_id, vector(ship.position.x, ship.position.y, ship.position.z))),
+                    payload::action(stamp, "SetBallVelocity", with_id(&ship_id, vector(ship.velocity.x, ship.velocity.y, ship.velocity.z))),
+                    payload::action(stamp, "SetSpeedFraction", [ship_id.clone(), real(0.0)]),
+                    payload::action(stamp, "Stop", [ship_id]),
+                ];
+                let own = if bound { actions.clone() } else { Vec::new() };
+                let expected = scene.tell_split(1, own, actions);
+                assert_eq!(scene.backlog, expected);
+                let recipients: Vec<_> = scene.backlog.iter().map(Out::session).collect();
+                assert_eq!(recipients, match (bound, watched) {
+                    (true, true) => vec![1, 2, 4],
+                    (true, false) => vec![1],
+                    (false, true) => vec![2, 4],
+                    (false, false) => vec![],
+                });
+                assert_eq!(scene.next_stamp, if recipients.is_empty() { prior_stamp } else { stamp });
+                for (actual, expected) in scene.backlog.iter().zip(expected.iter()) {
+                    let (Out::Notify { args: a, .. }, Out::Notify { args: b, .. }) = (actual, expected) else {
+                        panic!("expected only collision notifications");
+                    };
+                    assert_eq!(a.clone().into_bytes(), b.clone().into_bytes());
+                }
+            }
+        }
     }
 
     fn assert_same(a: &Scene, b: &Scene) {

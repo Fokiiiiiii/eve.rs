@@ -218,20 +218,62 @@ public class RelocationTests
         }
     }
 
-    [PgFact]
-    public async Task Gm_station_move_refuses_a_docked_pilot_without_a_session_change()
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Gm_move_into_a_structure_docks_the_ship_there_from_space_or_from_a_station(bool docked)
     {
-        await using var rig = await Rig.CreateAsync();
-        var character = await rig.NewCharacterAsync();
-        var session = await rig.SessionAsync(character);
-        var station = rig.Stations.All.First(s => s.SolarSystemId != session.GetInt("solarsystemid2"));
-        ((Sink)session.Sink!).Sent.Clear();
+        const long structure = 1_040_000_000_001;
+        foreach (var remote in new[] { false, true })
+        {
+            await using var rig = await Rig.CreateAsync();
+            var character = await rig.NewCharacterAsync();
+            var session = await rig.SessionAsync(character);
+            var origin = (int)session.GetInt("solarsystemid2")!.Value;
+            var system = remote ? Elsewhere(rig, origin) : rig.Systems.Get(origin)!;
+            rig.Space.StructureExistsAsync = (id, _) => Task.FromResult(id == structure);
+            rig.Space.StructureSystemAsync = (id, _) => Task.FromResult<int?>(id == structure ? system.Id : null);
+            var relocation = new Eve.Host.HostGmRelocation(rig.Space, rig.Systems, rig.Stations, null!, rig.CharacterSessions);
+            rig.Registry.Register(new Eve.Services.Slash.SlashService(null!,
+                teleport: new Eve.Services.Slash.TeleportCommands(relocation), hasLegacyAccess: _ => true));
+            Task<PyValue> BindAsync(int place) => rig.WireCallAsync(session, "beyonce", "MachoBindObject",
+                [Py.Tuple(new PyInt(place), new PyInt(5)), PyNone.Instance]);
+            if (!docked)
+            {
+                await rig.Space.UndockAsync(session, null, CancellationToken.None);
+                await BindAsync(origin);
+            }
+            rig.Sim.ConditionAnswer = new SimCondition(0.1, 0.4, 0.75, 0.5);
 
-        Assert.Equal("Station-to-station relocation is not available for a docked pilot.",
-            await rig.Space.RelocateToStationAsync(session, station.SolarSystemId, station.Id, character.ShipId, CancellationToken.None));
-        Assert.DoesNotContain("$sessionchange", Sequence.Of(session));
-        Assert.Equal(Rig.Station, session.GetInt("stationid"));
-        Assert.Empty(rig.Sim.Heard.OfType<SimEnter>());
+            var answer = JsSemantics.StringValue(await rig.WireCallAsync(session, "slash", "SlashCmd", [new PyStr($"/tr me {structure}")]));
+            if (docked)
+            {
+                // out of the station first: the client loads space, and the ship docks when its ballpark is there
+                Assert.Equal("Station transfer queued until the undock ballpark is ready.", answer);
+                Assert.Equal(system.Id, session.GetInt("solarsystemid"));
+                Assert.Null(session.DockedLocationId);
+                await BindAsync(system.Id);
+                await rig.Space.QuiesceAsync();
+            }
+            else
+                Assert.Equal($"Transported me to {system.Name} ({system.Id}).", answer);
+
+            Assert.Equal(structure, session.GetInt("structureid"));
+            Assert.Null(session.GetInt("stationid"));
+            Assert.Equal(((long)system.Id, (long)system.Id, (long)system.Id),
+                (session.GetInt("solarsystemid"), session.GetInt("solarsystemid2"), session.GetInt("locationid")));
+            Assert.False(rig.Space.IsInSpace(session));
+            Assert.Contains(rig.Sim.Heard.OfType<SimLeave>(), leave => leave.SessionId == (ulong)session.SessionId);
+            var ship = await rig.Items.GetAsync(character.ShipId);
+            Assert.Equal((structure, ItemFlags.Hangar), (ship!.LocationId, ship.Flag));
+            var snapshot = await rig.Ships.LoadAsync(character.CharacterId);
+            Assert.Equal((system.Id, system.ConstellationId, system.RegionId, structure),
+                (snapshot!.Character.SolarSystemId, snapshot.Character.ConstellationId, snapshot.Character.RegionId, snapshot.Character.StationId));
+
+            var sent = Events.Of(session, clear: false).Count;
+            Assert.Null(await rig.Space.RelocateToStationAsync(session, system.Id, structure, character.ShipId, CancellationToken.None));
+            Assert.Equal(sent, Events.Of(session).Count);
+        }
     }
 
     [PgFact]

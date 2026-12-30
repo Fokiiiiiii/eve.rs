@@ -58,10 +58,11 @@ internal sealed class HostGmRelocation(SpaceSessions space, SolarSystemCatalog s
         return new GmDestination(place.SolarSystemId, systems.Get(place.SolarSystemId)?.Name ?? place.SolarSystemId.ToString(), place.Position);
     }
 
-    public Task<GmDestination?> StationAsync(long stationId, CancellationToken cancellationToken)
+    public async Task<GmDestination?> StationAsync(long stationId, CancellationToken cancellationToken)
     {
-        var station = stations.Get(stationId);
-        return Task.FromResult(station is null ? null : new GmDestination(station.SolarSystemId, station.SolarSystemName, StationId: station.Id));
+        var system = stations.Get(stationId)?.SolarSystemId
+            ?? (space.StructureSystemAsync is { } systemOf ? await systemOf(stationId, cancellationToken) : null);
+        return system is { } id ? new GmDestination(id, systems.Get(id)?.Name ?? id.ToString(), StationId: stationId) : null;
     }
 
     public Task<string?> MoveAsync(ClientSession session, GmDestination destination, CancellationToken cancellationToken) =>

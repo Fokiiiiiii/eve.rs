@@ -36,6 +36,7 @@ public interface IGmRelocation
     /// <summary>Where an item of the caller's solar system is (a celestial or a pilot's ship), or null when the simulation does not know it there.</summary>
     Task<GmDestination?> ItemPlaceAsync(ClientSession caller, long itemId, CancellationToken cancellationToken);
 
+    /// <summary>A station or a deployed Upwell structure as a destination to dock at, or null when the id is neither.</summary>
     Task<GmDestination?> StationAsync(long stationId, CancellationToken cancellationToken);
 
     /// <summary>Moves the session's pilot to the destination; null when it is there, else the words of the refusal.</summary>
@@ -113,7 +114,7 @@ public sealed class TeleportCommands(
     /// <summary>
     /// <c>/tr &lt;me|character&gt; &lt;destination&gt;</c> (EVE.js <c>handleTransportCommand</c>): the pilot is moved to a solar system's anchor, to a place given as
     /// <c>pos=x,y,z</c> (or three numbers) in the pilot's system, to a place offset by <c>offset=x,y,z</c> from the pilot or from a destination, or to another pilot's
-    /// place (<c>me</c> is the caller's), a station, or an item in the caller's system. <c>noblock</c> is ignored. A station destination docks the pilot;
+    /// place (<c>me</c> is the caller's), a station, an Upwell structure, or an item in the caller's system. <c>noblock</c> is ignored. A station or structure destination docks the pilot;
     /// other destinations place the ship in space (no gate, range or timer rule applies).
     /// </summary>
     public async Task<string> TrAsync(ClientSession session, string argument, CancellationToken cancellationToken, bool mayMoveOthers = true)

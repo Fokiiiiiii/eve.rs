@@ -43,7 +43,10 @@ public sealed partial class SpaceSessions
     public async Task<string?> RelocateToStationAsync(ClientSession session, int solarSystemId, long stationId,
         long expectedShipId, CancellationToken cancellationToken)
     {
-        if (_stations.Get(stationId) is not { } station || station.SolarSystemId != solarSystemId)
+        // the destination is a station of the static data or an Upwell structure of the host
+        var destinationSystem = _stations.Get(stationId)?.SolarSystemId
+            ?? (StructureSystemAsync is { } systemOf ? await systemOf(stationId, cancellationToken) : null);
+        if (destinationSystem != solarSystemId || _systems.Get(solarSystemId) is not { } place)
             return "The requested station is invalid.";
         var id = (ulong)session.SessionId;
         var gate = _relocationGates.GetValue(session, _ => new SemaphoreSlim(1, 1));
@@ -51,8 +54,18 @@ public sealed partial class SpaceSessions
         try
         {
             if (_pendingDockedEntries.ContainsKey(id)) return "A space relocation is still being resolved.";
+            if (session.DockedLocationId == stationId) return null;
             if (!_pilots.TryGetValue(id, out var pilot))
-                return "Station-to-station relocation is not available for a docked pilot.";
+            {
+                // A docked pilot goes out into the destination's system first, and docks when its client has the ballpark.
+                using (session.BeginLocationChange())
+                    if (await RelocateCoreAsync(session, solarSystemId, null, null, cancellationToken, null) is { } refusal)
+                        return refusal;
+                if (!_pilots.TryGetValue(id, out pilot))
+                    return "The active pilot is no longer available.";
+                lock (pilot)
+                    pilot.AwaitingUndockBind = !pilot.BallparkBound;
+            }
             if (!ReferenceEquals(pilot.Session, session) || session.CharacterId != pilot.CharacterId ||
                 session.GetInt("shipid") != expectedShipId || pilot.ShipId != expectedShipId || pilot.SimulationScene.InstanceId != 0)
                 return "The active pilot is not in a public space scene.";
@@ -90,8 +103,8 @@ public sealed partial class SpaceSessions
                 if (!condition.Accepted || condition.Condition is null)
                     return "The ship condition could not be saved.";
                 await FinishDockingAsync(pilot, stationId, condition.Condition,
-                    (station.SolarSystemId, station.ConstellationId, station.RegionId));
-                if (session.GetInt("stationid") != stationId)
+                    (place.Id, place.ConstellationId, place.RegionId));
+                if (session.DockedLocationId != stationId)
                     return "The pilot could not be moved to the station.";
                 _sim.Leave(id, LeaveWhy.Jumped);
                 return null;

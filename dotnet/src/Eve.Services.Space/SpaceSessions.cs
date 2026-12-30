@@ -160,6 +160,9 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
     public PgDeployedStore? DeployedRecords { get; set; }
     public Func<long, CancellationToken, Task<bool>>? StructureExistsAsync { get; set; }
 
+    /// <summary>The solar system a deployed structure is in, or null when the host has no such structure.</summary>
+    public Func<long, CancellationToken, Task<int?>>? StructureSystemAsync { get; set; }
+
     /// <summary>The fleet a character is in (its id), or null when it is in none: a command burst reaches the ships of its source's fleet (track C6).</summary>
     public Func<long, CancellationToken, Task<long?>>? FleetIdOfAsync { get; set; }
     public Func<long, long[], CancellationToken, Task<IReadOnlySet<long>>>? FleetMatesAmongAsync { get; set; }

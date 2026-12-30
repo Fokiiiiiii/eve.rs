@@ -63,26 +63,7 @@ public sealed class ItemMutationStore
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9::text::jsonb, $10::text::jsonb, $11::text::jsonb)
             """), cancellationToken,
             record.ItemId, record.MutatorTypeId, record.MutatorItemId, record.SourceTypeId, record.SourceItemId, record.CharacterId, record.CreatedAtMs,
-            Serialize(record.Multipliers), Serialize(record.BaseValues), Serialize(record.MutatedValues), Serialize(record.RollFractions!));
-    }
-
-    /// <summary>Inserts or refreshes a mutated item's provenance in the caller's transaction.</summary>
-    public async Task UpsertAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ItemMutationRecord record, CancellationToken cancellationToken = default)
-    {
-        Validate(record);
-        await Sql.ExecuteAsync(connection, transaction, Q("""
-            INSERT INTO {schema}.item_mutations (item_id, mutator_type_id, mutator_item_id, source_type_id, source_item_id, character_id, created_at_ms,
-                                                 rolls, base_values, mutated_values, roll_fractions)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9::text::jsonb, $10::text::jsonb, $11::text::jsonb)
-            ON CONFLICT (item_id) DO UPDATE SET
-                mutator_type_id = EXCLUDED.mutator_type_id, mutator_item_id = EXCLUDED.mutator_item_id,
-                source_type_id = EXCLUDED.source_type_id, source_item_id = EXCLUDED.source_item_id,
-                character_id = EXCLUDED.character_id, created_at_ms = EXCLUDED.created_at_ms,
-                rolls = EXCLUDED.rolls, base_values = EXCLUDED.base_values,
-                mutated_values = EXCLUDED.mutated_values, roll_fractions = EXCLUDED.roll_fractions
-            """), cancellationToken,
-            record.ItemId, record.MutatorTypeId, record.MutatorItemId, record.SourceTypeId, record.SourceItemId, record.CharacterId, record.CreatedAtMs,
-            Serialize(record.Multipliers), Serialize(record.BaseValues), Serialize(record.MutatedValues), Serialize(record.RollFractions!));
+            Serialize(record.Multipliers), Serialize(record.BaseValues), Serialize(record.MutatedValues), Serialize(record.RollFractions));
     }
 
     public Task CopyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
@@ -103,18 +84,6 @@ public sealed class ItemMutationStore
                    rolls::text, base_values::text, mutated_values::text, roll_fractions::text
             FROM {schema}.item_mutations WHERE item_id = $1
             """));
-        command.Parameters.Add(new NpgsqlParameter { Value = itemId });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;
-    }
-
-    public async Task<ItemMutationRecord?> GetAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long itemId, CancellationToken cancellationToken = default)
-    {
-        await using var command = new NpgsqlCommand(Q("""
-            SELECT item_id, mutator_type_id, mutator_item_id, source_type_id, source_item_id, character_id, created_at_ms,
-                   rolls::text, base_values::text, mutated_values::text, roll_fractions::text
-            FROM {schema}.item_mutations WHERE item_id = $1
-            """), connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = itemId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;
@@ -147,17 +116,6 @@ public sealed class ItemMutationStore
         reader.GetInt64(0), reader.GetInt32(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6),
         Deserialize(reader.GetString(7)), Deserialize(reader.GetString(8)), Deserialize(reader.GetString(9)),
         reader.IsDBNull(10) ? null : Deserialize(reader.GetString(10)));
-
-
-    private static void Validate(ItemMutationRecord record)
-    {
-        if (record.ItemId <= 0 || record.CharacterId <= 0)
-            throw new ArgumentOutOfRangeException(nameof(record), "a mutated item and its character are positive ids");
-        if (record.Multipliers.Count == 0 || record.Multipliers.Count != record.BaseValues.Count
-            || record.Multipliers.Count != record.MutatedValues.Count
-            || record.RollFractions is null || record.RollFractions.Count != record.Multipliers.Count)
-            throw new ArgumentException("a mutation records one multiplier, fraction, base value and result for each mutated attribute", nameof(record));
-    }
 
     private static string Serialize(IReadOnlyDictionary<int, double> values) => JsonSerializer.Serialize(values, Json);
 

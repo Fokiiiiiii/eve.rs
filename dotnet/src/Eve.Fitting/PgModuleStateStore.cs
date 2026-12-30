@@ -162,40 +162,17 @@ public sealed class PgModuleStateStore
             """, cancellationToken, originals, duplicates, copies[shipId], shipId);
     }
 
-    /// <summary>Moves one fitted module's online state, damage and weapon-bank membership to its replacement item ID.</summary>
-    public async Task CopyMutationItemStateAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
-        long shipId,
-        int flag,
-        long oldItemId,
-        long newItemId,
-        CancellationToken cancellationToken)
+    /// <summary>Hands the state, the damage and the weapon groups of fitted modules to the items that take their places (old item id to new).</summary>
+    public async Task ReplaceItemsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long shipId,
+        IReadOnlyDictionary<long, long> replacements, CancellationToken cancellationToken)
     {
-        var fitted = Slots.IsSlotFlag(flag);
         await Sql.ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock($1)", cancellationToken, shipId);
-        if (fitted)
-        {
+        foreach (var (table, column) in new[] { ("module_state", "item_id"), ("module_condition", "item_id"),
+            ("weapon_bank", "master_module_id"), ("weapon_bank", "slave_module_id") })
             await Sql.ExecuteAsync(connection, transaction, $"""
-                INSERT INTO {_schema}.module_state (item_id, state)
-                SELECT $2, state FROM {_schema}.module_state WHERE item_id = $1
-                ON CONFLICT (item_id) DO UPDATE SET state = EXCLUDED.state
-                """, cancellationToken, oldItemId, newItemId);
-            await Sql.ExecuteAsync(connection, transaction, $"""
-                UPDATE {_schema}.weapon_bank
-                SET master_module_id = CASE WHEN master_module_id = $2 THEN $3 ELSE master_module_id END,
-                    slave_module_id = CASE WHEN slave_module_id = $2 THEN $3 ELSE slave_module_id END
-                WHERE ship_id = $1 AND (master_module_id = $2 OR slave_module_id = $2)
-                """, cancellationToken, shipId, oldItemId, newItemId);
-        }
-        await Sql.ExecuteAsync(connection, transaction, $"""
-            INSERT INTO {_schema}.module_condition (item_id, damage, shield_charge, armor_damage, incapacitated)
-            SELECT $2, damage, shield_charge, armor_damage, incapacitated
-            FROM {_schema}.module_condition WHERE item_id = $1
-            ON CONFLICT (item_id) DO UPDATE SET
-                damage = EXCLUDED.damage, shield_charge = EXCLUDED.shield_charge,
-                armor_damage = EXCLUDED.armor_damage, incapacitated = EXCLUDED.incapacitated
-            """, cancellationToken, oldItemId, newItemId);
+                UPDATE {_schema}.{table} t SET {column}=r.new_id
+                FROM unnest($1::bigint[], $2::bigint[]) r(old_id, new_id) WHERE t.{column}=r.old_id
+                """, cancellationToken, replacements.Keys.ToArray(), replacements.Values.ToArray());
     }
 
     /// <summary>Serializes changes to one ship's banks and commits the replacement together.</summary>

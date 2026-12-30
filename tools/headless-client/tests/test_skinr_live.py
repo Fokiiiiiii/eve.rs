@@ -194,7 +194,7 @@ def _layout(ship_type_id: int, slot_id: int, component_id: int, category: int) -
 def _component_kind(component_id: int, category: int, *, infinite: bool) -> bytes:
     identifier_field = field(category, type_identifier(component_id))
     kind = field(1, identifier_field)
-    return kind + (number_field(3, 1) if infinite else number_field(2, 1))
+    return kind + (number_field(2, 1) if infinite else number_field(3, 1))
 
 
 def _skin_identifier(character: int, skin_hex: str) -> bytes:
@@ -665,9 +665,19 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
             assert dbseed.sql(
                 f"select count(*) from {inventory}.items where id = {binder}"
             ) == "0"
+            state_deadline = time.monotonic() + 5
+            state = ""
+            while time.monotonic() < state_deadline:
+                state = dbseed.sql(
+                    f"select state from {skinr}.skinr_sequencing_jobs where job_id = '{job_id}'"
+                )
+                if state == "running":
+                    break
+                time.sleep(0.05)
+            assert state == "running"
             assert dbseed.sql(
                 f"select count(*) from {skinr}.skinr_sequencing_jobs "
-                f"where character_id = {character} and state = 'pending'"
+                f"where character_id = {character} and state = 'running'"
             ) == "1"
 
             status, response_type, active = _send(
@@ -677,12 +687,23 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
             active_rows = read_fields(active).get(1, [])
             assert len(active_rows) == 1
             assert uuid.UUID(bytes=read_fields(read_fields(active_rows[0])[1][0])[1][0]) == job_id
-            assert read_fields(read_fields(active_rows[0])[2][0])[4] == [1]
+            active_attributes = read_fields(read_fields(active_rows[0])[2][0])
+            assert 4 not in active_attributes
+            assert len(active_attributes.get(5, [])) == 1
             status, response_type, pending = _send(
                 channel, JOB + "GetRequest", character, field(1, identifier(job_id))
             )
             assert (status, response_type) == (200, JOB + "GetResponse")
-            assert read_fields(read_fields(pending)[1][0])[4] == [1]
+            job_attributes = read_fields(read_fields(pending)[1][0])
+            assert 4 not in job_attributes
+            assert len(job_attributes.get(5, [])) == 1
+
+            started_notice_name = None
+            while started_notice_name is None:
+                notice_name, payload = _notice(next(notices))
+                if notice_name == JOB + "StartedNotice":
+                    assert uuid.UUID(bytes=read_fields(read_fields(payload)[1][0])[1][0]) == job_id
+                    started_notice_name = notice_name
 
             # The saved design can be deleted after start: the durable job carries its authoritative layout.
             status, response_type, _ = _send(
@@ -706,17 +727,21 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
                 f"where kind = '{SEQUENCE_KIND}' and key = '{job_key}' and state = 'pending'"
             )
 
-            event_names = []
-            while len(event_names) < 2:
+            event_names = [started_notice_name]
+            while len(event_names) < 3:
                 notice_name, payload = _notice(next(notices))
-                if notice_name.endswith("CompletedNotice"):
+                # The overlapping retry may announce the same start again.
+                if notice_name == JOB + "StartedNotice" and event_names == [notice_name]:
+                    assert uuid.UUID(bytes=read_fields(read_fields(payload)[1][0])[1][0]) == job_id
+                elif notice_name == JOB + "CompletedNotice":
                     assert uuid.UUID(bytes=read_fields(read_fields(payload)[1][0])[1][0]) == job_id
                     event_names.append(notice_name)
-                elif notice_name.endswith("UpdatedNotice"):
+                elif notice_name == "eve_public.cosmetic.ship.skin.thirdparty.license.api.UpdatedNotice":
                     assert read_fields(payload).get(1)
                     event_names.append(notice_name)
             assert event_names == [
-                "eve_public.cosmetic.ship.skin.thirdparty.sequencing.job.api.CompletedNotice",
+                JOB + "StartedNotice",
+                JOB + "CompletedNotice",
                 "eve_public.cosmetic.ship.skin.thirdparty.license.api.UpdatedNotice",
             ]
 

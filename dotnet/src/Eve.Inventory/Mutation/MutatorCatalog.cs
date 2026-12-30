@@ -7,6 +7,9 @@ namespace Eve.Inventory.Mutation;
 /// <summary>What one mutaplasmid does to one input: the output type and the attributes it moves with their intervals.</summary>
 public sealed record MutationPlan(int MutatorTypeId, int SourceTypeId, int OutputTypeId, IReadOnlyList<AttributeRange> Ranges);
 
+/// <summary>The best result a source can have: the mutaplasmid and the multiplier at the good end of each interval.</summary>
+public sealed record BestMutation(MutationPlan Plan, IReadOnlyDictionary<int, double> Multipliers);
+
 /// <summary>
 /// The mutaplasmids of the static data, read once: which published inputs each takes and to which output type, and the
 /// interval of every attribute it moves. The data is the only source; no type id is written here.
@@ -58,41 +61,39 @@ public sealed class MutatorCatalog
         return new Accepted<MutationPlan>(new MutationPlan(mutatorTypeId, sourceTypeId, output, mutator.Ranges));
     }
 
+    /// <summary>
+    /// The mutaplasmid whose best rolls improve the source the most (the product of the improvement factors of its attributes), or null when none takes
+    /// it. The good end of an interval is the one the attribute's direction asks for; for a negative base value the multiplier works the other way.
+    /// </summary>
+    public BestMutation? Best(int sourceTypeId, IReadOnlyDictionary<int, double> sourceAttributes)
+    {
+        BestMutation? best = null;
+        var bestGain = double.NegativeInfinity;
+        foreach (var (mutatorTypeId, mutator) in _mutators.OrderBy(entry => entry.Key))
+        {
+            if (!mutator.OutputOfInput.TryGetValue(sourceTypeId, out var output) ||
+                mutator.Ranges.Any(range => !sourceAttributes.ContainsKey(range.AttributeId)))
+                continue;
+            var multipliers = new Dictionary<int, double>();
+            var gain = 0d;
+            foreach (var range in mutator.Ranges)
+            {
+                var wantsHigh = range.HighIsGood == sourceAttributes[range.AttributeId] >= 0;
+                var multiplier = multipliers[range.AttributeId] = wantsHigh ? range.High : range.Low;
+                gain += wantsHigh ? Math.Log(multiplier) : -Math.Log(multiplier);
+            }
+            if (gain <= bestGain) continue;
+            bestGain = gain;
+            best = new BestMutation(new MutationPlan(mutatorTypeId, sourceTypeId, output, mutator.Ranges), multipliers);
+        }
+        return best;
+    }
+
     /// <summary>The legal interval of each attribute a mutaplasmid moves, or the refusal for an unknown mutator.</summary>
     public MutationOutcome<IReadOnlyList<AttributeRange>> Intervals(int mutatorTypeId) =>
         _mutators.TryGetValue(mutatorTypeId, out var mutator)
             ? new Accepted<IReadOnlyList<AttributeRange>>(mutator.Ranges)
             : new Refused<IReadOnlyList<AttributeRange>>(MutationRefusal.UnknownMutator);
-
-    /// <summary>
-    /// Chooses one published mutaplasmid mapping for a source type. Candidates are scored by the sum of their best
-    /// fractional improvement per changed attribute; ties use the lower mutaplasmid type ID.
-    /// </summary>
-    public MutationOutcome<MutationPlan> BestPlan(int sourceTypeId, IReadOnlyDictionary<int, double> sourceAttributes)
-    {
-        var candidates = new List<(MutationPlan Plan, double Score)>();
-        foreach (var (mutatorTypeId, mutator) in _mutators.OrderBy(pair => pair.Key))
-        {
-            if (!mutator.OutputOfInput.TryGetValue(sourceTypeId, out var outputTypeId)
-                || mutator.Ranges.Any(range => !sourceAttributes.ContainsKey(range.AttributeId)))
-                continue;
-
-            var score = 0.0;
-            foreach (var range in mutator.Ranges)
-            {
-                var baseValue = sourceAttributes[range.AttributeId];
-                var value = baseValue * MutationMath.BestMultiplier(range, baseValue);
-                if (baseValue != 0)
-                    score += (range.HighIsGood ? value - baseValue : baseValue - value) / Math.Abs(baseValue);
-            }
-            candidates.Add((new MutationPlan(mutatorTypeId, sourceTypeId, outputTypeId, mutator.Ranges), score));
-        }
-
-        return candidates.Count == 0
-            ? new Refused<MutationPlan>(MutationRefusal.InputNotMappable)
-            : new Accepted<MutationPlan>(candidates.OrderByDescending(candidate => candidate.Score)
-                .ThenBy(candidate => candidate.Plan.MutatorTypeId).First().Plan);
-    }
 
     /// <summary>
     /// Reads the mutaplasmids from the static data. A mutaplasmid or input that is not published is left out (the client

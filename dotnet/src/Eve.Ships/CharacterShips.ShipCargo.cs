@@ -55,6 +55,41 @@ public sealed partial class CharacterShips
             snapshot.World.Get(shipId, capacityAttribute) + RoomTolerance;
     }
 
+    /// <summary>
+    /// Creates units of a type in the holds of a ship that take it: its special holds (drone and fighter bays, fuel bay, ammunition hold...) first, then the cargo
+    /// hold, then the fleet hangar. Answers what changed and how many units found no room.
+    /// </summary>
+    public async Task<(IReadOnlyList<ItemChanged> Changes, long Left)> CreateInShipHoldsAsync(long characterId, long shipId, int typeId, long quantity,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockAsync(connection, transaction, characterId, cancellationToken);
+        await statics.EnsureTypesAsync([typeId], cancellationToken);
+        if (await LoadSelectedShipAsync(characterId, shipId, cancellationToken, settleTraining: false) is not { } snapshot
+            || statics.Type(typeId) is not { } type)
+            return ([], quantity);
+
+        var volume = ItemVolumes.Packaged(typeId, type.GroupId, ItemVolumeOf(type), type.PackagedVolume);
+        var aboard = await items.InLocationAsync(shipId, characterId, cancellationToken);
+        var changes = new List<ItemChanged>();
+        foreach (var (flag, rule) in ShipHoldRules.OrderBy(hold => hold.Value is { Categories: null, Groups: null, Types: null }).ThenBy(hold => hold.Key))
+        {
+            if (quantity == 0)
+                break;
+            if (!CanAddToShipHold(flag, type, false, quantity) || statics.AttributeId(rule.AttributeName) is not { } capacity)
+                continue;
+            var free = snapshot.World.Get(shipId, capacity) - await VolumeOfAsync(aboard.Where(item => item.Flag == flag), cancellationToken);
+            var units = volume > 0 ? Math.Min(quantity, (long)Math.Floor((free + RoomTolerance) / volume)) : quantity;
+            if (units <= 0 || await GrantToShipCargoAsync(connection, transaction, characterId, shipId, typeId, units, cancellationToken, flag: flag) is not { } granted)
+                continue;
+            changes.AddRange(granted);
+            quantity -= units;
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return (changes, quantity);
+    }
+
     /// <summary>Grants a stack to the cargo hold or drone bay, checking the selected hold when requested.</summary>
     public async Task<IReadOnlyList<ItemChanged>?> CreateInShipCargoAsync(long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken = default, bool merge = true, bool checkCapacity = false, int flag = CargoFlag)
     {

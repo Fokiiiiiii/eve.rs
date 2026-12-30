@@ -554,7 +554,7 @@ def build(m):
         error = m.get("error")
         body = u64(m["requestId"]) + scene_key(m) + bytes([1 if error is not None else 0])
         if error is None:
-            body += struct.pack("<H", len(m["balls"]))
+            body += struct.pack("<I", len(m["balls"]))
             for ball in m["balls"]:
                 body += i64(ball["itemId"]) + struct.pack("<i4dB", ball["typeId"], *ball["position"], ball["radius"],
                                                             1 if ball["warpInPoint"] else 0)

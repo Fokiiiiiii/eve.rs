@@ -211,6 +211,9 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
     internal async Task<bool> IsDeployedAsync(long structureId, CancellationToken cancellationToken) =>
         await ReadDeployedStructureAsync(structureId, cancellationToken) is not null;
 
+    internal async Task<int?> DeployedSystemAsync(long structureId, CancellationToken cancellationToken) =>
+        await ReadDeployedStructureAsync(structureId, cancellationToken) is { } structure ? (int)Integer(structure["solarSystemID"]) : null;
+
     private async Task<JsonObject?> ReadDeployedStructureAsync(long structureId, CancellationToken cancellationToken)
     {
         if (structureId <= 0)

@@ -535,7 +535,10 @@ internal sealed partial class CharacterServicesComposition
         marketTrading.StructureDirectory = new PersistenceMarketStructureDirectory(
             structureStore,structureDirectoryReadModel,marketTopology,rules,refineryTypeIds);
         if (spaceSessions is not null)
+        {
             spaceSessions.StructureExistsAsync = structureDirectoryReadModel.IsDeployedAsync;
+            spaceSessions.StructureSystemAsync = structureDirectoryReadModel.DeployedSystemAsync;
+        }
         if (spaceSessions is not null)
             spaceSessions.StructureDockingAllowedAsync = StructureDockingAllowedAsync;
         if (spaceSessions is not null)

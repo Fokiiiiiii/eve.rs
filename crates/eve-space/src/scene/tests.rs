@@ -5147,7 +5147,13 @@ fn moon_chunk_ball_targets_the_refinery_module_and_replays_each_drill_phase() {
     );
 
     let removed = scene.remove_moon_chunk(CHUNK, 3, NOON + 7 * SECOND);
+    assert_eq!(removed.iter().map(Out::session).collect::<Vec<_>>(), [SESSION, SESSION + 1]);
     assert_eq!(action_names(&removed[0]), ["TerminalPlayDestructionEffect", "RemoveBalls"]);
+    let [Out::Notify { args: first, .. }, Out::Notify { args: second, .. }] = removed.as_slice() else {
+        panic!("expected both moon chunk removal notifications")
+    };
+    assert_eq!(first, second);
+    assert_eq!(first.clone().into_bytes(), second.clone().into_bytes());
     assert!(scene.system.bodies.iter().all(|body| body.id != CHUNK));
     assert!(
         scene.remove_moon_chunk(CHUNK, 3, NOON + 8 * SECOND).is_empty(),

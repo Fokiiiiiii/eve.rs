@@ -85,11 +85,7 @@ impl Scene {
             if actions.is_empty() {
                 return Vec::new();
             }
-            return self
-                .structure_audience()
-                .into_iter()
-                .map(|session| Self::update(session, actions.clone()))
-                .collect();
+            return Self::broadcast_update(self.structure_audience(), actions);
         }
 
         let chunk_detail = detail(&placement);
@@ -114,7 +110,7 @@ impl Scene {
             system.bodies.pop();
             return Vec::new();
         };
-        self.structure_audience().into_iter().map(|session| Self::update(session, actions.clone())).collect()
+        Self::broadcast_update(self.structure_audience(), actions)
     }
 
     /// Removes a chunk after its persisted extraction ends; only a fracture plays effect 3.
@@ -142,7 +138,7 @@ impl Scene {
             ));
         }
         actions.push(payload::remove_ships(stamp, [chunk_id]));
-        audience.into_iter().map(|session| Self::update(session, actions.clone())).collect()
+        Self::broadcast_update(audience, actions)
     }
 }
 

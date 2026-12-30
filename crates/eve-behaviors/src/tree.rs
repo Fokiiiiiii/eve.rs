@@ -1982,7 +1982,7 @@ pub(crate) mod tests {
         assert_eq!(delivered, [1, 2, 11, 21, 12, 22, 99]);
         assert!(shared.pending.is_empty());
         let capacity = shared.pending.capacity();
-        assert!(capacity >= 1 && capacity <= 64);
+        assert!((1..=64).contains(&capacity));
         for _ in 0..10 {
             let pointer = shared.pending.as_ptr();
             shared.pending.push(call(5));
@@ -2276,7 +2276,7 @@ pub(crate) mod tests {
         shared.pending.push(existing.clone());
         shared.now = seconds_to_ticks(1.0);
         shared.fire_due_calls();
-        assert_eq!(shared.pending, [existing.clone()]);
+        assert_eq!(shared.pending.as_slice(), std::slice::from_ref(&existing));
         assert_eq!(shared.scheduled_call_count(), 4);
 
         shared.now = seconds_to_ticks(4.0);

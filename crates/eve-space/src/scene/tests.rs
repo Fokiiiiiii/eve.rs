@@ -4966,8 +4966,7 @@ fn refinery_module_updates_reuse_storage_and_preserve_previous_snapshot() {
     let second = StructureModule { item_id: SECOND_MODULE, type_id: 45_010, flag_id: 165 };
     let mut scene = scene();
     scene.bind(SESSION, NOON);
-    let mut fitted = Vec::with_capacity(1);
-    fitted.push(first.clone());
+    let fitted = vec![first.clone()];
     assert_eq!(fitted.capacity(), fitted.len());
     let fitted_ptr = fitted.as_ptr();
     scene.place_structure(
@@ -4998,7 +4997,7 @@ fn refinery_module_updates_reuse_storage_and_preserve_previous_snapshot() {
     let changed = scene.set_structure_moon_mining_state(STRUCTURE, MOON + 1, incoming, NOON + SECOND);
     assert_eq!(changed.len(), 1);
     assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
-    assert_eq!(previous_modules.as_ref(), [first.clone()]);
+    assert_eq!(previous_modules.as_ref(), std::slice::from_ref(&first));
     assert_eq!(*previous_moon, MOON);
     assert_eq!(structure_field(&scene, "closestMoonID"), Some(crate::wire::id(MOON + 1)));
     let expected_modules = crate::wire::list([
@@ -5040,8 +5039,7 @@ fn refinery_module_updates_reuse_storage_and_preserve_previous_snapshot() {
     };
     assert_eq!(current_modules.as_ptr(), current_ptr, "no-op must not replace the module buffer");
 
-    let mut incoming = Vec::with_capacity(1);
-    incoming.push(first);
+    let incoming = vec![first];
     assert_eq!(incoming.capacity(), incoming.len());
     let incoming_ptr = incoming.as_ptr();
     let changed = scene.set_structure_moon_mining_state(STRUCTURE, MOON, incoming, NOON + 3 * SECOND);

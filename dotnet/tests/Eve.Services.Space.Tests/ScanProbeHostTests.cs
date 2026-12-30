@@ -1272,7 +1272,7 @@ public class ScanProbeHostTests
         await Scan(owner, ownerCharacter.ShipId, ownerLaunchers[0]);
         var (results, _) = ResultsTold(Events.Of(owner));
         var result = Assert.Single(results);
-        Assert.Equal(new PyStr(code), Field(result, "id"));
+        Assert.Equal(new PyBytes(System.Text.Encoding.UTF8.GetBytes(code)), Field(result, "id"));
         Assert.Equal(PyNone.Instance, Field(result, "itemID"));
         Assert.Equal(new PyReal(ProbeScanMath.ResultPerfect), Field(result, "certainty"));
         Assert.Equal(origin, Vector(Field(result, "pos")));

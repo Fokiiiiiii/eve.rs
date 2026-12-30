@@ -283,15 +283,15 @@ impl Value {
     /// Python 2's order of two values (`<`, `>` and the like never raise there): `None` is below everything, numbers (booleans too) compare by
     /// value and are below everything else, the rest go by the name of their type (`dict`, `list`, `set`, `str`, `tuple`) and then by content.
     pub fn py_cmp(&self, other: &Value) -> Ordering {
-        fn rank(v: &Value) -> (u8, &'static str) {
+        fn rank(v: &Value) -> u8 {
             match v {
-                Value::None => (0, ""),
-                Value::Bool(_) | Value::Int(_) | Value::Float(_) => (1, ""),
-                Value::Dict(_) => (2, "dict"),
-                Value::List(_) => (2, "list"),
-                Value::Set(_) => (2, "set"),
-                Value::Str(_) => (2, "str"),
-                Value::Tuple(_) => (2, "tuple"),
+                Value::None => 0,
+                Value::Bool(_) | Value::Int(_) | Value::Float(_) => 1,
+                Value::Dict(_) => 2,
+                Value::List(_) => 3,
+                Value::Set(_) => 4,
+                Value::Str(_) => 5,
+                Value::Tuple(_) => 6,
             }
         }
         let (a, b) = (rank(self), rank(other));
@@ -301,7 +301,7 @@ impl Value {
         match (self, other) {
             (Value::None, Value::None) => Ordering::Equal,
             (Value::Int(x), Value::Int(y)) => x.cmp(y),
-            (x, y) if a.0 == 1 => {
+            (x, y) if a == 1 => {
                 let (x, y) = (x.as_float().unwrap_or(0.0), y.as_float().unwrap_or(0.0));
                 x.partial_cmp(&y).unwrap_or(Ordering::Equal)
             }
@@ -453,6 +453,28 @@ fn write_seq(f: &mut fmt::Formatter<'_>, open: &str, close: &str, v: &[Value]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn value_type_order_is_numeric_then_lexical_type_name() {
+        let values = [
+            Value::None,
+            Value::Int(0),
+            Value::Dict(vec![]),
+            Value::List(vec![]),
+            Value::Set(vec![]),
+            Value::from(""),
+            Value::Tuple(vec![]),
+        ];
+        for (i, a) in values.iter().enumerate() {
+            for (j, b) in values.iter().enumerate() {
+                assert_eq!(a.py_cmp(b), i.cmp(&j));
+            }
+        }
+        assert_eq!(Value::Float(f64::NAN).py_cmp(&Value::Int(0)), Ordering::Equal);
+        assert_eq!(Value::Bool(true).py_cmp(&Value::Int(1)), Ordering::Equal);
+        let nested = |v| Value::Tuple(vec![Value::List(vec![v])]);
+        assert_eq!(nested(Value::Int(2)).py_cmp(&nested(Value::Str("2".into()))), Ordering::Less);
+    }
 
     #[test]
     fn key_scan_matches_first_python_equal_entry_in_sets_and_dictionaries() {

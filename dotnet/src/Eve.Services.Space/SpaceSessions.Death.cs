@@ -586,7 +586,7 @@ public sealed partial class SpaceSessions
         var id = (ulong)pilot.Session.SessionId;
         if (!_dying.TryAdd(pilot.ShipId, 0))
             return;
-        ClearDockableAfterUndock(pilot);
+        ClearStationAfterUndock(pilot);
         var selfDestruct = _deaths.ContainsKey(pilot.ShipId);
         pilot.End();
         ShipDeath? death = null;

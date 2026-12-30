@@ -64,8 +64,6 @@ The six war controls use the bound `warRegistry` and require GML. The two partie
 
 `/boostsov` raises the military and industrial indices of a claimed system with a hub to the existing maximum. It leaves claim age and activity gains intact. The client refreshes its local index cache on `OnSolarSystemDevIndexChanged`. The PROGRAMMER map menu reads hub workforce settings and computed link state, including local reserves, from the two workforce gateway reads. These diagnostics do not configure or move workforce.
 
-`/tr <me|characterID|character name> <systemID|system name|stationID|structureID|characterID|itemID|pos=x,y,z|x y z|offset=x,y,z>` relocates the caller or a selected pilot. Station and deployed structure IDs are docking destinations; other item IDs resolve to a place in space. NPC station moves check the simulator's dock-size rules and leave an oversized ship in space outside the station. Add `offset=x,y,z` after a station, structure or item destination to move to a point relative to it. `noblock` is accepted and ignored.
-
 The staff contracts come from `warEntry.py` (433–495), `warAllyEntry.py` (141–151), `war_cso.py` (260–288), `publicQaToolsClient.py` (20–34), `sovSvc.py` (129–135), `mapMarkerSovHub.py` (96–127) and `sovereignty/workforce/client/external_messenger.py`. The client lists `/boostsov` without defining its effect. The server uses its existing public QA roles and `SovIndexRules`. Defender timings follow the normal contract in `WarRegistryNegotiations.cs`. The workforce reads use the client protobuf definitions and the active skyhook and transit behavior of EveJS `sovModernState.js` and `sovWorkforceNetwork.js`.
 
 ### Dungeon revisions

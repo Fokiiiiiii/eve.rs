@@ -78,7 +78,6 @@ public sealed partial class SpaceSessions
                 "JUMPING" => "You cannot dock during a jump.",
                 "IN_WARP" => "You cannot dock while in warp.",
                 "STATION_NOT_FOUND" => "The station is unavailable.",
-                "SHIP_TOO_LARGE" => "This ship is too large for this station.",
                 _ => "Unable to dock right now. Try again in a moment.",
             });
         }

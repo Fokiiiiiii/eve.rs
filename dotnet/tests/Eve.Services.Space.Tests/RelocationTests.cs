@@ -150,106 +150,6 @@ public class RelocationTests
         Assert.Equal(character.ShipId, session.GetInt("shipid"));
     }
 
-
-    [PgFact]
-    public async Task Gm_structure_transfer_queued_before_michelle_bind_docks_after_the_bind()
-    {
-        await using var rig = await Rig.CreateAsync();
-        var character = await rig.NewCharacterAsync();
-        var session = await rig.SessionAsync(character);
-        const long structureId = 1_990_002_001;
-        var structureSystem = (int)session.GetInt("solarsystemid2")!.Value;
-        rig.Space.StructureExistsAsync = (id, _) => Task.FromResult(id == structureId);
-        rig.Space.StructureDockingAllowedAsync = (_, id, _) => Task.FromResult(id == structureId);
-        rig.Space.StructureSolarSystemAsync = (id, _) => Task.FromResult<int?>(id == structureId ? structureSystem : null);
-        rig.Space.StructurePositionAsync = (id, _) => Task.FromResult<IReadOnlyList<double>?>(id == structureId ? [100d, 200d, 300d] : null);
-        rig.Space.StructureRadiusAsync = (id, _) => Task.FromResult<double?>(id == structureId ? 100_000d : null);
-        var relocation = new Eve.Host.HostGmRelocation(rig.Space, rig.Systems, rig.Stations, null!, rig.CharacterSessions);
-        rig.Registry.Register(new Eve.Services.Slash.SlashService(null!,
-            teleport: new Eve.Services.Slash.TeleportCommands(relocation), hasLegacyAccess: _ => true));
-        await rig.Space.UndockAsync(session, null, CancellationToken.None);
-        var system = session.GetInt("solarsystemid")!.Value;
-        var state = Py.Tuple(new PyInt(1), Py.Tuple(new PyStr("SetState"),
-            Py.Tuple(Py.KeyVal(("ego", InventoryWire.Id(character.ShipId))))));
-        var update = MarshalCodec.Encode(Py.Tuple(new PyList([state]), PyBool.False));
-        rig.Sim.Say(new SimNotify((ulong)session.SessionId, "DoDestinyUpdate", "clientID", update));
-
-        var answer = await rig.WireCallAsync(session, "slash", "SlashCmd", [new PyStr($"/tr me {structureId}")]);
-        Assert.Equal("Structure transfer queued until the undock ballpark is ready.", JsSemantics.StringValue(answer));
-        rig.Sim.BindHandler = async (id, token) =>
-        {
-            rig.Sim.Say(new SimNotify(id, "DoDestinyUpdate", "clientID", update));
-            return new CommandReply(true, 1, null);
-        };
-
-        await rig.WireCallAsync(session, "beyonce", "MachoBindObject",
-            [Py.Tuple(new PyInt(system), new PyInt(5)), PyNone.Instance]);
-        await rig.Space.QuiesceAsync();
-        rig.Sim.Say(new SimDocked((ulong)session.SessionId, structureId));
-        await rig.Space.QuiesceAsync();
-
-        Assert.Equal((long?)structureId, session.GetInt("structureid"));
-        Assert.Null(session.GetInt("stationid"));
-        Assert.False(rig.Space.IsInSpace(session));
-        var ship = (await rig.Items.GetAsync(character.ShipId))!;
-        Assert.Equal((structureId, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
-    }
-
-
-    [PgFact]
-    public async Task A_second_tr_to_structure_or_station_replaces_the_waiting_dockable_kind()
-    {
-        foreach (var structureFirst in new[] { false, true })
-        {
-            await using var rig = await Rig.CreateAsync();
-            var character = await rig.NewCharacterAsync();
-            var session = await rig.SessionAsync(character);
-            const long structureId = 1_990_002_003;
-            var structureSystem = (int)session.GetInt("solarsystemid2")!.Value;
-            var station = rig.Stations.All.First(value => value.SolarSystemId != structureSystem);
-            rig.Space.StructureExistsAsync = (id, _) => Task.FromResult(id == structureId);
-            rig.Space.StructureDockingAllowedAsync = (_, id, _) => Task.FromResult(id == structureId);
-            rig.Space.StructureSolarSystemAsync = (id, _) => Task.FromResult<int?>(id == structureId ? structureSystem : null);
-            rig.Space.StructurePositionAsync = (id, _) => Task.FromResult<IReadOnlyList<double>?>(id == structureId ? [100d, 200d, 300d] : null);
-            rig.Space.StructureRadiusAsync = (id, _) => Task.FromResult<double?>(id == structureId ? 100_000d : null);
-            var relocation = new Eve.Host.HostGmRelocation(rig.Space, rig.Systems, rig.Stations, null!, rig.CharacterSessions);
-            rig.Registry.Register(new Eve.Services.Slash.SlashService(null!,
-                teleport: new Eve.Services.Slash.TeleportCommands(relocation), hasLegacyAccess: _ => true));
-            await rig.Space.UndockAsync(session, null, CancellationToken.None);
-            var system = (int)session.GetInt("solarsystemid")!.Value;
-            var state = Py.Tuple(new PyInt(1), Py.Tuple(new PyStr("SetState"),
-                Py.Tuple(Py.KeyVal(("ego", InventoryWire.Id(character.ShipId))))));
-            var update = MarshalCodec.Encode(Py.Tuple(new PyList([state]), PyBool.False));
-            rig.Sim.Say(new SimNotify((ulong)session.SessionId, "DoDestinyUpdate", "clientID", update));
-            var first = structureFirst ? $"/tr me {structureId}" : $"/tr me {station.Id}";
-            var second = structureFirst ? $"/tr me {station.Id}" : $"/tr me {structureId}";
-            var firstQueue = structureFirst ? "Structure transfer queued until the undock ballpark is ready." : "Station transfer queued until the undock ballpark is ready.";
-            var secondQueue = structureFirst ? "Station transfer queued until the undock ballpark is ready." : "Structure transfer queued until the undock ballpark is ready.";
-            Assert.Equal(firstQueue, JsSemantics.StringValue(await rig.WireCallAsync(session, "slash", "SlashCmd", [new PyStr(first)])));
-            Assert.Equal(secondQueue, JsSemantics.StringValue(await rig.WireCallAsync(session, "slash", "SlashCmd", [new PyStr(second)])));
-            rig.Sim.BindHandler = async (id, token) =>
-            {
-                rig.Sim.Say(new SimNotify(id, "DoDestinyUpdate", "clientID", update));
-                return new CommandReply(true, 1, null);
-            };
-            await rig.WireCallAsync(session, "beyonce", "MachoBindObject",
-                [Py.Tuple(new PyInt(system), new PyInt(5)), PyNone.Instance]);
-            await rig.Space.QuiesceAsync();
-            if (!structureFirst)
-            {
-                rig.Sim.Say(new SimDocked((ulong)session.SessionId, structureId));
-                await rig.Space.QuiesceAsync();
-            }
-
-            Assert.Equal(structureFirst ? (long?)station.Id : (long?)structureId,
-                structureFirst ? session.GetInt("stationid") : session.GetInt("structureid"));
-            Assert.False(rig.Space.IsInSpace(session));
-            var ship = (await rig.Items.GetAsync(character.ShipId))!;
-            Assert.Equal((structureFirst ? station.Id : structureId, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
-        }
-    }
-
-
     [PgFact]
     public async Task Expired_undock_station_transfer_does_not_run_on_a_late_bind()
     {
@@ -277,80 +177,6 @@ public class RelocationTests
         Assert.Empty(rig.Sim.Heard.OfType<SimLeave>());
     }
 
-
-    [PgFact]
-    public async Task An_expired_structure_transfer_does_not_dock_after_a_late_michelle_bind()
-    {
-        var timeout = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var timers = new Eve.Scheduler.LocalTimers(delay: (duration, token) =>
-            duration == TimeSpan.FromSeconds(30) ? timeout.Task.WaitAsync(token) : Task.Delay(duration, token));
-        await using var rig = await Rig.CreateAsync(localTimers: timers);
-        var character = await rig.NewCharacterAsync();
-        var session = await rig.SessionAsync(character);
-        const long structureId = 1_990_002_002;
-        var system = (int)session.GetInt("solarsystemid2")!.Value;
-        rig.Space.StructureExistsAsync = (id, _) => Task.FromResult(id == structureId);
-        rig.Space.StructureDockingAllowedAsync = (_, id, _) => Task.FromResult(id == structureId);
-        rig.Space.StructureSolarSystemAsync = (id, _) => Task.FromResult<int?>(id == structureId ? system : null);
-        rig.Space.StructurePositionAsync = (id, _) => Task.FromResult<IReadOnlyList<double>?>(id == structureId ? [100d, 200d, 300d] : null);
-        rig.Space.StructureRadiusAsync = (id, _) => Task.FromResult<double?>(id == structureId ? 100_000d : null);
-        var relocation = new Eve.Host.HostGmRelocation(rig.Space, rig.Systems, rig.Stations, null!, rig.CharacterSessions);
-        rig.Registry.Register(new Eve.Services.Slash.SlashService(null!,
-            teleport: new Eve.Services.Slash.TeleportCommands(relocation), hasLegacyAccess: _ => true));
-        await rig.Space.UndockAsync(session, null, CancellationToken.None);
-        var inSpaceSystem = (int)session.GetInt("solarsystemid")!.Value;
-
-        var answer = await rig.WireCallAsync(session, "slash", "SlashCmd", [new PyStr($"/tr me {structureId}")]);
-        Assert.Equal("Structure transfer queued until the undock ballpark is ready.", JsSemantics.StringValue(answer));
-        timeout.SetResult();
-        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(evt => evt.Name == "OnRemoteMessage"));
-        Assert.True(rig.Space.IsInSpace(session));
-        Assert.Empty(rig.Sim.Heard.OfType<SimDocked>());
-
-        await rig.WireCallAsync(session, "beyonce", "MachoBindObject",
-            [Py.Tuple(new PyInt(inSpaceSystem), new PyInt(5)), PyNone.Instance]);
-        await rig.Space.QuiesceAsync();
-        Assert.True(rig.Space.IsInSpace(session));
-        Assert.Null(session.GetInt("structureid"));
-        Assert.Empty(rig.Sim.Heard.OfType<SimDocked>());
-    }
-
-
-    [PgFact]
-    public async Task Expired_structure_transfer_clears_its_kind_and_does_not_dock_on_a_late_bind()
-    {
-        var timeout = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var timers = new Eve.Scheduler.LocalTimers(delay: (duration, token) =>
-            duration == TimeSpan.FromSeconds(30) ? timeout.Task.WaitAsync(token) : Task.Delay(duration, token));
-        await using var rig = await Rig.CreateAsync(localTimers: timers);
-        var character = await rig.NewCharacterAsync();
-        var session = await rig.SessionAsync(character);
-        const long structureId = 1_990_002_002;
-        var system = (int)session.GetInt("solarsystemid2")!.Value;
-        rig.Space.StructureExistsAsync = (id, _) => Task.FromResult(id == structureId);
-        rig.Space.StructureDockingAllowedAsync = (_, id, _) => Task.FromResult(id == structureId);
-        rig.Space.StructureSolarSystemAsync = (id, _) => Task.FromResult<int?>(id == structureId ? system : null);
-        rig.Space.StructurePositionAsync = (id, _) => Task.FromResult<IReadOnlyList<double>?>(id == structureId ? [100d, 200d, 300d] : null);
-        rig.Space.StructureRadiusAsync = (id, _) => Task.FromResult<double?>(id == structureId ? 100_000d : null);
-        await rig.Space.UndockAsync(session, null, CancellationToken.None);
-        var inSpaceSystem = (int)session.GetInt("solarsystemid")!.Value;
-
-        Assert.Equal("Structure transfer queued until the undock ballpark is ready.",
-            await rig.Space.RelocateToStructureAsync(session, system, structureId, [100d, 200d, 300d],
-                100_000d, character.ShipId, CancellationToken.None));
-        timeout.SetResult();
-        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(evt => evt.Name == "OnRemoteMessage"));
-        Assert.True(rig.Space.IsInSpace(session));
-        Assert.Empty(rig.Sim.Heard.OfType<SimDocked>());
-
-        await rig.WireCallAsync(session, "beyonce", "MachoBindObject",
-            [Py.Tuple(new PyInt(inSpaceSystem), new PyInt(5)), PyNone.Instance]);
-        await rig.Space.QuiesceAsync();
-        Assert.True(rig.Space.IsInSpace(session));
-        Assert.Null(session.GetInt("structureid"));
-        Assert.Empty(rig.Sim.Heard.OfType<SimDocked>());
-    }
-
     [PgFact]
     public async Task Gm_station_move_from_space_announces_only_the_final_docked_session()
     {
@@ -370,17 +196,18 @@ public class RelocationTests
 
             Assert.Null(await rig.Space.RelocateToStationAsync(session, station.SolarSystemId, station.Id, character.ShipId, CancellationToken.None));
 
-            Assert.Equal(remote ? 2 : 1, Sequence.Of(session, clear: false).Count(name => name == "$sessionchange"));
+            Assert.Single(Sequence.Of(session, clear: false), "$sessionchange");
             var changes = Sequence.LastChange(session);
             Assert.Contains(changes, change => change.Name == "stationid" && Events.Number(change.New) == station.Id);
             Assert.Contains(changes, change => change.Name == "solarsystemid" && change.New is PyNone);
             Assert.Contains(changes, change => change.Name == "locationid" && Events.Number(change.New) == station.Id);
+            if (remote)
+                Assert.Contains(changes, change => change.Name == "solarsystemid2" && Events.Number(change.New) == station.SolarSystemId);
             Assert.Equal((long)station.SolarSystemId, session.GetInt("solarsystemid2"));
             Assert.Null(session.GetInt("solarsystemid"));
             Assert.False(rig.Space.IsInSpace(session));
             Assert.Empty(rig.Sim.Heard.OfType<SimEnter>());
-            var moved = Assert.Single(rig.Sim.Heard.OfType<SimMovePublicParticipant>());
-            Assert.Equal(station.SolarSystemId, moved.Destination.LocationId);
+            Assert.Empty(rig.Sim.Heard.OfType<SimMovePublicParticipant>());
             Assert.Contains(rig.Sim.Heard.OfType<SimLeave>(), leave => leave.SessionId == (ulong)session.SessionId);
             var ship = await rig.Items.GetAsync(character.ShipId);
             Assert.Equal((station.Id, ItemFlags.Hangar), (ship!.LocationId, ship.Flag));
@@ -392,51 +219,19 @@ public class RelocationTests
     }
 
     [PgFact]
-    public async Task Gm_station_move_from_a_docked_pilot_finishes_at_the_target_station()
+    public async Task Gm_station_move_refuses_a_docked_pilot_without_a_session_change()
     {
         await using var rig = await Rig.CreateAsync();
         var character = await rig.NewCharacterAsync();
         var session = await rig.SessionAsync(character);
         var station = rig.Stations.All.First(s => s.SolarSystemId != session.GetInt("solarsystemid2"));
+        ((Sink)session.Sink!).Sent.Clear();
 
-        Assert.Null(await rig.Space.RelocateToStationAsync(session, station.SolarSystemId, station.Id, character.ShipId, CancellationToken.None));
-
-        Assert.Equal((long?)station.Id, session.GetInt("stationid"));
-        Assert.Equal((long?)station.SolarSystemId, session.GetInt("solarsystemid2"));
-        Assert.False(rig.Space.IsInSpace(session));
-        Assert.Contains(rig.Sim.Heard.OfType<SimEnter>(), enter => enter.SessionId == (ulong)session.SessionId);
-        Assert.Contains(rig.Sim.Heard.OfType<SimLeave>(), leave => leave.SessionId == (ulong)session.SessionId);
-        var ship = (await rig.Items.GetAsync(character.ShipId))!;
-        Assert.Equal((station.Id, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
-    }
-
-
-    [PgFact]
-    public async Task An_oversized_ship_is_refused_with_the_station_limit_message_and_left_safely_in_space()
-    {
-        await using var rig = await Rig.CreateAsync();
-        var character = await rig.NewCharacterAsync();
-        var session = await rig.SessionAsync(character);
-        var station = rig.Stations.All.First(value => value.Id != Rig.Station);
-        rig.Sim.DockAnswer = new CommandReply(false, 0, "SHIP_TOO_LARGE");
-
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            rig.Space.RelocateToStationAsync(session, station.SolarSystemId, station.Id, character.ShipId, CancellationToken.None));
-
-        Assert.Equal("DockingRequestDenied", error.Error.UserErrorMessage);
-        var arguments = (PyDict)((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items[1];
-        Assert.Equal("This ship is too large for this station.",
-            JsSemantics.StringValue(arguments.Entries.Single(entry => JsSemantics.StringValue(entry.Key) == "reason").Value));
-        Assert.True(rig.Space.IsInSpace(session));
-        Assert.Null(session.GetInt("stationid"));
-        var ship = (await rig.Items.GetAsync(character.ShipId))!;
-        Assert.Equal((station.SolarSystemId, CharacterShips.InSpaceFlag), (ship.LocationId, ship.Flag));
-        var entered = Assert.Single(rig.Sim.Heard.OfType<SimEnter>());
-        Assert.NotNull(entered.Position);
-        var stationRadius = rig.Statics.Type(station.TypeId)!.Attributes[162];
-        var shipRadius = rig.Statics.Type(ship.TypeId)!.Attributes[162];
-        var distance = Math.Sqrt(Enumerable.Range(0, 3).Sum(axis => Math.Pow(entered.Position![axis] - new[] { station.X, station.Y, station.Z }[axis], 2)));
-        Assert.True(distance > stationRadius + shipRadius, "a refused NPC station hull remains outside its model");
+        Assert.Equal("Station-to-station relocation is not available for a docked pilot.",
+            await rig.Space.RelocateToStationAsync(session, station.SolarSystemId, station.Id, character.ShipId, CancellationToken.None));
+        Assert.DoesNotContain("$sessionchange", Sequence.Of(session));
+        Assert.Equal(Rig.Station, session.GetInt("stationid"));
+        Assert.Empty(rig.Sim.Heard.OfType<SimEnter>());
     }
 
     [PgFact]

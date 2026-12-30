@@ -45,13 +45,8 @@ public sealed class TeleportCommandTests
 
         public Dictionary<long, GmDestination> Stations { get; } = [];
 
-        public Dictionary<long, GmDestination> Structures { get; } = [];
-
         public Task<GmDestination?> StationAsync(long stationId, CancellationToken cancellationToken) =>
             Task.FromResult(Stations.GetValueOrDefault(stationId));
-
-        public Task<GmDestination?> StructureAsync(long structureId, CancellationToken cancellationToken) =>
-            Task.FromResult(Structures.GetValueOrDefault(structureId));
 
         public Task<GmDestination?> ItemPlaceAsync(ClientSession caller, long itemId, CancellationToken cancellationToken) =>
             Task.FromResult(Items.GetValueOrDefault(itemId));
@@ -245,31 +240,12 @@ public sealed class TeleportCommandTests
     private static GmDestination InSpace(double x, double y, double z) => new(30000142, "Jita", [x, y, z]);
 
     [Fact]
-    public async Task Tr_station_selects_a_docked_destination_and_offset_selects_a_space_point()
+    public async Task Tr_station_selects_a_docked_destination()
     {
         var relocation = WithJita();
-        relocation.Stations[42] = new GmDestination(30000142, "Jita", [10, 20, 30], StationId: 42);
-        var commands = new TeleportCommands(relocation);
-        var session = Rig.Session(1001, id: 5);
-
-        await commands.TrAsync(session, "me 42", default);
-        Assert.Equal(42, Assert.Single(relocation.Moves).Destination.StationId);
-
-        await commands.TrAsync(session, "me 42 offset=1,2,3", default);
-        var destination = relocation.Moves[1].Destination;
-        Assert.Null(destination.StationId);
-        Assert.Equal(new double[] { 11, 22, 33 }, destination.Position);
-    }
-
-    [Fact]
-    public async Task Tr_structure_id_resolves_to_a_structure_destination()
-    {
-        var relocation = WithJita();
-        relocation.Structures[42] = new GmDestination(30000142, "Jita", StructureId: 42);
-
+        relocation.Stations[42] = new GmDestination(30000142, "Jita", StationId: 42);
         await new TeleportCommands(relocation).TrAsync(Rig.Session(1001, id: 5), "me 42", default);
-
-        Assert.Equal(42, Assert.Single(relocation.Moves).Destination.StructureId);
+        Assert.Equal(42, Assert.Single(relocation.Moves).Destination.StationId);
     }
 
     [Fact]

@@ -159,8 +159,7 @@ impl Scene {
             .into_iter()
             .filter(|o| home_structure.is_some() || *o != controller)
             .collect();
-        out.extend(others.into_iter().map(|other| Self::update(other, circling.clone())));
-        if self.pilots.get(&controller).is_some_and(|c| c.bound)
+        let controller_told = if self.pilots.get(&controller).is_some_and(|c| c.bound)
             && let Ok(added) = payload::add_ship(stamp, &self.pilots[&session].ship, now)
         {
             if let Some(pilot) = self.pilots.get_mut(&controller) {
@@ -170,8 +169,22 @@ impl Scene {
             // a drone's controller is told what it is doing; a fighter squadron is not a drone and the host hears of it through its own notices
             let told =
                 if fighter { vec![added] } else { vec![self.drone_state_action(stamp, session), added] };
-            out.push(Self::update(controller, told));
-            out.push(Self::update(controller, circling));
+            Some(told)
+        } else {
+            None
+        };
+        if let Some(told) = controller_told {
+            if others.is_empty() {
+                out.push(Self::update(controller, told));
+                out.push(Self::update(controller, circling));
+            } else {
+                let args = crate::scene::NotifyArgs::shared(payload::destiny_update(circling, false));
+                out.extend(others.into_iter().map(|other| Self::shared_update(other, &args)));
+                out.push(Self::update(controller, told));
+                out.push(Self::shared_update(controller, &args));
+            }
+        } else {
+            out.extend(Self::broadcast_update(others, circling));
         }
         if let Some(pilot) = self.pilots.get_mut(&session) {
             pilot.ship.course = Course::Orbit { target: controller_ship, distance: orbit_distance };

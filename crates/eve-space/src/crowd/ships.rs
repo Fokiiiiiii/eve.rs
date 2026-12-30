@@ -260,7 +260,7 @@ impl Scene {
         }
     }
 
-    pub(super) fn shared_update(session: SessionId, args: &crate::scene::NotifyArgs) -> Out {
+    pub(crate) fn shared_update(session: SessionId, args: &crate::scene::NotifyArgs) -> Out {
         Out::Notify { session, name: "DoDestinyUpdate", id_type: "clientID", args: args.clone() }
     }
 

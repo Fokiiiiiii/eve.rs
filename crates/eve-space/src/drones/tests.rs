@@ -2457,3 +2457,50 @@ fn a_fast_drone_reaches_a_small_structure_and_keeps_firing_at_it() {
     let shots = notified(&told, "OnDamageMessage").len();
     assert!(shots >= 10, "{shots} shots in a minute");
 }
+
+#[test]
+fn a_companion_launch_shares_circling_without_reordering_the_controller_notice() {
+    let mut scene = scene_with_a_player();
+    let position = scene.pilots[&PLAYER].ship.position;
+    let observers = [PLAYER + 50, PLAYER + 30];
+    for (i, observer) in observers.into_iter().enumerate() {
+        let mut ship = crate::scene::tests::spec();
+        ship.ship_id += 100 + i as i64;
+        ship.character_id += 100 + i as i64;
+        scene.enter_in_space(
+            observer, ship,
+            [position.x + 200.0 + i as f64 * 20.0, position.y, position.z],
+            [1.0, 0.0, 0.0], LATER,
+        ).unwrap();
+        scene.bind(observer, LATER);
+    }
+    let flight = DroneFlight {
+        weapon: Some(laser()),
+        graphic_id: 1_099,
+        orbit_distance: 700.0,
+        attack_range: 2_800.0,
+        cruise_fraction: 660.0 / 2_800.0,
+        work: DroneWorkProfile::default(),
+        effect: None,
+    };
+    let (companion, told) = scene.launch_drone(PLAYER, hobgoblin(), flight, LATER).unwrap();
+    let orbit: Vec<_> = told.iter().enumerate().filter_map(|(index, out)| {
+        if names_of(std::slice::from_ref(out)) != ["Orbit", "SetSpeedFraction"] {
+            return None;
+        }
+        let Out::Notify { session, args, .. } = out else { return None };
+        Some((index, *session, args))
+    }).collect();
+    assert_eq!(orbit.iter().map(|(_, session, _)| *session).collect::<Vec<_>>(), [observers[0], observers[1], PLAYER]);
+    let own_notice = &told[orbit[2].0 - 1];
+    assert_eq!(own_notice.session(), PLAYER);
+    assert_eq!(names_of(std::slice::from_ref(own_notice)), ["OnDroneStateChange", "AddBalls2"]);
+    assert!(orbit[1].0 < orbit[2].0 - 1);
+    for (_, _, args) in orbit.iter().skip(1) {
+        assert!(std::ptr::eq(orbit[0].2.as_slice(), args.as_slice()));
+        assert_eq!(orbit[0].2.clone().into_bytes(), (*args).clone().into_bytes());
+    }
+    for observer in [PLAYER, observers[0], observers[1]] {
+        assert!(scene.pilots[&observer].sees.contains(&companion));
+    }
+}

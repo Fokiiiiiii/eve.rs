@@ -64,11 +64,7 @@ impl Scene {
         system.bodies.push(body);
         let index = system.bodies.len() - 1;
         match payload::add_wormhole(stamp, system, index, now) {
-            Ok(added) => self
-                .wormhole_audience()
-                .into_iter()
-                .map(|session| Self::update(session, vec![added.clone()]))
-                .collect(),
+            Ok(added) => Self::broadcast_body_change(self.wormhole_audience(), added),
             Err(_) => {
                 system.bodies.pop();
                 Vec::new()
@@ -82,10 +78,7 @@ impl Scene {
         Arc::make_mut(&mut self.system).bodies.remove(index);
         let stamp = self.next_stamp(at);
         let removed = payload::remove_ships(stamp, [wormhole_id]);
-        self.wormhole_audience()
-            .into_iter()
-            .map(|session| Self::update(session, vec![removed.clone()]))
-            .collect()
+        Self::broadcast_body_change(self.wormhole_audience(), removed)
     }
 
     /// The host changes a wormhole's age or remaining-mass category (`SetSlimField`). The full slim item is sent again so the client's info window
@@ -129,10 +122,7 @@ impl Scene {
         }
         let stamp = self.next_stamp(at);
         let change = payload::wormhole_slim_change(stamp, &self.system, index);
-        self.wormhole_audience()
-            .into_iter()
-            .map(|session| Self::update(session, vec![change.clone()]))
-            .collect()
+        Self::broadcast_body_change(self.wormhole_audience(), change)
     }
 }
 

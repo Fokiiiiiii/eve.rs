@@ -24,6 +24,15 @@ const CUSTOMS_SHIELD_REINFORCE: i32 = 12;
 const CUSTOMS_VULNERABLE: i32 = 11;
 
 impl Scene {
+    /// One unchanged body action for every member of an already selected audience.
+    pub(super) fn broadcast_body_change(recipients: Vec<SessionId>, action: eve_marshal::Value) -> Vec<Out> {
+        if recipients.is_empty() {
+            Vec::new()
+        } else {
+            Self::broadcast_update(recipients, vec![action])
+        }
+    }
+
     /// The index of a structure body of this system, if it is in space.
     pub(crate) fn structure_index(&self, structure_id: i64) -> Option<usize> {
         self.system.bodies.iter().position(|body| body.id == structure_id && body.kind == BodyKind::Structure)
@@ -84,11 +93,7 @@ impl Scene {
                 return Err("TOURNAMENT_BEACON_SERIALIZATION_FAILED".to_string());
             }
         };
-        Ok(self
-            .view_sessions()
-            .into_iter()
-            .map(|session| Self::update(session, vec![added.clone()]))
-            .collect())
+        Ok(Self::broadcast_body_change(self.view_sessions(), added))
     }
 
     pub(crate) fn remove_tournament_beacon(&mut self, item_id: i64, now: i64) -> Result<Vec<Out>, String> {
@@ -101,11 +106,7 @@ impl Scene {
         Arc::make_mut(&mut self.system).bodies.remove(index);
         let stamp = self.next_stamp(now);
         let removed = payload::remove_ships(stamp, [item_id]);
-        Ok(self
-            .view_sessions()
-            .into_iter()
-            .map(|session| Self::update(session, vec![removed.clone()]))
-            .collect())
+        Ok(Self::broadcast_body_change(self.view_sessions(), removed))
     }
 
     pub(crate) fn scene_body(&self, item_id: i64) -> Option<&Body> {
@@ -240,11 +241,7 @@ impl Scene {
                 *jump_bridge_destination = destination;
             }
             let change = payload::structure_slim_change(stamp, system, index);
-            return self
-                .structure_audience()
-                .into_iter()
-                .map(|session| Self::update(session, vec![change.clone()]))
-                .collect();
+            return Self::broadcast_body_change(self.structure_audience(), change);
         }
         let mut health =
             StructureHealth::new(placement.vitals, placement.shield_recharge_ms, placement.limits, now);
@@ -312,10 +309,7 @@ impl Scene {
             }
         };
         self.structure_health.insert(placement.structure_id, health);
-        self.structure_audience()
-            .into_iter()
-            .map(|session| Self::update(session, vec![added.clone()]))
-            .collect()
+        Self::broadcast_body_change(self.structure_audience(), added)
     }
 
     /// The host takes a structure out of space: its body goes and views that had it are told.
@@ -334,7 +328,9 @@ impl Scene {
         self.structure_modules.remove(&structure_id);
         let stamp = self.next_stamp(at);
         let removed = payload::remove_ships(stamp, [structure_id]);
-        out.extend(audience.into_iter().map(|session| Self::update(session, vec![removed.clone()])));
+        if !audience.is_empty() {
+            out.extend(Self::broadcast_body_change(audience, removed));
+        }
         out
     }
 
@@ -397,11 +393,7 @@ impl Scene {
             **current = status;
         }
         let change = payload::structure_slim_change(stamp, system, index);
-        let mut out: Vec<_> = self
-            .structure_audience()
-            .into_iter()
-            .map(|session| Self::update(session, vec![change.clone()]))
-            .collect();
+        let mut out: Vec<_> = Self::broadcast_body_change(self.structure_audience(), change);
         if power_lost && let Some(controller) = self.controller_of_structure(structure_id) {
             out.extend(self.release_structure_fighters(controller, true, at));
         }
@@ -449,11 +441,7 @@ impl Scene {
                 *alliance_id = *alliance;
             }
             let change = payload::structure_slim_change(stamp, system, index);
-            return self
-                .structure_audience()
-                .into_iter()
-                .map(|session| Self::update(session, vec![change.clone()]))
-                .collect();
+            return Self::broadcast_body_change(self.structure_audience(), change);
         }
         if self.system.bodies[index].type_id == SKYHOOK_SILO_TYPE && name == "shieldCharge" {
             if let crate::link::SlimValue::Real(fraction) = value
@@ -476,10 +464,7 @@ impl Scene {
             slim_fields.insert(name, value);
         }
         let change = payload::structure_slim_change(stamp, system, index);
-        self.structure_audience()
-            .into_iter()
-            .map(|session| Self::update(session, vec![change.clone()]))
-            .collect()
+        Self::broadcast_body_change(self.structure_audience(), change)
     }
 
     /// The host refreshes the fitted module tuples and refinery target moon on the slim item.
@@ -508,10 +493,7 @@ impl Scene {
             *current_moon = closest_moon_id;
         }
         let changed = payload::structure_slim_change(stamp, system, index);
-        self.structure_audience()
-            .into_iter()
-            .map(|session| Self::update(session, vec![changed.clone()]))
-            .collect()
+        Self::broadcast_body_change(self.structure_audience(), changed)
     }
 
     /// A hit on a structure of this system: its layers take what the hit does, cut to the per-second limit of the layer it lands in. Told to the host
@@ -776,5 +758,39 @@ impl Scene {
             })
             .collect();
         (told, applied)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::tests::{NOON, structure_placement, system};
+
+    #[test]
+    fn body_change_fanout_keeps_order_values_and_wire_bytes() {
+        let mut scene = Scene::new(system());
+        let placement = structure_placement(&scene, NOON);
+        let item = placement.structure_id;
+        assert!(scene.place_structure(placement, NOON).is_empty());
+        let index = scene.structure_index(item).unwrap();
+        for action in [
+            payload::add_structure(123, &scene.system, index, NOON).unwrap(),
+            payload::structure_slim_change(124, &scene.system, index),
+            payload::remove_ships(125, [item]),
+        ] {
+            for audience in [vec![], vec![4], vec![4, 1, 2]] {
+                let expected: Vec<_> = audience.iter().map(|&session| {
+                    Scene::update(session, vec![action.clone()])
+                }).collect();
+                let actual = Scene::broadcast_body_change(audience, action.clone());
+                assert_eq!(actual, expected);
+                for (a, b) in actual.into_iter().zip(expected) {
+                    let (Out::Notify { args: a, .. }, Out::Notify { args: b, .. }) = (a, b) else {
+                        panic!("expected only body notifications");
+                    };
+                    assert_eq!(a.into_bytes(), b.into_bytes());
+                }
+            }
+        }
     }
 }

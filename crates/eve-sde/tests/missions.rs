@@ -341,7 +341,10 @@ fn the_loader_reuses_and_preserves_the_full_extract_of_the_same_build() {
     assert_eq!(count(&mut client, &schema, "epicArcs"), 1);
     assert!(table_exists(&mut client, &schema, "types"), "the server reads the mission-build type catalog");
     assert!(!table_exists(&mut client, &schema, "npcCharacters"), "an unnamed table must not be loaded");
-    assert_eq!(names_in(&cache), vec![fetch::archive_name(MISSION_BUILD)]);
+    assert_eq!(
+        names_in(&cache),
+        vec![fetch::archive_name(MISSION_BUILD), format!("{}.lock", fetch::archive_name(MISSION_BUILD))]
+    );
     assert_eq!(names_in(&earlier), before);
     assert!(earlier.join(".complete").is_file());
     assert!(earlier.join("npcCharacters.jsonl").is_file());
@@ -361,7 +364,10 @@ fn a_local_archive_is_read_in_place_and_never_removed() {
     wanted.archive = Some(archive.clone());
     ensure::ensure_tables_into(&mut client, &wanted, &schema, MISSION_TABLES).unwrap();
     assert!(archive.is_file(), "the archive the caller named must stay");
-    assert_eq!(names_in(&scratch.path("cache")), Vec::<String>::new());
+    assert_eq!(
+        names_in(&scratch.path("cache")),
+        vec![format!("{}.tables.lock", fetch::archive_name(MISSION_BUILD))]
+    );
     drop_schema(&mut client, &schema);
 }
 

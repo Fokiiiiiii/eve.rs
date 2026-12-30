@@ -276,35 +276,121 @@ fn remove_dir_if_present(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Extract every file of `archive` flat into `dir`, so the JSONL files sit at its
-/// top level whatever the archive's layout, and mark it complete. Member paths
-/// are reduced to their last component, so nothing lands outside `dir`. The
-/// directory appears only when it is whole.
-pub fn extract(archive: &Path, dir: &Path) -> Result<(), FetchError> {
-    extract_selected(archive, dir, None)?;
-    File::create(dir.join(".complete"))?;
+fn replacement_sibling(dir: &Path, suffix: &str) -> io::Result<PathBuf> {
+    let mut name = dir
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing extraction directory name"))?
+        .to_owned();
+    name.push(suffix);
+    let parent = dir.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    Ok(parent.join(name))
+}
+
+fn replacement_lock(dir: &Path) -> io::Result<(File, PathBuf)> {
+    let lock_path = replacement_sibling(dir, ".lock")?;
+    fs::create_dir_all(lock_path.parent().unwrap_or(Path::new(".")))?;
+    // Keep the lock file: waiters must keep locking the same underlying file.
+    let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
+    lock.lock()?;
+    Ok((lock, replacement_sibling(dir, ".replace")?))
+}
+
+fn recover_replacement(dir: &Path, work: &Path) -> io::Result<()> {
+    let backup = work.join("old");
+    if backup.try_exists()? {
+        if !dir.try_exists()? {
+            fs::rename(&backup, dir)?;
+        } else if !dir.join("_sde.jsonl").is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("cannot recover previous SDE from {}", backup.display()),
+            ));
+        }
+    }
+    remove_dir_if_present(work)
+}
+
+fn publish_directory_with(
+    partial: &Path,
+    dir: &Path,
+    backup: &Path,
+    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let had_old = match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => true,
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "extraction destination is not a directory",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    if had_old {
+        rename(dir, backup)?;
+    }
+    if let Err(error) = rename(partial, dir) {
+        if had_old {
+            if let Err(rollback) = rename(backup, dir) {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{error}; previous SDE preserved at {} (restore failed: {rollback})",
+                        backup.display()
+                    ),
+                ));
+            }
+        }
+        return Err(error);
+    }
     Ok(())
 }
 
-/// Extract only `_sde.jsonl` and the `<table>.jsonl` files of `tables` from `archive` flat into `dir`.
-/// A named table the archive does not hold is an error, and then nothing is extracted. The directory
-/// appears only when it is whole.
+/// Extract every file of `archive` flat into `dir` and mark it complete before publishing.
+pub fn extract(archive: &Path, dir: &Path) -> Result<(), FetchError> {
+    extract_selected(archive, dir, None)
+}
+
+/// Extract only `_sde.jsonl` and the requested table files. A missing table is an error.
 pub fn extract_tables(archive: &Path, dir: &Path, tables: &[&str]) -> Result<(), FetchError> {
     let names: Vec<String> = tables.iter().map(|table| format!("{table}.jsonl")).collect();
     extract_selected(archive, dir, Some(&names))
 }
 
 fn extract_selected(archive: &Path, dir: &Path, only: Option<&[String]>) -> Result<(), FetchError> {
-    let partial = sibling(dir, ".partial");
-    remove_dir_if_present(&partial)?;
+    let (_lock, work) = replacement_lock(dir)?;
+    recover_replacement(dir, &work)?;
+    extract_selected_locked(archive, dir, only, &work)
+}
+
+fn extract_selected_locked(
+    archive: &Path,
+    dir: &Path,
+    only: Option<&[String]>,
+    work: &Path,
+) -> Result<(), FetchError> {
+    // Old versions used a directly visible sibling as staging; discard that legacy staging path.
+    remove_dir_if_present(&sibling(dir, ".partial"))?;
+    let partial = work.join("new");
+    let backup = work.join("old");
     fs::create_dir_all(&partial)?;
-    let result = extract_into(archive, &partial, only);
+    let result = (|| {
+        extract_into(archive, &partial, only)?;
+        if only.is_none() {
+            File::create(partial.join(".complete"))?;
+        }
+        publish_directory_with(&partial, dir, &backup, |from, to| fs::rename(from, to))?;
+        Ok::<_, FetchError>(())
+    })();
     if result.is_err() {
-        let _ = fs::remove_dir_all(&partial);
+        // If restoration failed, leave the previous version intact in the recovery directory.
+        if matches!(backup.try_exists(), Ok(false)) {
+            let _ = remove_dir_if_present(work);
+        }
         return result;
     }
-    remove_dir_if_present(dir)?;
-    fs::rename(&partial, dir)?;
+    remove_dir_if_present(work)?;
     Ok(())
 }
 
@@ -373,6 +459,12 @@ pub fn fetch_archive(options: &FetchOptions) -> Result<(PathBuf, Origin), FetchE
 pub fn ensure_extracted(options: &FetchOptions) -> Result<Extracted, FetchError> {
     let name = archive_name(options.build);
     let dir = options.cache_dir.join(&name);
+    // A completed, read-only cache does not need a writer lock unless recovery is pending.
+    if dir.join(".complete").is_file() && !replacement_sibling(&dir, ".replace")?.try_exists()? {
+        return Ok(Extracted { dir, origin: Origin::Cached });
+    }
+    let (_lock, work) = replacement_lock(&dir)?;
+    recover_replacement(&dir, &work)?;
     if dir.join(".complete").is_file() {
         return Ok(Extracted { dir, origin: Origin::Cached });
     }
@@ -380,13 +472,13 @@ pub fn ensure_extracted(options: &FetchOptions) -> Result<Extracted, FetchError>
 
     if let Some(archive) = &options.archive {
         verify(archive, &archive.display().to_string(), &options.expect)?;
-        extract(archive, &dir)?;
+        extract_selected_locked(archive, &dir, None, &work)?;
         return Ok(Extracted { dir, origin: Origin::LocalArchive(archive.clone()) });
     }
 
     let archive = options.cache_dir.join(format!("{name}.zip"));
     if archive.is_file() && verify(&archive, &archive.display().to_string(), &options.expect).is_ok() {
-        extract(&archive, &dir)?;
+        extract_selected_locked(&archive, &dir, None, &work)?;
         if !options.keep_archive {
             let _ = fs::remove_file(&archive);
         }
@@ -403,7 +495,7 @@ pub fn ensure_extracted(options: &FetchOptions) -> Result<Extracted, FetchError>
         match download(url, &partial).and_then(|()| verify(&partial, url, &options.expect)) {
             Ok(()) => {
                 fs::rename(&partial, &archive)?;
-                extract(&archive, &dir)?;
+                extract_selected_locked(&archive, &dir, None, &work)?;
                 if !options.keep_archive {
                     let _ = fs::remove_file(&archive);
                 }
@@ -415,4 +507,135 @@ pub fn ensure_extracted(options: &FetchOptions) -> Result<Extracted, FetchError>
     }
     let _ = fs::remove_file(&partial);
     Err(FetchError::AllSourcesFailed(failures))
+}
+
+#[cfg(test)]
+mod local_publish_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "eve-sde-publish-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn failed_publication_restores_original_bytes() {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("build");
+        let (_lock, work) = replacement_lock(&dir).unwrap();
+        let partial = work.join("new");
+        let backup = work.join("old");
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir_all(&partial).unwrap();
+        fs::write(dir.join("types.jsonl"), b"old bytes").unwrap();
+        fs::write(dir.join(".complete"), b"old marker").unwrap();
+        fs::write(partial.join("types.jsonl"), b"new bytes").unwrap();
+        fs::write(partial.join(".complete"), b"new marker").unwrap();
+        let mut calls = 0;
+        let result = publish_directory_with(&partial, &dir, &backup, |from, to| {
+            calls += 1;
+            if calls == 2 {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "fixture publication error"))
+            } else {
+                fs::rename(from, to)
+            }
+        })
+        .unwrap_err();
+        assert_eq!(result.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(calls, 3);
+        assert_eq!(fs::read(dir.join("types.jsonl")).unwrap(), b"old bytes");
+        assert_eq!(fs::read(dir.join(".complete")).unwrap(), b"old marker");
+        assert!(!backup.exists());
+        recover_replacement(&dir, &work).unwrap();
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn interrupted_publication_restores_the_previous_directory_before_a_new_attempt() {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("build");
+        let (_lock, work) = replacement_lock(&dir).unwrap();
+        let backup = work.join("old");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("_sde.jsonl"), b"old data").unwrap();
+        fs::write(backup.join(".complete"), b"old marker").unwrap();
+        fs::create_dir(work.join("new")).unwrap();
+        recover_replacement(&dir, &work).unwrap();
+        assert_eq!(fs::read(dir.join("_sde.jsonl")).unwrap(), b"old data");
+        assert_eq!(fs::read(dir.join(".complete")).unwrap(), b"old marker");
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn failed_rollback_leaves_a_recoverable_previous_version() {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("build");
+        let (_lock, work) = replacement_lock(&dir).unwrap();
+        let partial = work.join("new");
+        let backup = work.join("old");
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir_all(&partial).unwrap();
+        fs::write(dir.join("_sde.jsonl"), b"old bytes").unwrap();
+        fs::write(dir.join(".complete"), b"old marker").unwrap();
+        fs::write(partial.join("_sde.jsonl"), b"new bytes").unwrap();
+        let mut calls = 0;
+        let error = publish_directory_with(&partial, &dir, &backup, |from, to| {
+            calls += 1;
+            if calls > 1 {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "fixture unavailable"))
+            } else {
+                fs::rename(from, to)
+            }
+        })
+        .unwrap_err();
+        assert_eq!(calls, 3);
+        assert!(error.to_string().contains("previous SDE preserved"));
+        assert!(!dir.exists());
+        assert_eq!(fs::read(backup.join("_sde.jsonl")).unwrap(), b"old bytes");
+        recover_replacement(&dir, &work).unwrap();
+        assert_eq!(fs::read(dir.join("_sde.jsonl")).unwrap(), b"old bytes");
+        assert_eq!(fs::read(dir.join(".complete")).unwrap(), b"old marker");
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn interrupted_cleanup_keeps_the_published_version() {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("build");
+        let (_lock, work) = replacement_lock(&dir).unwrap();
+        let backup = work.join("old");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("_sde.jsonl"), b"old bytes").unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("_sde.jsonl"), b"new bytes").unwrap();
+        fs::write(dir.join(".complete"), b"new marker").unwrap();
+        recover_replacement(&dir, &work).unwrap();
+        assert_eq!(fs::read(dir.join("_sde.jsonl")).unwrap(), b"new bytes");
+        assert_eq!(fs::read(dir.join(".complete")).unwrap(), b"new marker");
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn same_destination_lock_is_held_until_the_guard_is_dropped() {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("build");
+        let (lock, _) = replacement_lock(&dir).unwrap();
+        let other = fs::OpenOptions::new().read(true).write(true).open(scratch.0.join("build.lock")).unwrap();
+        assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(lock);
+        assert!(other.try_lock().is_ok());
+    }
 }

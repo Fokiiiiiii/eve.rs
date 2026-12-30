@@ -27,7 +27,7 @@ fn extract_flattens_marks_complete_and_keeps_every_file_inside_the_directory() {
 
     assert_eq!(names_in(&dir), [".complete", "_sde.jsonl", "evil.jsonl", "groups.jsonl", "types.jsonl"]);
     assert_eq!(fs::read_to_string(dir.join("types.jsonl")).unwrap(), "{\"_key\":1}\n");
-    assert_eq!(names_in(dir.parent().unwrap()), ["build"]);
+    assert_eq!(names_in(dir.parent().unwrap()), ["build", "build.lock"]);
     assert!(!scratch.path("evil.jsonl").exists());
 }
 
@@ -70,7 +70,9 @@ fn extract_replaces_a_stale_directory_only_once_the_new_one_is_whole() {
     let bad = scratch.path("bad.zip");
     make_zip(&bad, &[("readme.txt", "hello")]);
     assert!(fetch::extract(&bad, &dir).is_err());
-    assert!(dir.join("old.jsonl").exists(), "a failed extract must not destroy what was there");
+    assert_eq!(fs::read(dir.join("old.jsonl")).unwrap(), b"x");
+    assert_eq!(names_in(&dir), ["old.jsonl"]);
+    assert!(!scratch.path("build.replace").exists());
 
     let good = scratch.path("good.zip");
     mini_archive(&good, 7);
@@ -98,6 +100,22 @@ fn an_extracted_build_is_used_without_touching_any_source() {
 }
 
 #[test]
+fn a_preexisting_complete_cache_needs_no_writer_lock() {
+    let scratch = Scratch::new("readonly-complete");
+    let wanted = options(&scratch, 12, vec![], Expect::Unchecked);
+    let name = fetch::archive_name(12);
+    let dir = wanted.cache_dir.join(&name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("_sde.jsonl"), sde_meta(12)).unwrap();
+    fs::write(dir.join(".complete"), b"").unwrap();
+
+    let result = fetch::ensure_extracted(&wanted).unwrap();
+    assert_eq!(result.origin, Origin::Cached);
+    assert_eq!(result.dir, dir);
+    assert_eq!(names_in(&wanted.cache_dir), [name]);
+}
+
+#[test]
 fn a_source_that_fails_or_has_the_wrong_hash_is_skipped_for_the_next() {
     let scratch = Scratch::new("fallback");
     let good = scratch.path("good.zip");
@@ -118,7 +136,10 @@ fn a_source_that_fails_or_has_the_wrong_hash_is_skipped_for_the_next() {
         fs::read_to_string(extracted.dir.join("types.jsonl")).unwrap(),
         "{\"_key\":587,\"groupID\":25}\n"
     );
-    assert_eq!(names_in(&scratch.path("cache")), ["eve-online-static-data-21-jsonl"]);
+    assert_eq!(
+        names_in(&scratch.path("cache")),
+        ["eve-online-static-data-21-jsonl", "eve-online-static-data-21-jsonl.lock"]
+    );
 }
 
 #[test]
@@ -131,7 +152,11 @@ fn keep_archive_leaves_the_downloaded_zip() {
     fetch::ensure_extracted(&wanted).unwrap();
     assert_eq!(
         names_in(&scratch.path("cache")),
-        ["eve-online-static-data-22-jsonl", "eve-online-static-data-22-jsonl.zip"]
+        [
+            "eve-online-static-data-22-jsonl",
+            "eve-online-static-data-22-jsonl.lock",
+            "eve-online-static-data-22-jsonl.zip"
+        ]
     );
 }
 
@@ -152,7 +177,7 @@ fn when_every_source_fails_the_error_names_each_and_nothing_is_left() {
     assert!(failures[0].contains("sha256"), "{}", failures[0]);
     assert!(failures[1].contains("sha256"), "{}", failures[1]);
     assert!(failures[2].contains("missing.zip"), "{}", failures[2]);
-    assert!(names_in(&scratch.path("cache")).is_empty());
+    assert_eq!(names_in(&scratch.path("cache")), ["eve-online-static-data-31-jsonl.lock"]);
 }
 
 #[test]

@@ -187,7 +187,7 @@ public sealed class ClientStartupServicesTests
         })
         {
             var thrown = await Assert.ThrowsAsync<MachoWrappedException>(() => ((IService)service).CallAsync(Call(method, args)).AsTask());
-            Assert.Equal(FighterMgrService.UnavailableText, thrown.Error.UserErrorMessage);
+            Assert.Equal(FighterMgrService.UnavailableText, UserMessage(thrown.Error.Payload));
         }
     }
 
@@ -208,8 +208,12 @@ public sealed class ClientStartupServicesTests
         Assert.Equal(new[] { "CmdAbandonFighterAsync" }, provider.Calls);
     }
 
-    private static string UserMessage(PyValue payload) =>
-        new MachoError(MachoErrorType.WrappedException, payload).UserErrorMessage;
+    private static string UserMessage(PyValue payload)
+    {
+        var arguments = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(payload).Header).Items[1]).Items;
+        Assert.Equal("CustomNotify", Assert.IsType<PyStr>(arguments[0]).Value);
+        return Assert.IsType<PyStr>(Assert.Single(Assert.IsType<PyDict>(arguments[1]).Entries).Value).Value;
+    }
 
     /// <summary>A provider that answers each call with its own name and records the calls it was given.</summary>
     private sealed class RecordingFighters : ISpaceFighters

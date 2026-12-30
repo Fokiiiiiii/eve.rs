@@ -22,15 +22,34 @@ public sealed partial class DogmaIMService
     private static string EffectOf(ServiceCall call) =>
         JsSemantics.StringValue(call.Arg(1)) ?? IdOf(call.Arg(1))?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
 
+    /// <summary>Whether the call names the module online effect by name or SDE effect ID.</summary>
+    private bool IsOnlineEffect(ServiceCall call)
+    {
+        var effect = EffectOf(call);
+        if (string.Equals(effect, "online", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return int.TryParse(effect, System.Globalization.NumberStyles.Integer,
+                   System.Globalization.CultureInfo.InvariantCulture, out var effectId)
+            && string.Equals(statics.Effect(effectId)?.Name, "online", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>
-    /// <c>Activate(itemID, effectName, target, repeat)</c>: starts an effect of a fitted module; the answer is 1, and the client is told the effect went on
-    /// (<c>OnGodmaShipEffect</c>) and what it changed.
+    /// <c>Activate(itemID, effectName, target, repeat)</c>: handles the HUD's <c>online</c> effect through the same persisted module switch as <c>SetModuleOnline</c>.
+    /// Other effects continue through the module lifecycle service.
     /// </summary>
+
     [Method("Activate")]
     public async ValueTask<PyValue> Activate(ServiceCall call)
     {
         var itemId = IdOf(call.Arg(0)) ?? 0;
         var effect = EffectOf(call);
+        if (IsOnlineEffect(call))
+        {
+            var shipId = call.Session.GetInt("shipid") ?? BoundContextOf(call)?.LocationId ?? 0;
+            return await SwitchAsync(call, online: true, shipIdOverride: shipId, moduleIdOverride: itemId);
+        }
         if (effect is "649" or "650")
         {
             if (changeContainerAnchor is not null && BoundContextOf(call) is { LocationId: var location } &&
@@ -62,6 +81,11 @@ public sealed partial class DogmaIMService
     {
         var module = IdOf(call.Arg(0)) ?? 0;
         var effect = EffectOf(call);
+        if (IsOnlineEffect(call))
+        {
+            var shipId = call.Session.GetInt("shipid") ?? BoundContextOf(call)?.LocationId ?? 0;
+            return await SwitchAsync(call, online: false, shipIdOverride: shipId, moduleIdOverride: module);
+        }
         if (await BatteryFireOrderAsync(call, module, effect, false, 0))
         {
             return new PyInt(1);

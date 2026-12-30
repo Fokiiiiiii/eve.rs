@@ -982,8 +982,8 @@ enter_task!(
             None
         };
         let mut targets_by_type: Value = Value::Dict(Vec::new());
+        let list = threat_set.as_ref().filter(|_| !balls_in_range.is_empty()).map(|s| s.int_items());
         for (distance_squared, ball_id) in balls_in_range {
-            let list = threat_set.as_ref().map(|s| s.int_items());
             if !is_target_valid(t, Some(ball_id), list.as_deref(), &[], &[], &[CATEGORY_SHIP]) {
                 continue;
             }
@@ -1692,12 +1692,16 @@ mod tests {
             .with("commanderAddress", item("Commander"))
             .with("threatTargetSetAddress", item("Threats"))
             .with("targetsByEntityTypeAddress", item("Out"));
-        rig.run(Box::new(GenerateTargetSetsByCombatRangesInGroup), attrs);
+        rig.run(Box::new(GenerateTargetSetsByCombatRangesInGroup), attrs.clone());
         assert_eq!(rig.last_error, None);
         assert_eq!(
             rig.last(ScopeType::Item, "Out"),
             Value::Dict(vec![(Value::Int(701), Value::Set(vec![Value::Int(21)]))])
         );
+        rig.post(ScopeType::Item, "Threats", ids(&[]));
+        rig.run(Box::new(GenerateTargetSetsByCombatRangesInGroup), attrs);
+        assert_eq!(rig.last_error, None);
+        assert_eq!(rig.last(ScopeType::Item, "Out"), Value::Dict(Vec::new()));
     }
 
     #[test]

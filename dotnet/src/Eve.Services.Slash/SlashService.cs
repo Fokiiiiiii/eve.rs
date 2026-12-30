@@ -51,6 +51,7 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
             commands.Add("/createitem", new(Gml | WorldMod | Gmh | Admin, (call, args) => new(items.CreateClientAsync(call.Session, args, call.Cancellation)), true));
             if (items.HasSpaceContainers)
             {
+                Add("/cleanup", Gmh | Admin | Qa, (call, argument) => items.CleanupAsync(call.Session, argument, call.Cancellation));
                 Add("/fetch", Gml | WorldMod | Admin, (call, argument) =>
                     items.ChangeContainerAsync(call.Session, argument, StaffContainerAction.Fetch, call.Cancellation));
                 Add("/chowner", WorldMod | Admin, (call, argument) =>

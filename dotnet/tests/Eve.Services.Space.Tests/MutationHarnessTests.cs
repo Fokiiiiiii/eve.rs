@@ -277,6 +277,207 @@ public class MutationHarnessTests
         }
     }
 
+
+    [PgFact]
+    public async Task Cleanup_docked_preview_is_explicit_and_preserves_nonempty_selected_and_foreign_items()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var other = await rig.NewCharacterAsync("Other Cleanup Pilot", account: 2);
+        var session = await rig.SessionAsync(character);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gmh));
+        var empty = await GiveAsync(rig, character.CharacterId, CharacterShips.CapsuleTypeId, Rig.Station, ItemFlags.Hangar, true);
+        var full = await GiveAsync(rig, character.CharacterId, CharacterShips.CapsuleTypeId, Rig.Station, ItemFlags.Hangar, true);
+        var contents = await GiveAsync(rig, other.CharacterId, 34, full, CharacterShips.CargoFlag, false);
+        var foreign = await GiveAsync(rig, other.CharacterId, CharacterShips.CapsuleTypeId, Rig.Station, ItemFlags.Hangar, true);
+        var service = new SlashService(new ShipHealthCommands(rig.Ships, rig.Statics, () => rig.Now),
+            items: new ItemCommands(new ItemTypeNames(new SdeReader(rig.Source)), rig.Ships, rig.Statics, () => rig.Now,
+                containers: rig.Containers));
+        rig.Registry.Register(new SlashWireService(service));
+        async Task<string> Cmd(string command) => JsSemantics.StringValue(await rig.RegisteredCallAsync(session, "slash", "SlashCmd", new PyStr(command)))!;
+        var preview = await Cmd("/cleanup");
+        Assert.StartsWith("Cleanup preview (1 empty objects", preview);
+        session.Set("accountRole", new PyLong(0));
+        Assert.Equal(SlashService.NotGameMaster, await Cmd("/cleanup"));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gmh));
+        Assert.Contains(empty.ToString(), preview);
+        Assert.DoesNotContain(full.ToString(), preview);
+        Assert.DoesNotContain(foreign.ToString(), preview);
+        Assert.NotNull(await rig.Items.GetAsync(empty));
+        Assert.StartsWith("Usage:", await Cmd("/cleanup confirm"));
+        var confirm = preview.Split("Run /cleanup confirm ")[1].Split(' ')[0];
+        rig.Now += 121_000;
+        Assert.StartsWith("Cleanup preview expired", await Cmd($"/cleanup confirm {confirm}"));
+        Assert.NotNull(await rig.Items.GetAsync(empty));
+        preview = await Cmd("/cleanup");
+        confirm = preview.Split("Run /cleanup confirm ")[1].Split(' ')[0];
+        var newlyCreated = await GiveAsync(rig, character.CharacterId, CharacterShips.CapsuleTypeId, Rig.Station, ItemFlags.Hangar, true);
+        Assert.StartsWith("Cleanup changed", await Cmd($"/cleanup confirm {confirm}"));
+        Assert.NotNull(await rig.Items.GetAsync(empty));
+        Assert.NotNull(await rig.Items.GetAsync(newlyCreated));
+        preview = await Cmd("/cleanup");
+        confirm = preview.Split("Run /cleanup confirm ")[1].Split(' ')[0];
+        var concurrent = await Task.WhenAll(Cmd($"/cleanup confirm {confirm}"), Cmd($"/cleanup confirm {confirm}"));
+        Assert.Single(concurrent, answer => answer == "Removed 2 confirmed empty objects.");
+        Assert.Single(concurrent, answer => answer.StartsWith("Cleanup preview expired"));
+        Assert.Null(await rig.Items.GetAsync(empty));
+        Assert.Null(await rig.Items.GetAsync(newlyCreated));
+        Assert.NotNull(await rig.Items.GetAsync(full));
+        Assert.NotNull(await rig.Items.GetAsync(contents));
+        Assert.NotNull(await rig.Items.GetAsync(foreign));
+        Assert.NotNull(await rig.Items.GetAsync(character.ShipId));
+        Assert.StartsWith("Cleanup preview expired", await Cmd($"/cleanup confirm {confirm}"));
+    }
+
+    [PgFact]
+    public async Task Cleanup_space_preserves_nonempty_wrecks_and_removes_only_confirmed_own_empty_objects()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var other = await rig.NewCharacterAsync("Other Cleanup Pilot", account: 2);
+        var session = await rig.SessionAsync(character);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gmh));
+        var oid = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", oid, new PyLong(character.ShipId), PyBool.False);
+        await rig.BindBeyonceAsync(session);
+        await rig.BindShipInSpaceAsync(session);
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var types = await new SdeReader(rig.Source).ReadTypeSummariesAsync();
+        var wreckType = types.First(type => type.Name == "Amarr Frigate Wreck").TypeId;
+        async Task<long> Wreck(long owner, bool empty)
+        {
+            var made = await rig.Ships.LeaveWreckAsync(wreckType, owner, system,
+                empty ? [] : [new WreckContent(34, 1, false)]);
+            await rig.SpaceItems.SaveAsync(new SpaceItem(made.Wreck.Id, system, [1000,2000,3000], [1,0,0], 14,
+                186, character.ShipId, owner, 0, 0, 0, long.MaxValue));
+            return made.Wreck.Id;
+        }
+        var emptyWreck = await Wreck(character.CharacterId, true);
+        var fullWreck = await Wreck(character.CharacterId, false);
+        var foreignWreck = await Wreck(other.CharacterId, true);
+        var capsule = await GiveAsync(rig, character.CharacterId, CharacterShips.CapsuleTypeId, system, CharacterShips.InSpaceFlag, true);
+        await rig.SpaceItems.SaveAsync(new SpaceItem(capsule, system, [1000,2000,3000], [1,0,0], 14,
+            CharacterShips.CapsuleGroupId, 0, character.CharacterId, 0, 0, 0, long.MaxValue, Kind: SpaceItemKind.EjectedShip));
+        var service = new SlashService(new ShipHealthCommands(rig.Ships, rig.Statics, () => rig.Now, rig.Space),
+            items: new ItemCommands(new ItemTypeNames(new SdeReader(rig.Source)), rig.Ships, rig.Statics, () => rig.Now,
+                containers: rig.Containers));
+        rig.Registry.Register(new SlashWireService(service));
+        async Task<string> Cmd(string command) => JsSemantics.StringValue(await rig.RegisteredCallAsync(session, "slash", "SlashCmd", new PyStr(command)))!;
+        var preview = await Cmd("/cleanup");
+        Assert.StartsWith("Cleanup preview (2 empty objects", preview);
+        Assert.Contains(emptyWreck.ToString(), preview);
+        Assert.Contains(capsule.ToString(), preview);
+        Assert.DoesNotContain(fullWreck.ToString(), preview);
+        Assert.DoesNotContain(foreignWreck.ToString(), preview);
+        var confirm = preview.Split("Run /cleanup confirm ")[1].Split(' ')[0];
+        var lateContent = await GiveAsync(rig, character.CharacterId, 34, emptyWreck, CharacterShips.ContainerFlag, false);
+        Assert.StartsWith("Cleanup changed", await Cmd($"/cleanup confirm {confirm}"));
+        Assert.NotNull(await rig.Items.GetAsync(emptyWreck));
+        Assert.NotNull(await rig.Items.GetAsync(capsule));
+        Assert.NotNull(await rig.Items.GetAsync(lateContent));
+        var otherEmpty = await Wreck(character.CharacterId, true);
+        preview = await Cmd("/cleanup");
+        Assert.StartsWith("Cleanup preview (2 empty objects", preview);
+        confirm = preview.Split("Run /cleanup confirm ")[1].Split(' ')[0];
+        rig.Sim.Heard.Clear();
+        Assert.Equal("Removed 2 confirmed empty objects.", await Cmd($"/cleanup confirm {confirm}"));
+        Assert.Null(await rig.Items.GetAsync(otherEmpty));
+        Assert.Null(await rig.SpaceItems.GetAsync(otherEmpty));
+        Assert.Single(rig.Sim.Heard.OfType<SimRemoveWreck>());
+        Assert.Null(await rig.Items.GetAsync(capsule));
+        Assert.Null(await rig.SpaceItems.GetAsync(capsule));
+        Assert.Single(rig.Sim.Heard.OfType<SimRemoveUnpilotedShip>());
+        Assert.NotNull(await rig.Items.GetAsync(fullWreck));
+        Assert.NotNull(await rig.Items.GetAsync(foreignWreck));
+        Assert.NotNull(await rig.Items.GetAsync(emptyWreck));
+        Assert.NotNull(await rig.Items.GetAsync(character.ShipId));
+    }
+
+
+    [PgFact]
+    public async Task Cleanup_rolls_back_the_entire_batch_and_never_previews_the_selected_capsule()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync(shipTypeId: CharacterShips.CapsuleTypeId);
+        var session = await rig.SessionAsync(character);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gmh));
+        var first = await GiveAsync(rig, character.CharacterId, CharacterShips.CapsuleTypeId, Rig.Station, ItemFlags.Hangar, true);
+        var second = await GiveAsync(rig, character.CharacterId, CharacterShips.CapsuleTypeId, Rig.Station, ItemFlags.Hangar, true);
+        var preview = await rig.Containers.PreviewCleanupAsync(session, CancellationToken.None);
+        Assert.NotNull(preview);
+        Assert.Equal(new[] { first, second }, preview.Select(target => target.ItemId));
+        await using (var create = rig.Source.CreateCommand($"CREATE TABLE {rig.InventorySchema}.cleanup_fixture_guard (id bigint REFERENCES {rig.InventorySchema}.items(id))"))
+            await create.ExecuteNonQueryAsync();
+        await using (var insert = rig.Source.CreateCommand($"INSERT INTO {rig.InventorySchema}.cleanup_fixture_guard VALUES ($1)"))
+        {
+            insert.Parameters.AddWithValue(second);
+            await insert.ExecuteNonQueryAsync();
+        }
+        var error = await Assert.ThrowsAsync<Npgsql.PostgresException>(() =>
+            rig.Containers.ConfirmCleanupAsync(session, preview, CancellationToken.None));
+        Assert.Equal(Npgsql.PostgresErrorCodes.ForeignKeyViolation, error.SqlState);
+        Assert.NotNull(await rig.Items.GetAsync(first));
+        Assert.NotNull(await rig.Items.GetAsync(second));
+        Assert.NotNull(await rig.Items.GetAsync(character.ShipId));
+        Assert.Equal(character.ShipId, (await rig.Ships.CharacterAsync(character.CharacterId))!.ShipId);
+    }
+
+    [PgFact]
+    public async Task Cleanup_runtime_retries_until_wreck_and_already_removed_hull_are_confirmed_absent()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gmh));
+        var oid = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", oid, new PyLong(character.ShipId), PyBool.False);
+        await rig.BindBeyonceAsync(session);
+        await rig.BindShipInSpaceAsync(session);
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var wreckType = (await new SdeReader(rig.Source).ReadTypeSummariesAsync()).First(t => t.Name == "Amarr Frigate Wreck").TypeId;
+        var wreck = (await rig.Ships.LeaveWreckAsync(wreckType, character.CharacterId, system, [])).Wreck.Id;
+        await rig.SpaceItems.SaveAsync(new SpaceItem(wreck, system, [1000,2000,3000], [1,0,0], 14,
+            186, character.ShipId, character.CharacterId, 0, 0, 0, long.MaxValue));
+        var capsule = await GiveAsync(rig, character.CharacterId, CharacterShips.CapsuleTypeId, system, CharacterShips.InSpaceFlag, true);
+        await rig.SpaceItems.SaveAsync(new SpaceItem(capsule, system, [1000,2000,3000], [1,0,0], 14,
+            CharacterShips.CapsuleGroupId, 0, character.CharacterId, 0, 0, 0, long.MaxValue, Kind: SpaceItemKind.EjectedShip));
+
+        var preview = await rig.Containers.PreviewCleanupAsync(session, CancellationToken.None);
+        Assert.NotNull(preview);
+        Assert.Equal(2, preview.Count);
+        rig.Sim.IsConnected = false;
+        Assert.Null(await rig.Containers.ConfirmCleanupAsync(session, preview, CancellationToken.None));
+        Assert.NotNull(await rig.Items.GetAsync(wreck));
+        Assert.NotNull(await rig.Items.GetAsync(capsule));
+        rig.Sim.IsConnected = true;
+        rig.Sim.WreckPresence = request => request.ItemId == wreck;
+        rig.Sim.RemoveUnpilotedShipAnswer = request => new SimRemoveUnpilotedShipReply(request.RequestId, request.Scene, request.ShipId, false, null);
+        var outcome = await rig.Containers.ConfirmCleanupAsync(session, preview, CancellationToken.None);
+        Assert.NotNull(outcome);
+        Assert.Equal(2, outcome.Removed.Count);
+        Assert.Equal(new[] { wreck, capsule }.Order().ToArray(), outcome.PendingRuntime.Order().ToArray());
+        Assert.Null(await rig.Items.GetAsync(wreck));
+        Assert.Null(await rig.Items.GetAsync(capsule));
+        Assert.Null(await rig.SpaceItems.GetAsync(wreck));
+        Assert.Null(await rig.SpaceItems.GetAsync(capsule));
+
+        rig.Sim.Heard.Clear();
+        rig.Sim.IsConnected = false;
+        await rig.Containers.SweepAsync();
+        Assert.Empty(rig.Sim.Heard.OfType<SimRemoveWreck>());
+        Assert.Empty(rig.Sim.Heard.OfType<SimRemoveUnpilotedShip>());
+        rig.Sim.IsConnected = true;
+        rig.Sim.WreckPresence = _ => false;
+        rig.Sim.PositionReplyOverride = target => target == capsule ? new CommandReply(false, 0, "TARGET_NOT_FOUND") : null;
+        await rig.Containers.SweepAsync();
+        Assert.Single(rig.Sim.Heard.OfType<SimRemoveWreck>());
+        Assert.Single(rig.Sim.Heard.OfType<SimRemoveUnpilotedShip>());
+        rig.Sim.Heard.Clear();
+        await rig.Containers.SweepAsync();
+        Assert.Empty(rig.Sim.Heard.OfType<SimRemoveWreck>());
+        Assert.Empty(rig.Sim.Heard.OfType<SimRemoveUnpilotedShip>());
+    }
+
     private sealed class SlashWireService(SlashService inner) : IService
     {
         public string Name => "slash";

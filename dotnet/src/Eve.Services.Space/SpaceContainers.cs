@@ -1117,6 +1117,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     {
         try
         {
+            await RetryCleanupRuntimeAsync(cancellationToken);
             await ExpireDueAsync(_nowUnixMs(), cancellationToken);
             await ExpireBuffsAsync(_nowUnixMs());
         }

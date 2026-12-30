@@ -747,12 +747,15 @@ internal sealed class FakeSim : ISimulation
         return Task.FromResult(code switch { SimCommands.Jump => JumpAnswer, SimCommands.CynoJump or SimCommands.OpenBridge or SimCommands.BridgeJump or SimCommands.ConduitJump => CynoJumpAnswer, _ => DockAnswer });
     }
 
+    public Func<long, CommandReply?>? PositionReplyOverride { get; set; }
+
     private async Task<CommandReply> PositionOfAsync(double[] args, CancellationToken cancellationToken)
     {
         PositionOfCommandStarted?.TrySetResult();
         if (PositionOfCommandRelease is { } release)
             await release.Task.WaitAsync(cancellationToken);
         var targetId = (long)args[0];
+        if (PositionReplyOverride?.Invoke(targetId) is { } answer) return answer;
         return new CommandReply(true, 0, null)
         {
             Position = PositionAnswers.GetValueOrDefault(targetId, [0, 0, 0]),

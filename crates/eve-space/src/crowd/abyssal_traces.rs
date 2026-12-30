@@ -99,7 +99,7 @@ impl Scene {
         let mut out = self.stop_tracking_item(item_id, now);
         if !watchers.is_empty() {
             let removal = payload::remove_ships(self.next_stamp(now), [item_id]);
-            out.extend(watchers.into_iter().map(|watcher| Self::update(watcher, vec![removal.clone()])));
+            out.extend(Self::broadcast_update(watchers, vec![removal]));
         }
         (false, out)
     }

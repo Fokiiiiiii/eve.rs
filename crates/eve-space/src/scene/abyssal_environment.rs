@@ -70,8 +70,11 @@ impl Scene {
             now.saturating_add(pulse.tick_interval_ms.saturating_mul(TICKS_PER_SECOND / 1_000))
         });
         let viewers = self.view_sessions();
-        let mut out: Vec<Out> =
-            viewers.iter().map(|session| Self::update(*session, vec![added.clone()])).collect();
+        let mut out = if viewers.is_empty() {
+            Vec::new()
+        } else {
+            Self::broadcast_update(viewers.clone(), vec![added])
+        };
         self.abyssal_environment_objects
             .insert(item_id, EnvironmentalRuntime { object, next_pulse_at: pulse_at });
         for session in viewers {

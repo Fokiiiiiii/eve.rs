@@ -211,11 +211,7 @@ impl Scene {
                 })?
             }
         };
-        Ok(self
-            .view_sessions()
-            .into_iter()
-            .map(|session| Self::update(session, vec![update.clone()]))
-            .collect())
+        Ok(Self::broadcast_body_change(self.view_sessions(), update))
     }
 
     pub(crate) fn ensure_abyssal_scene_object(
@@ -264,11 +260,7 @@ impl Scene {
             };
             *is_open = object.is_open;
             let change = payload::abyssal_scene_object_slim_change(stamp, system, index);
-            return Ok(self
-                .view_sessions()
-                .into_iter()
-                .map(|session| Self::update(session, vec![change.clone()]))
-                .collect());
+            return Ok(Self::broadcast_body_change(self.view_sessions(), change));
         }
 
         let body = Body {
@@ -295,11 +287,7 @@ impl Scene {
                 return Err("ABYSSAL_SCENE_OBJECT_SERIALIZATION_FAILED".to_string());
             }
         };
-        Ok(self
-            .view_sessions()
-            .into_iter()
-            .map(|session| Self::update(session, vec![added.clone()]))
-            .collect())
+        Ok(Self::broadcast_body_change(self.view_sessions(), added))
     }
 
     pub(crate) fn ensure_abyssal_reward_cache(

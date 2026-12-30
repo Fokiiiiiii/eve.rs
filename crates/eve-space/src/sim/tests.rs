@@ -2679,6 +2679,11 @@ fn abyssal_static_scene_objects_materialize_idempotently_and_update_open_state()
     assert!(bound.iter().any(
         |message| matches!(message, Message::Notify { session_id: 7, name, .. } if name == "DoDestinyUpdate")
     ));
+    let entered = simulation
+        .handle(abyssal_enter(8, room, 8_100_000_306, [100.0, 200.0, 500.0]), NOON)
+        .unwrap();
+    assert!(entered.iter().any(|message| matches!(message, Message::EnterReply { outcome: Ok(()), .. })));
+    simulation.handle(Message::Bind { session_id: 8 }, NOON).unwrap();
     let object = crate::link::AbyssalSceneObject {
         scene: room,
         item_id: 8_400_000_305,
@@ -2736,6 +2741,19 @@ fn abyssal_static_scene_objects_materialize_idempotently_and_update_open_state()
         message,
         Message::Notify { session_id: 7, name, .. } if name == "DoDestinyUpdate"
     )));
+    for messages in [&first, &opened] {
+        let notifications: Vec<_> = messages
+            .iter()
+            .filter_map(|msg| match msg {
+                Message::Notify { session_id, name, args, .. } if name == "DoDestinyUpdate" => {
+                    Some((*session_id, args))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notifications.iter().map(|(session, _)| *session).collect::<Vec<_>>(), [7, 8]);
+        assert_eq!(notifications[0].1, notifications[1].1);
+    }
     let system = simulation.scenes[&room].system();
     let body = &system.bodies[0];
     let slim = crate::slim::body_entries(system, body);

@@ -496,8 +496,8 @@ fn hull_size(ship_group: i32) -> u8 {
 
 fn largest_hull_docked(structure_type: i32) -> u8 {
     match structure_type {
-        35_834 => 3,
-        35_833 => 2,
+        35_834 | 40_340 => 3,
+        35_833 | 47_512 | 47_513 | 47_514 | 47_515 | 47_516 | 35_827 => 2,
         _ => 1,
     }
 }
@@ -508,6 +508,9 @@ pub(super) fn dock_refusal(body: &crate::world::Body, ship_group: i32) -> Option
     let Detail::Structure { status, .. } = &body.detail else { return None };
     if STRUCTURE_DISABLED_STATES.contains(&status.state) {
         return Some("STRUCTURE_DISABLED");
+    }
+    if body.type_id == 35_836 && ship_group == 883 {
+        return None;
     }
     (hull_size(ship_group) > largest_hull_docked(body.type_id)).then_some("SHIP_TOO_LARGE")
 }

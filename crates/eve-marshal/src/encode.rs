@@ -1,7 +1,3 @@
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::OnceLock;
-
 use crate::MAX_DEPTH;
 use crate::error::{MarshalError, Result};
 use crate::packed_row;
@@ -37,30 +33,36 @@ pub fn encode_packet(value: &Value) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// FNV-1a: the table is tiny and its keys short, so SipHash's flood
-/// resistance buys nothing here and costs more than the lookup itself.
-struct Fnv(u64);
+// Fixed string-table entries are indexed at compile time. Insertion in
+// wire order ensures the first occurrence wins, including duplicate keys.
+const INDEX_SIZE: usize = 1024;
+const INDEX_MASK: usize = INDEX_SIZE - 1;
 
-impl Default for Fnv {
-    fn default() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
+const fn table_hash(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut index = 0;
+    while index < bytes.len() {
+        hash = (hash ^ bytes[index] as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        index += 1;
     }
+    hash as usize & INDEX_MASK
 }
 
-impl Hasher for Fnv {
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.0 ^= u64::from(byte);
-            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+const INDEX: [u8; INDEX_SIZE] = {
+    assert!(STRING_TABLE.len() < INDEX_SIZE && STRING_TABLE.len() <= u8::MAX as usize);
+    let mut slots = [0; INDEX_SIZE];
+    let mut position = 0;
+    while position < STRING_TABLE.len() {
+        let mut slot = table_hash(STRING_TABLE[position]);
+        while slots[slot] != 0 {
+            slot = (slot + 1) & INDEX_MASK;
         }
+        slots[slot] = (position + 1) as u8;
+        position += 1;
     }
-
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
-
-type TableIndex = HashMap<&'static str, u8, BuildHasherDefault<Fnv>>;
+    slots
+};
 
 const STRING_TABLE_MAX_BYTES: usize = {
     let mut maximum = 0;
@@ -90,18 +92,17 @@ fn string_table_index(text: &str) -> Option<u8> {
     if !STRING_TABLE_LENGTHS.get(text.len()).copied().unwrap_or(false) {
         return None;
     }
-    static INDEX: OnceLock<TableIndex> = OnceLock::new();
-    INDEX
-        .get_or_init(|| {
-            let mut map = TableIndex::with_capacity_and_hasher(STRING_TABLE.len(), Default::default());
-            for (position, entry) in STRING_TABLE.iter().enumerate() {
-                // First occurrence wins, as in the JS reference.
-                map.entry(*entry).or_insert((position + 1) as u8);
-            }
-            map
-        })
-        .get(text)
-        .copied()
+    let mut slot = table_hash(text);
+    loop {
+        let index = INDEX[slot];
+        if index == 0 {
+            return None;
+        }
+        if STRING_TABLE[usize::from(index) - 1] == text {
+            return Some(index);
+        }
+        slot = (slot + 1) & INDEX_MASK;
+    }
 }
 
 pub(crate) struct Encoder<'a> {

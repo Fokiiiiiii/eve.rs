@@ -178,10 +178,24 @@ public partial class HostServerTests
         var structure = Assert.IsType<PyObject>(Assert.Single(structures.Items));
         Assert.Equal(new PyInt(1020001), Field(structure, "itemID"));
 
+        var claimInfo = Assert.IsType<PyObjectEx>(await Call("GetSystemSovereigntyInfo", new PyLong(systemId)));
+        var claimHeader = Assert.IsType<PyTuple>(claimInfo.Header);
+        Assert.Equal(new PyToken("sovereignty.data_types.SovClaimInfo"), claimHeader.Items[0]);
+        var claimConstructorArgs = Assert.IsType<PyTuple>(claimHeader.Items[1]);
+        Assert.Equal(3, claimConstructorArgs.Items.Count);
+        Assert.Equal(new PyInt(1020001), claimConstructorArgs.Items[0]);
+        Assert.Equal(new PyInt(corporationId), claimConstructorArgs.Items[1]);
+        Assert.Equal(new PyInt(allianceId), claimConstructorArgs.Items[2]);
+
         var hubInfo = Assert.IsType<PyObjectEx>(await Call("GetInfrastructureHubInfo", new PyLong(systemId)));
         var hubHeader = Assert.IsType<PyTuple>(hubInfo.Header);
         Assert.Equal(new PyToken("sovereignty.data_types.SovHubInfo"), hubHeader.Items[0]);
-        Assert.Equal(hubId, Assert.IsType<PyInt>(Assert.IsType<PyList>(hubHeader.Items[1]).Items[0]).Value);
+        var hubConstructorArgs = Assert.IsType<PyTuple>(hubHeader.Items[1]);
+        Assert.Equal(4, hubConstructorArgs.Items.Count);
+        Assert.Equal(new PyInt(hubId), hubConstructorArgs.Items[0]);
+        Assert.Equal(new PyInt(corporationId), hubConstructorArgs.Items[1]);
+        Assert.Equal(new PyInt(allianceId), hubConstructorArgs.Items[2]);
+        Assert.Equal(new PyLong(hub.ClaimTimeFileTime!.Value), hubConstructorArgs.Items[3]);
 
         Assert.Equal(new PyInt(fuelGroupId), await Call("GetSovHubFuelAccessGroup", new PyLong(systemId)));
         Assert.Equal(

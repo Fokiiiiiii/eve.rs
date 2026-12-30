@@ -2047,7 +2047,63 @@ public class AllianceTests
         }
     }
 
-      [PgFact]
+    [PgFact]
+    public async Task An_executor_CEO_can_pay_an_open_alliance_maintenance_bill_from_the_corporation_wallet()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var schedulerSchema = "alliance_manual_pay_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await Eve.Scheduler.DurableScheduler.MigrateAsync(rig.Source, schedulerSchema);
+            var scheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: schedulerSchema);
+            var (actor, executorCorp) = await Founder(rig, "Manual bill payer", "ALLYPM");
+            var alliance = await rig.Store.CreateAllianceAsync(actor, Request, "alliance-manual-pay");
+            await using (var connection = await rig.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await rig.Transactions.TransferAsync(connection, transaction,
+                    new Eve.Wallet.WalletAccount(actor, 1000),
+                    new Eve.Wallet.WalletAccount(executorCorp.Id, 1000),
+                    2_000_000m, 17, "Test alliance maintenance funding",
+                    rig.Now, $"alliance-manual-pay-funding:{actor}", "test_wallet_transfer");
+                await transaction.CommitAsync();
+            }
+
+            var worker = new Eve.Services.Corporations.AllianceMaintenanceBillWorker(
+                rig.Store, rig.OfficeStore, scheduler, () => rig.Now, (_, _, _, _) => Task.CompletedTask);
+            await worker.RegisterAsync();
+            await worker.ReconcileAsync();
+            var bill = Assert.Single(await rig.Store.AllianceMaintenanceBillsAsync(alliance.Id));
+            Assert.Equal(5, bill.BillTypeId);
+            Assert.Equal(2_000_000m, bill.AmountIsk);
+            Assert.Equal(alliance.Id, bill.DebtorId);
+            Assert.Equal(alliance.Id, bill.ExternalId);
+            Assert.Equal(-1, bill.ExternalId2);
+
+            var service = new Eve.Services.Corporations.AllianceRegistryService(rig.Store, rig.Characters, () => rig.Now);
+            var session = new Eve.Services.ClientSession { CharacterId = actor };
+            session.Set("allianceid", new Eve.Marshal.PyLong(alliance.Id));
+            var call = new Eve.Services.ServiceCall
+            {
+                Session = session,
+                Method = "PayBill",
+                Args = [new Eve.Marshal.PyLong(bill.BillId), new Eve.Marshal.PyInt(1000)],
+            };
+            Assert.Same(Eve.Marshal.PyNone.Instance, await ((Eve.Services.IService)service).CallAsync(call));
+            Assert.True(Assert.Single(await rig.Store.AllianceMaintenanceBillsAsync(alliance.Id)).Paid);
+            Assert.Equal(0m, await rig.Transactions.AccountBalanceAsync(
+                new Eve.Wallet.WalletAccount(executorCorp.Id, 1000)));
+            Assert.Equal(2_000_000m, await rig.Transactions.AccountBalanceAsync(
+                new Eve.Wallet.WalletAccount(1_000_125, 1000)));
+        }
+        finally
+        {
+            await using var cleanup = rig.Source.CreateCommand($"DROP SCHEMA IF EXISTS {schedulerSchema} CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
     public async Task Alliance_maintenance_bills_auto_pay_and_renew_once_from_the_prior_due_date()
     {
         await using var rig = await Rig.CreateAsync();

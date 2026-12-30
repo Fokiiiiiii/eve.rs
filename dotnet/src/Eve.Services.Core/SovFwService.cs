@@ -441,7 +441,7 @@ private readonly SovHubWriteOperations? _writeOperations;
 
     private static PyValue ObjectEx1(string typeName, params PyValue[] args) => new PyObjectEx(
         ObjectExKind.Ex1,
-        new PyTuple([new PyToken(typeName), new PyList(args)]),
+        new PyTuple([new PyToken(typeName), new PyTuple(args)]),
         [],
         []);
 

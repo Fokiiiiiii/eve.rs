@@ -413,7 +413,7 @@ def source_fingerprint(root: Path, units: list[Unit]) -> str:
     for path in input_docs(root):
         digest.update(path.as_posix().encode("utf-8"))
         digest.update(b"\0")
-        digest.update((root / path).read_bytes())
+        digest.update((root / path).read_bytes().replace(b"\r\n", b"\n"))  # the same on a Windows checkout
         digest.update(b"\0")
     inventory_names = sorted((unit.kind + "\0" + unit.name for unit in units), key=str.casefold)
     for item in inventory_names:

@@ -32,27 +32,31 @@ public sealed class PgTrainingStore
     public async Task<QueueState> LoadAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long characterId, CancellationToken cancellationToken = default)
     {
         var entries = new List<QueueEntry>();
-        await using (var command = new NpgsqlCommand($"SELECT type_id, to_level FROM {_schema}.skill_queue WHERE character_id = $1 ORDER BY position", connection, transaction)
-        {
-            Parameters = { new() { Value = characterId } },
-        })
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                entries.Add(new QueueEntry(reader.GetInt32(0), reader.GetInt16(1)));
-            }
-        }
-        await using var state = new NpgsqlCommand($"SELECT active, active_start FROM {_schema}.training_state WHERE character_id = $1", connection, transaction)
+        await using var command = new NpgsqlCommand($"""
+            SELECT q.type_id, q.to_level, COALESCE(s.active, false), s.active_start
+            FROM (VALUES ($1::bigint)) AS requested(character_id)
+            LEFT JOIN {_schema}.training_state s ON s.character_id = requested.character_id
+            LEFT JOIN {_schema}.skill_queue q ON q.character_id = requested.character_id
+            ORDER BY q.position
+            """, connection, transaction)
         {
             Parameters = { new() { Value = characterId } },
         };
-        await using var row = await state.ExecuteReaderAsync(cancellationToken);
-        if (!await row.ReadAsync(cancellationToken))
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return new QueueState(entries, false, null);
         }
-        return new QueueState(entries, row.GetBoolean(0), row.IsDBNull(1) ? null : row.GetInt64(1));
+
+        var active = reader.GetBoolean(2);
+        long? activeStart = reader.IsDBNull(3) ? null : reader.GetInt64(3);
+        do
+        {
+            if (!reader.IsDBNull(0))
+                entries.Add(new QueueEntry(reader.GetInt32(0), reader.GetInt16(1)));
+        } while (await reader.ReadAsync(cancellationToken));
+
+        return new QueueState(entries, active, activeStart);
     }
 
     /// <summary>Keeps <paramref name="state"/> as the character's queue, inside the caller's transaction.</summary>

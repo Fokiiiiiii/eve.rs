@@ -1,6 +1,7 @@
 use super::*;
 
 const CHECKPOINT_BYTES: usize = 4 + 8 + 4 * 8 + 3 * 8;
+const ORDER_RESULT_MIN_BYTES: usize = size_of::<i64>() + size_of::<u16>();
 
 fn read_checkpoint(r: &mut Reader) -> Result<Option<StructureCheckpoint>, DecodeError> {
     if r.data.is_empty() {
@@ -2632,7 +2633,7 @@ impl Message {
             kind::DRONE_RESULTS => {
                 let (session_id, command) = (r.u64()?, r.u8()?);
                 let count = r.u32()? as usize;
-                if count > r.data.len() / 12 {
+                if count > r.data.len() / ORDER_RESULT_MIN_BYTES {
                     return Err(DecodeError::Truncated);
                 }
                 let results =
@@ -2693,7 +2694,7 @@ impl Message {
             kind::FIGHTER_RESULTS => {
                 let (session_id, command) = (r.u64()?, r.u8()?);
                 let count = r.u32()? as usize;
-                if count > r.data.len() / 12 {
+                if count > r.data.len() / ORDER_RESULT_MIN_BYTES {
                     return Err(DecodeError::Truncated);
                 }
                 let results =
@@ -3446,4 +3447,32 @@ fn read_analysis_beacon_state(reader: &mut Reader) -> Result<AnalysisBeaconState
         link_complete_at,
         linked_ship_id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn order_results_roundtrip_empty_and_nonempty_reasons() {
+        for results in [
+            vec![],
+            vec![(101, String::new())],
+            vec![(101, String::new()), (102, String::new())],
+            vec![(101, String::new()), (102, "x".into())],
+            vec![(101, "NO_TARGET".into()), (102, "失敗".into())],
+        ] {
+            let messages = [
+                Message::DroneResults { session_id: 7, command: 1, results: results.clone() },
+                Message::FighterResults { session_id: 7, command: 1, results },
+            ];
+            for message in messages {
+                let payload = message.payload();
+                let decoded = Message::decode(&payload).expect("an encoded order result decodes");
+                assert_eq!(decoded, message);
+                assert_eq!(decoded.payload(), payload);
+                assert_eq!(Message::decode(&payload[..payload.len() - 1]), Err(DecodeError::Truncated));
+            }
+        }
+    }
 }

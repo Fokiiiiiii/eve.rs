@@ -1090,6 +1090,14 @@ public sealed partial class PgItemStore
         CancellationToken cancellationToken = default) =>
         LockContentsAsync(connection, transaction, [locationId], cancellationToken);
 
+    public Task LockStructureFuelBayAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
+        CancellationToken cancellationToken = default)
+    {
+        if (structureId <= 0) throw new ArgumentOutOfRangeException(nameof(structureId));
+        return Sql.ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            cancellationToken, FormattableString.Invariant($"eve:structure-fuel-bay:{_schema}:{structureId}"));
+    }
+
     public async Task<IReadOnlyList<Item>> LockContentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         long[] locationIds, CancellationToken cancellationToken)
     {

@@ -216,6 +216,79 @@ public sealed class StructureDeliveryBackendTests
         Assert.All(fixture.MovedEvents, item => Assert.Equal(CorporationID, item.OwnerId));
     }
 
+    [PgFact]
+    public async Task Flex_deposit_accepts_only_whole_stacks_within_combined_capacity()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.CreateStructureAsync("Metenox Moon Drill");
+        var ship = await fixture.ActiveShipAsync();
+        const string fuel = "Helium Fuel Block";
+        var max = await fixture.FuelCapacityUnitsAsync(fuel);
+        Assert.True(max > 3);
+        var existing = await fixture.GiveAsync(fuel, CorporationID, StructureID, ItemFlags.StructureFuel, max - 3);
+        var other = await fixture.GiveAsync(fuel, fixture.StrangerID, StructureID, ItemFlags.StructureFuel);
+        var first = await fixture.GiveAsync(fuel, fixture.ActorID, ship, ItemFlags.Cargo, 2);
+        var second = await fixture.GiveAsync(fuel, fixture.ActorID, ship, ItemFlags.Cargo);
+        var moved = await fixture.Backend().DropOffItemsAsync(fixture.Call(), [first, second], ship, StructureID);
+        Assert.Equal(new[] { first }, moved);
+        await AssertItemAsync(fixture, existing, CorporationID, StructureID, ItemFlags.StructureFuel, max - 3);
+        await AssertItemAsync(fixture, other, fixture.StrangerID, StructureID, ItemFlags.StructureFuel);
+        await AssertItemAsync(fixture, first, CorporationID, StructureID, ItemFlags.StructureFuel, 2);
+        await AssertItemAsync(fixture, second, fixture.ActorID, ship, ItemFlags.Cargo);
+        Assert.Equal(max, (await fixture.Items.InContainerAsync(StructureID))
+            .Where(row => row.Flag == ItemFlags.StructureFuel).Sum(row => row.Quantity));
+        Assert.Empty(await fixture.Backend().DropOffItemsAsync(fixture.Call(), [first, second], ship, StructureID));
+        await AssertItemAsync(fixture, second, fixture.ActorID, ship, ItemFlags.Cargo);
+        await fixture.Bus.PumpAsync();
+        Assert.Single(fixture.MovedEvents);
+    }
+
+    [PgFact]
+    public async Task Flex_deposit_refuses_preexisting_overfull_bay_without_mutating_rows()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.CreateStructureAsync("Metenox Moon Drill");
+        var ship = await fixture.ActiveShipAsync();
+        const string fuel = "Helium Fuel Block";
+        var max = await fixture.FuelCapacityUnitsAsync(fuel);
+        await fixture.GiveAsync(fuel, CorporationID, StructureID, ItemFlags.StructureFuel, max + 1);
+        var incoming = await fixture.GiveAsync(fuel, fixture.ActorID, ship, ItemFlags.Cargo);
+        var before = (await fixture.Items.InContainerAsync(StructureID))
+            .Where(row => row.Flag == ItemFlags.StructureFuel).OrderBy(row => row.Id).ToArray();
+
+        Assert.Empty(await fixture.Backend().DropOffItemsAsync(fixture.Call(), [incoming], ship, StructureID));
+
+        var after = (await fixture.Items.InContainerAsync(StructureID))
+            .Where(row => row.Flag == ItemFlags.StructureFuel).OrderBy(row => row.Id).ToArray();
+        Assert.Equal(before, after);
+        await AssertItemAsync(fixture, incoming, fixture.ActorID, ship, ItemFlags.Cargo);
+        await fixture.Bus.PumpAsync();
+        Assert.Empty(fixture.MovedEvents);
+    }
+
+    [PgFact]
+    public async Task Flex_deposit_rolls_back_earlier_moves_when_a_later_allowed_move_fails()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.CreateStructureAsync("Metenox Moon Drill");
+        var ship = await fixture.ActiveShipAsync();
+        const string fuel = "Helium Fuel Block";
+        var max = await fixture.FuelCapacityUnitsAsync(fuel);
+        var existing = await fixture.GiveAsync(fuel, CorporationID, StructureID, ItemFlags.StructureFuel, max - 2);
+        var first = await fixture.GiveAsync(fuel, fixture.ActorID, ship, ItemFlags.Cargo);
+        var second = await fixture.GiveAsync(fuel, fixture.ActorID, ship, ItemFlags.Cargo);
+        await fixture.FailUpdateAsync(second);
+        await Assert.ThrowsAsync<PostgresException>(() =>
+            fixture.Backend().DropOffItemsAsync(fixture.Call(), [first, second], ship, StructureID).AsTask());
+        await AssertItemAsync(fixture, first, fixture.ActorID, ship, ItemFlags.Cargo);
+        await AssertItemAsync(fixture, second, fixture.ActorID, ship, ItemFlags.Cargo);
+        await AssertItemAsync(fixture, existing, CorporationID, StructureID, ItemFlags.StructureFuel, max - 2);
+        Assert.Single(await fixture.Items.InContainerAsync(StructureID),
+            row => row.Flag == ItemFlags.StructureFuel);
+        await fixture.Bus.PumpAsync();
+        Assert.Empty(fixture.MovedEvents);
+    }
+
     [Fact]
     public async Task A_later_database_failure_rolls_back_the_whole_batch_and_its_outbox_and_sends_no_notices()
     {
@@ -593,6 +666,20 @@ public sealed class StructureDeliveryBackendTests
             var id = await Items.CreateAsync(connection, transaction, new NewItem(TypeID(type), owner, location, flag, quantity, singleton));
             await transaction.CommitAsync();
             return id;
+        }
+
+        public async Task<long> FuelCapacityUnitsAsync(string name)
+        {
+            var typeId = TypeID(name);
+            await _dogma.EnsureTypesAsync([typeId]);
+            var type = Assert.IsType<TypeDef>(_dogma.Type(typeId));
+            var raw = _dogma.AttributeId("volume") is { } attribute ? type.Attributes.GetValueOrDefault(attribute) : 0d;
+            var unit = ItemVolumes.Packaged(type.TypeId, type.GroupId, raw, type.PackagedVolume);
+            Assert.True(double.IsFinite(unit) && unit > 0);
+            var max = (long)Math.Floor(CharacterShips.StructureFuelBayCapacity / unit);
+            Assert.True(max * unit <= CharacterShips.StructureFuelBayCapacity);
+            Assert.True((max + 1) * unit > CharacterShips.StructureFuelBayCapacity);
+            return max;
         }
 
         public int TypeID(string name) => _types.Single(type => type.Name == name).TypeId;

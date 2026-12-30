@@ -217,6 +217,9 @@ public sealed class StructureDeliveryBackend(
             var size = SizeOf(structure);
             if (structure is null || size is null || structure.SolarSystemId != solarSystemID || structure.TypeId != preflight.TypeId)
                 throw Notify("That structure is no longer available.");
+            var dockable = size != StructureSize.Flex;
+            if (!dockable)
+                await items.LockStructureFuelBayAsync(connection, transaction, structureID, call.Cancellation);
             var ship = await items.LockAndGetAsync(connection, transaction, shipID, call.Cancellation);
             if (ship is not null) await dogma.EnsureTypesAsync([ship.TypeId], call.Cancellation);
             if (ship is null || ship.OwnerId != characterID || ship.LocationId != solarSystemID ||
@@ -225,12 +228,20 @@ public sealed class StructureDeliveryBackend(
             var locked = await LockItemsAsync(connection, transaction, ids, call.Cancellation);
             if (RequireInSpace(call, characterID, shipID) != solarSystemID)
                 throw Notify("Your active ship has changed solar systems.");
-            var dockable = size != StructureSize.Flex;
             var ownerID = dockable ? characterID : structure.OwnerCorporationId;
             if (ownerID <= 0)
                 throw Notify("That structure has no valid fuel-bay owner.");
             // the client's window says "Drop items here to deposit to your Item Hangar" and confirms with ItemsTransferredtoHangar (dropboxController.py)
             var flag = dockable ? ItemFlags.Hangar : StructureFuelBayFlag;
+            var used = 0d;
+            var volumeKnown = true;
+            if (!dockable)
+            {
+                var contents = (await items.InContainerAsync(connection, transaction, structureID, call.Cancellation))
+                    .Where(item => item.Flag == StructureFuelBayFlag).ToArray();
+                await dogma.EnsureTypesAsync(contents.Select(item => item.TypeId), call.Cancellation);
+                volumeKnown = CharacterShips.TryGetStructureFuelUsedVolume(dogma, contents, out used);
+            }
             foreach (var id in ids)
             {
                 if (!locked.TryGetValue(id, out var item) || !ValidItem(item) ||
@@ -238,8 +249,14 @@ public sealed class StructureDeliveryBackend(
                     !CharacterShips.IsShipHoldFlag(item.Flag) || ExcludedHolds.Contains(item.Flag) ||
                     (!dockable && !AllowedFlexFuel(item.TypeId, structure.TypeId)))
                     continue;
+                var added = 0d;
+                if (!dockable && (!volumeKnown ||
+                    !CharacterShips.TryGetStructureFuelVolume(dogma, item, out added) ||
+                    used + added > CharacterShips.StructureFuelBayCapacity))
+                    continue;
                 changes.Add(await MoveAsync(connection, transaction, item, characterID,
                     ownerID, structureID, flag, call.Cancellation));
+                used += added;
             }
             await transaction.CommitAsync(call.Cancellation);
         }

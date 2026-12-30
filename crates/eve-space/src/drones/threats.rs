@@ -111,7 +111,7 @@ impl Scene {
             let Some(controller) = self.session_of(target).filter(|s| !crate::npc::is_npc_session(*s)) else {
                 continue;
             };
-            if self.drones_of(controller).is_empty() || self.ship_id_of(controller) == attacker {
+            if self.drone_ship_ids(controller).next().is_none() || self.ship_id_of(controller) == attacker {
                 continue;
             }
             let Some(attacker_session) = self.session_of(attacker) else { continue };

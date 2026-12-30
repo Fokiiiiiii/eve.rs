@@ -2565,3 +2565,44 @@ fn taking_in_a_drone_shares_the_removal_without_reordering_the_controller_notice
         assert!(!scene.pilots[&observer].sees.contains(&drone));
     }
 }
+
+#[test]
+fn companion_membership_keeps_public_id_order_and_ignores_incomplete_entries() {
+    fn link(scene: &mut Scene, session: SessionId) -> &mut crate::ship::DroneLink {
+        scene.pilots.get_mut(&session).unwrap().ship.npc.as_mut().unwrap().drone.as_mut().unwrap()
+    }
+
+    let (mut scene, first, _) = launched();
+    let second = launch_warrior(&mut scene, DRONE_SHIP - 1);
+    let other = launch_warrior(&mut scene, DRONE_SHIP + 1);
+    let abandoned = launch_warrior(&mut scene, DRONE_SHIP + 2);
+    let no_link = launch_warrior(&mut scene, DRONE_SHIP + 3);
+
+    let home = link(&mut scene, second);
+    home.kind = crate::ship::CompanionKind::Fighter;
+    home.squadron = Some(crate::ship::Squadron { members_max: 1, told_size: 1 });
+    link(&mut scene, other).controller = PLAYER + 1;
+    link(&mut scene, abandoned).controller = 0;
+    scene.pilots.get_mut(&no_link).unwrap().ship.npc.as_mut().unwrap().drone = None;
+    let ai = scene.drones[&first].clone();
+    let missing_pilot = u64::MAX;
+    assert!(!scene.pilots.contains_key(&missing_pilot));
+    scene.drones.insert(missing_pilot, ai.clone());
+    assert!(scene.pilots[&PLAYER].ship.npc.is_none());
+    scene.drones.insert(PLAYER, ai);
+
+    let requested = [
+        (PLAYER, vec![DRONE_SHIP - 1, DRONE_SHIP]),
+        (PLAYER + 1, vec![DRONE_SHIP + 1]),
+        (0, vec![DRONE_SHIP + 2]),
+        (PLAYER + 2, vec![]),
+    ];
+    for (controller, expected) in requested {
+        assert_eq!(scene.drones_of(controller), expected);
+        assert_eq!(scene.drone_ship_ids(controller).count(), expected.len());
+        assert_eq!(scene.drone_ship_ids(controller).next().is_none(), expected.is_empty());
+    }
+    scene.drones.remove(&first);
+    assert_eq!(scene.drones_of(PLAYER), [DRONE_SHIP - 1]);
+    assert_eq!(scene.drone_ship_ids(PLAYER).count(), 1);
+}

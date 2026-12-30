@@ -48,7 +48,7 @@ impl Scene {
         let DroneFlight { weapon, graphic_id, orbit_distance, attack_range, cruise_fraction, work, effect } =
             flight;
         self.settle_pilot(controller, now);
-        let index = self.drones_of(controller).len();
+        let index = self.drone_ship_ids(controller).count();
         let (controller_ship, owner_character_id, position, direction, controller_radius) =
             if let Some(structure_id) = home_structure {
                 let body = self.structure_body(structure_id).ok_or("NO_CONTROLLER")?;
@@ -192,13 +192,12 @@ impl Scene {
         Ok((session, out))
     }
 
-    /// The ships of the scene that are drones of this controller, by ship id.
-    pub fn drones_of(&self, controller: SessionId) -> Vec<i64> {
-        let mut ships: Vec<i64> = self
-            .drones
+    /// The companion ship ids of this controller, in resident session order.
+    pub(super) fn drone_ship_ids(&self, controller: SessionId) -> impl Iterator<Item = i64> + '_ {
+        self.drones
             .keys()
             .filter_map(|session| self.pilots.get(session))
-            .filter(|pilot| {
+            .filter(move |pilot| {
                 pilot
                     .ship
                     .npc
@@ -207,7 +206,11 @@ impl Scene {
                     .is_some_and(|link| link.controller == controller)
             })
             .map(|pilot| pilot.ship.spec.ship_id)
-            .collect();
+    }
+
+    /// The ships of the scene that are drones of this controller, by ship id.
+    pub fn drones_of(&self, controller: SessionId) -> Vec<i64> {
+        let mut ships: Vec<i64> = self.drone_ship_ids(controller).collect();
         ships.sort_unstable();
         ships
     }

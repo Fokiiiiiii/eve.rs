@@ -95,6 +95,10 @@ internal sealed class SqliteSource : IDisposable
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
+            if (reader.IsDBNull(0))
+                throw new ImportException($"importing {table} failed: source row has a SQL NULL key column");
+            if (reader.IsDBNull(1))
+                throw new ImportException($"importing {table} failed: source row has a SQL NULL json column");
             yield return new StoredRow(reader.GetString(0), reader.GetString(1));
         }
     }

@@ -194,6 +194,54 @@ public sealed class ImporterTests : IDisposable
     }
 
     [PgFact]
+    public Task A_sql_null_key_is_reported_without_touching_the_target() =>
+        AssertSqlNullColumnAsync(nullKey: true);
+
+    [PgFact]
+    public Task A_sql_null_json_is_reported_without_touching_the_target() =>
+        AssertSqlNullColumnAsync(nullKey: false);
+
+    private async Task AssertSqlNullColumnAsync(bool nullKey)
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var fence = await pg.Store.AcquireOwnerAsync("world", "w");
+        await pg.Store.ApplyChangesAsync("characters", [new RowUpsert("keep", """{"label":"prior"}""")], [], fence);
+        await pg.Store.ReleaseOwnerAsync(fence);
+        var before = (await pg.Store.LoadRowsAsync("characters")).ToArray();
+        var source = NewSource(c =>
+        {
+            Exec(c, "CREATE TABLE characters (key TEXT, json TEXT)");
+            Exec(c, "INSERT INTO characters VALUES ('valid', '1')");
+            Exec(c, nullKey
+                ? "INSERT INTO characters VALUES (NULL, '2')"
+                : "INSERT INTO characters VALUES ('missing', NULL)");
+        });
+        var error = await Assert.ThrowsAsync<ImportException>(() =>
+            Importer.RunAsync(pg.Store, new ImportOptions(source, Replace: true)));
+        var column = nullKey ? "key" : "json";
+        Assert.Equal($"importing characters failed: source row has a SQL NULL {column} column", error.Message);
+        Assert.Equal(before, (await pg.Store.LoadRowsAsync("characters")).ToArray());
+    }
+
+    [PgFact]
+    public async Task Json_literal_null_is_valid_non_null_source_text()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var source = NewSource(c =>
+        {
+            Exec(c, "CREATE TABLE characters (key TEXT, json TEXT)");
+            Exec(c, "INSERT INTO characters VALUES ('json-null', 'null')");
+        });
+        var report = await Importer.RunAsync(pg.Store, new ImportOptions(source));
+        var imported = Assert.Single(report.Tables);
+        Assert.Equal(1, imported.Rows);
+        Assert.True(imported.Verified);
+        var row = Assert.Single(await pg.Store.LoadRowsAsync("characters"));
+        Assert.Equal("json-null", row.Key);
+        Assert.Equal("null", row.Json);
+    }
+
+    [PgFact]
     public async Task A_document_with_a_nul_escape_is_reported_for_its_table()
     {
         await using var pg = await PgScope.CreateAsync();

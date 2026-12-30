@@ -58,4 +58,84 @@ public sealed partial class ItemCommands
         }
         return $"Changed {made}, skipped {candidates.Length - chosen.Count} (no mutaplasmid applies, or already at its best).";
     }
+
+    public async Task<string> UnmutateAsync(ClientSession session, string argument, CancellationToken cancellationToken)
+    {
+        const string operation = "Mutation restoration";
+        const string command = "/unmutate";
+        if (mutations is null || inventory is null) return $"{operation} is unavailable.";
+        if (session.CharacterId is not { } character) return $"Select a character before using {command}.";
+        var snapshot = await ships.LoadAsync(character, cancellationToken);
+        if (snapshot is null || !CanModify(session, snapshot))
+            return "The active ship must be docked here or be your ship in space.";
+        if (session.DockedLocationId is null && modules is null)
+            return $"{operation} in space is unavailable because the ship simulation cannot be refreshed.";
+
+        var targets = new List<ItemMutationMaximumTarget>();
+        if (argument.Length == 0)
+        {
+            targets.AddRange(snapshot.Fitted.Select(item => new ItemMutationMaximumTarget(item.Id, item.LocationId, item.Flag)));
+            var contents = await inventory.InLocationAsync(snapshot.Ship.Id, character, cancellationToken);
+            targets.AddRange(contents.Where(item => item.Flag == ItemFlags.DroneBay)
+                .Select(item => new ItemMutationMaximumTarget(item.Id, item.LocationId, item.Flag)));
+            if (session.DockedLocationId is null && session.GetInt("solarsystemid") is { } systemId
+                && statics.CategoryId("Drone") is { } droneCategory)
+            {
+                var inSpace = await inventory.InLocationAsync(systemId, character, cancellationToken);
+                targets.AddRange(inSpace.Where(item => item.Flag == ItemFlags.InSpace && statics.Type(item.TypeId)?.CategoryId == droneCategory)
+                    .Select(item => new ItemMutationMaximumTarget(item.Id, item.LocationId, item.Flag)));
+            }
+        }
+        else
+        {
+            if (!long.TryParse(argument, NumberStyles.None, CultureInfo.InvariantCulture, out var itemId) || itemId <= 0)
+                return $"Usage: {command} [itemID]";
+            var item = await inventory.GetAsync(itemId, cancellationToken);
+            if (item is null)
+                return "Changed 0, skipped 1: item not found.";
+            if (item.OwnerId == character)
+            {
+                var fitted = snapshot.Fitted.Any(module => module.Id == item.Id);
+                var inActiveShip = item.LocationId == snapshot.Ship.Id
+                    && (item.Flag == ItemFlags.Cargo || item.Flag == ItemFlags.DroneBay);
+                var inCurrentHangar = session.DockedLocationId is { } stationId
+                    && item.LocationId == stationId && item.Flag == ItemFlags.Hangar;
+                var inFlight = session.GetInt("solarsystemid") is { } systemId
+                    && item.LocationId == systemId && item.Flag == ItemFlags.InSpace
+                    && statics.CategoryId("Drone") is { } droneCategory
+                    && statics.Type(item.TypeId)?.CategoryId == droneCategory;
+                if (!fitted && !inActiveShip && !inCurrentHangar && !inFlight)
+                    return "Changed 0, skipped 1: item is outside your active ship and current station.";
+            }
+            targets.Add(new ItemMutationMaximumTarget(item.Id, item.LocationId, item.Flag));
+        }
+
+        if (targets.Count == 0) return "Changed 0, skipped 0: no fitted modules or drones are available.";
+        ItemMutationStateCopyAsync copyState = (connection, transaction, _, _, oldId, newId, token) =>
+            ships.ReplaceRestoredItemStateAsync(connection, transaction, snapshot.Ship.Id, oldId, newId, token);
+        var result = await mutations.RestoreAsync(character, targets, copyState, cancellationToken);
+        if (result.Changed > 0)
+        {
+            await statics.EnsureTypesAsync(result.Changes.Select(change => change.After.TypeId), cancellationToken);
+            if (session.DockedLocationId is null) await modules!.RefreshShipAsync(session, cancellationToken);
+            ItemRow Row(Item item)
+            {
+                var type = statics.Type(item.TypeId);
+                return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
+                    item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+            }
+            foreach (var change in result.Changes)
+                ShipNotifications.SendItemChange(session, new ItemChanged(change.After, change.PreviousLocationId, change.PreviousFlag, change.PreviousQuantity), Row);
+            if (result.Changes.Any(change => change.After.Quantity == 0 && snapshot.Fitted.Any(module => module.Id == change.After.Id))
+                && await ships.WeaponBanksAsync(snapshot.Ship.Id, cancellationToken) is { Count: > 0 } banks)
+                session.SendNotification("OnWeaponBanksChanged", "clientID", InventoryWire.Id(snapshot.Ship.Id), new PyDict([.. banks.Select(bank =>
+                    new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(bank.Key), new PyList([.. bank.Value.Select(InventoryWire.Id)])))]));
+        }
+        if (result.Changed == 0)
+        {
+            var reason = result.SkippedReasons.Keys.FirstOrDefault() ?? "nothing was eligible";
+            return $"Changed 0, skipped {result.Skipped}: {reason}.";
+        }
+        return $"Changed {result.Changed}, skipped {result.Skipped}.";
+    }
 }

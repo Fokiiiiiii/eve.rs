@@ -2,6 +2,7 @@ using Eve.Dogma;
 using Eve.Fitting;
 using Eve.Inventory;
 using Eve.Inventory.Mutation;
+using Npgsql;
 
 namespace Eve.Ships;
 
@@ -49,4 +50,10 @@ public sealed partial class CharacterShips
         }
         return new ShipChanged(shipId, shipId, [], events, changes);
     }
+
+    /// <summary>Transfers the existing item-keyed state to its restored ID within the caller's transaction.</summary>
+    public Task ReplaceRestoredItemStateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long activeShipId, long oldItemId, long newItemId, CancellationToken cancellationToken) =>
+        modules.ReplaceItemsAsync(connection, transaction, activeShipId,
+            new Dictionary<long, long> { [oldItemId] = newItemId }, cancellationToken);
 }

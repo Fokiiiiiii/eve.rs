@@ -68,6 +68,22 @@ public sealed record ItemMutationPosition(long? DockedLocationId, long? ShipId, 
 /// </summary>
 public sealed record ItemMutationChange(Item After, long PreviousLocationId, int PreviousFlag, long PreviousQuantity);
 
+/// <summary>One item the GM command has already verified is fitted to the active ship or is in an allowed reachable hold.</summary>
+public sealed record ItemMutationMaximumTarget(long ItemId, long LocationId, int Flag);
+
+/// <summary>Copies fitted state and bank membership to a mutation result ID in the same transaction.</summary>
+public delegate Task ItemMutationStateCopyAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction transaction,
+    long shipId,
+    int flag,
+    long oldItemId,
+    long newItemId,
+    CancellationToken cancellationToken);
+
+/// <summary>The atomic result of raising zero or more items to their selected maximum mutation.</summary>
+public sealed record ItemMutationMaximumResult(long Changed, long Skipped, IReadOnlyList<ItemMutationChange> Changes, IReadOnlyDictionary<string, long> SkippedReasons);
+
 /// <summary>
 /// The mutated item that was created, with the provenance that was recorded for it, and the changes the mutation made to the inventory in the
 /// order they are announced: the mutaplasmid, the source, then the item made.
@@ -239,6 +255,69 @@ public sealed class ItemMutationService
 
     /// <summary>Asks for the events of committed mutations to be delivered now.</summary>
     public void Wake() => _events.Wake();
+
+    public async Task<ItemMutationMaximumResult> RestoreAsync(
+        long characterId,
+        IReadOnlyList<ItemMutationMaximumTarget> targets,
+        ItemMutationStateCopyAsync? copyState = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(characterId);
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        long changed = 0;
+        long skipped = 0;
+        var changes = new List<ItemMutationChange>();
+        var reasons = new Dictionary<string, long>(StringComparer.Ordinal);
+
+        void Skip(string reason)
+        {
+            skipped++;
+            reasons[reason] = reasons.GetValueOrDefault(reason) + 1;
+        }
+
+        foreach (var target in targets.DistinctBy(target => target.ItemId).OrderBy(target => target.ItemId))
+        {
+            var item = await _items.LockAndGetAsync(connection, transaction, target.ItemId, cancellationToken);
+            if (item is null) { Skip("item missing"); continue; }
+            if (item.OwnerId != characterId) { Skip("wrong owner"); continue; }
+            if (item.LocationId != target.LocationId || item.Flag != target.Flag) { Skip("item moved"); continue; }
+            if (item.BlueprintLocked || !item.Singleton || item.Quantity != 1) { Skip("item locked or not a singleton"); continue; }
+            if (item.BlueprintCopy || item.BlueprintRuns is not null || item.MaterialEfficiency != 0
+                || item.TimeEfficiency != 0 || item.RunSpaceProvenance is not null)
+            { Skip("item has unsupported provenance"); continue; }
+            if (item.Flag == ItemFlags.InSpace) { Skip("item in flight"); continue; }
+            if (copyState is null && item.Flag is not (ItemFlags.Hangar or ItemFlags.Cargo or ItemFlags.DroneBay))
+            { Skip("item state cannot be transferred"); continue; }
+
+            var record = await _mutations.GetAsync(connection, transaction, item.Id, cancellationToken);
+            if (record is null) { Skip("no mutation provenance"); continue; }
+            if (record.SourceTypeId <= 0 || record.SourceTypeId == item.TypeId
+                || _catalog.Plan(record.MutatorTypeId, record.SourceTypeId) is not Accepted<MutationPlan> accepted
+                || accepted.Value.OutputTypeId != item.TypeId)
+            { Skip("invalid mutation provenance"); continue; }
+            await _statics.EnsureTypesAsync([record.SourceTypeId, item.TypeId], cancellationToken);
+            if (_statics.Type(record.SourceTypeId) is null) { Skip("source type unavailable"); continue; }
+
+            var restoredId = await _items.CreateAsync(connection, transaction,
+                new NewItem(record.SourceTypeId, item.OwnerId, item.LocationId, item.Flag, 1, Singleton: true,
+                    CustomName: item.CustomName, CustomInfo: item.CustomInfo), cancellationToken);
+            if (copyState is not null)
+                await copyState(connection, transaction, item.LocationId, item.Flag, item.Id, restoredId, cancellationToken);
+            await _items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
+            var restored = new Item(restoredId, record.SourceTypeId, item.OwnerId, item.LocationId, item.Flag, 1,
+                Singleton: true, CustomName: item.CustomName, CustomInfo: item.CustomInfo);
+            changes.Add(new ItemMutationChange(item with { LocationId = characterId, Flag = ItemFlags.Hangar, Quantity = 0 },
+                item.LocationId, item.Flag, item.Quantity));
+            changes.Add(new ItemMutationChange(restored, 0, 0, 0));
+            changed++;
+        }
+
+        if (changed > 0) await transaction.CommitAsync(cancellationToken);
+        else await transaction.RollbackAsync(cancellationToken);
+        if (changed > 0) _events.Wake();
+        return new ItemMutationMaximumResult(changed, skipped, changes, reasons);
+    }
 
     private async Task<ItemMutationOutcome> MutateInTransactionAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, ItemMutationRequest request, CancellationToken cancellationToken)

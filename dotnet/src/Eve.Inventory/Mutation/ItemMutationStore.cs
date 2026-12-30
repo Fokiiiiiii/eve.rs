@@ -89,6 +89,18 @@ public sealed class ItemMutationStore
         return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;
     }
 
+    public async Task<ItemMutationRecord?> GetAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long itemId, CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand(Q("""
+            SELECT item_id, mutator_type_id, mutator_item_id, source_type_id, source_item_id, character_id, created_at_ms,
+                   rolls::text, base_values::text, mutated_values::text, roll_fractions::text
+            FROM {schema}.item_mutations WHERE item_id = $1
+            """), connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = itemId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;
+    }
+
     /// <summary>The provenance of each of the items that is a mutated one, keyed by item id (an item that is not mutated is absent).</summary>
     public async Task<IReadOnlyDictionary<long, ItemMutationRecord>> GetManyAsync(IReadOnlyCollection<long> itemIds, CancellationToken cancellationToken = default)
     {

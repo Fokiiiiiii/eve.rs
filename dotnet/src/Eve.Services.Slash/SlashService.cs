@@ -33,6 +33,7 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
         Add("/heal", Gml | HealSelf | HealOthers | WorldMod | Tournament | Admin, (call, argument) => health.HealAsync(call.Session, argument, call.Cancellation));
         Add("/repair", Gml | HealSelf | HealOthers | Admin, (call, argument) => health.HealAsync(call.Session, argument, call.Cancellation));
         Add("/repairmodules", Gml | HealSelf | HealOthers | Admin, (call, argument) => health.RepairModulesAsync(call.Session, argument, call.Cancellation));
+        Add("/refill", Gmh | Admin | Qa, (call, argument) => health.RefillAsync(call.Session, argument, call.Cancellation));
         if (death is not null) Add("/deathtest", Gml | Qa | Admin, (call, argument) => death.RunAsync(call.Session, argument, call.Cancellation));
         if (suicide is not null) Add("/suicide", Gml | Qa | Admin, (call, _) => suicide.RunAsync(call.Session, call.Cancellation));
         if (npcs is not null) Add("/npc", Qa | WorldMod | Gmh | Admin, (call, argument) => npcs.RunAsync(call.Session, argument, call.Cancellation));
@@ -40,6 +41,7 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
         {
             Add("/mutatemax", Gmh | Admin | Qa, (call, argument) => items.MutateMaxAsync(call.Session, argument, call.Cancellation));
             Add("/clipfit", Gmh | Admin | Qa, (call, argument) => items.ClipFitAsync(call.Session, argument, call.Cancellation));
+            Add("/unmutate", Gmh | Admin | Qa, (call, argument) => items.UnmutateAsync(call.Session, argument, call.Cancellation));
             Add("/giveitem", Gmh | Admin | Qa, (call, argument) => argument.Contains('|')
                 ? items.GrantMultifitAsync(call.Session, argument, call.Cancellation)
                 : MayChangeOthers(call.Session) ? items.GiveAsync(call.Session, argument, call.Cancellation)
@@ -50,6 +52,7 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
             commands.Add("/createitem", new(Gml | WorldMod | Gmh | Admin, (call, args) => new(items.CreateClientAsync(call.Session, args, call.Cancellation)), true));
             if (items.HasSpaceContainers)
             {
+                Add("/cleanup", Gmh | Admin | Qa, (call, argument) => items.CleanupAsync(call.Session, argument, call.Cancellation));
                 Add("/fetch", Gml | WorldMod | Admin, (call, argument) =>
                     items.ChangeContainerAsync(call.Session, argument, StaffContainerAction.Fetch, call.Cancellation));
                 Add("/chowner", WorldMod | Admin, (call, argument) =>

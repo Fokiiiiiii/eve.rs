@@ -201,6 +201,7 @@ public sealed class ModHostTests : IDisposable
             Assert.Equal("CustomNotify", Text(welcome.Args[0]));
             Assert.Equal("Welcome, hunter", Text(Assert.IsType<PyDict>(welcome.Args[1]).Entries.Single(entry => Text(entry.Key) == "notify").Value));
 
+            await WaitUntilAsync(() => rig.Sessions.Of(hunter)?.SessionId == unchecked((long)open.SessionId));
             Assert.StartsWith("The hunt is on.", await ChatAsync(rig.Mods!, hunter, "!hunt"));
             Assert.Equal("You are on a hunt already.", await ChatAsync(rig.Mods!, hunter, "!HUNT  "));
 

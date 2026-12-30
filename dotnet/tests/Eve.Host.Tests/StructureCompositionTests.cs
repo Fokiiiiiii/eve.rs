@@ -1486,13 +1486,13 @@ public sealed class StructureCompositionTests : IAsyncLifetime
         await cache.FlushTableAndWaitAsync("sovereignty");
     }
 
-    /// <summary>Puts a service of the structure online (since a time long past, so the jammer warm-up is over) or offline, in the structure tables.</summary>
-    private async Task SetServiceAsync(NpgsqlDataSource source, int serviceId, int state)
+    /// <summary>Puts a service of the structure online at the specified time or offline, in the structure tables.</summary>
+    private async Task SetServiceAsync(NpgsqlDataSource source, int serviceId, int state, long onlineSinceMs = 1_000)
     {
         var structures = new StructureStore(source, Schema("EVE_STRUCTURES_SCHEMA"));
         await using var connection = await source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        await structures.SetServiceAsync(connection, transaction, StructureId, serviceId, state, 1_000);
+        await structures.SetServiceAsync(connection, transaction, StructureId, serviceId, state, onlineSinceMs);
         await transaction.CommitAsync();
     }
 
@@ -1518,7 +1518,7 @@ public sealed class StructureCompositionTests : IAsyncLifetime
     /// The host with the simulation switched on at a socket nobody listens on: the space services (beyonce, structureCynoBeaconMgr) are registered only with a
     /// simulation client. These checks read the structure store and refuse before the simulation is asked, so no simulation answers in these tests.
     /// </summary>
-    private static async Task<HostRuntime> BuildWithSpaceServicesAsync()
+    private static async Task<HostRuntime> BuildWithSpaceServicesAsync(Func<long>? clockOverride = null)
     {
         var previousSimulation = Environment.GetEnvironmentVariable("EVE_SIM");
         var previousSocket = Environment.GetEnvironmentVariable("EVE_SIM_SOCKET");
@@ -1526,7 +1526,7 @@ public sealed class StructureCompositionTests : IAsyncLifetime
         Environment.SetEnvironmentVariable("EVE_SIM_SOCKET", Path.Combine(Path.GetTempPath(), "eve-no-sim-" + Guid.NewGuid().ToString("N") + ".sock"));
         try
         {
-            return await HostComposition.BuildAsync(Settings());
+            return await HostComposition.BuildAsync(Settings(), clockOverride);
         }
         finally
         {
@@ -1538,23 +1538,26 @@ public sealed class StructureCompositionTests : IAsyncLifetime
     [PgFact]
     public async Task The_cyno_jammer_of_a_system_is_answered_through_the_registry_only_with_the_suppression_upgrade_online()
     {
+        const long testNow = 1_790_646_377_000L;
+        // The jammer is already warmed up, but its first hourly fuel cycle is not yet due.
+        const long onlineSince = testNow - StructureJammer.WarmupMs - 60_000;
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         await SeedGameStoreAsync(source, SeededRow(StructureId, StructureState.ShieldVulnerable, 0, 0, UpkeepState.FullPower));
         await SeedSovereigntyAsync(source, suppressionOnline: false);
-        var host = await BuildWithSpaceServicesAsync();
+        var host = await BuildWithSpaceServicesAsync(() => testNow);
         try
         {
             var beyonce = host.Registry.Lookup("beyonce") ?? throw new InvalidOperationException("beyonce is not registered");
             // the jammer runs in the structure, but the hub of the system has no suppression upgrade online: no jammer state (EveJS isCynoSuppressionUpgradeOnline)
-            await SetServiceAsync(source, StructureServiceIds.CynoJammer, ServiceState.Online);
+            await SetServiceAsync(source, StructureServiceIds.CynoJammer, ServiceState.Online, onlineSince);
             Assert.IsType<PyNone>(await beyonce.CallAsync(Call(PilotIn(Jita, 1, Corporation, 404), "GetCynoJammerState", 1)));
         }
         finally { await host.ShutdownAsync(); }
 
         const long legacyTimestamp = 1_000;
         await SeedSovereigntyAsync(source, suppressionOnline: true, legacyFuelUpdatedMs: legacyTimestamp);
-        var restarted = await BuildWithSpaceServicesAsync();
+        var restarted = await BuildWithSpaceServicesAsync(() => testNow);
         try
         {
             await using var store = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));

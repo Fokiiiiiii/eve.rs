@@ -91,11 +91,14 @@ public sealed class MissionScannerSitesTests
                 return Assert.IsType<PyDict>(state.Items[map]);
             }
 
+            // Signal tracker signatures use explicit long keys; anomalies use numeric integer keys.
+            PyValue ExpectedSiteKey(long id) => map == 1 ? new PyLong(id) : new PyInt(id);
+
             var site = Assert.Single(await projection.ReadAsync(system, owner, default));
             Assert.Equal(archetype, site.ArchetypeId);
             Assert.Equal(origin, site.Position);
             var target = Assert.Single((await SiteMap(owner, system)).Entries);
-            Assert.Equal(Py.Number(instanceId), target.Key);
+            Assert.Equal(ExpectedSiteKey(instanceId), target.Key);
             var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(target.Value).Args);
             Assert.Equal(new PyInt(1), fields.Entries.Single(field => field.Key.Equals(new PyStr("difficulty"))).Value);
             var code = Assert.IsType<PyStr>(fields.Entries.Single(field => field.Key.Equals(new PyStr("targetID"))).Value);
@@ -118,7 +121,7 @@ public sealed class MissionScannerSitesTests
                 ["instanceScope"] = "character", ["ownerCharacterID"] = owner,
                 ["position"] = new JsonObject { ["x"] = origin[0], ["y"] = origin[1], ["z"] = origin[2] },
             };
-            Assert.Equal(new PyLong(legacyId), Assert.Single((await SiteMap(owner, system)).Entries).Key);
+            Assert.Equal(ExpectedSiteKey(legacyId), Assert.Single((await SiteMap(owner, system)).Entries).Key);
             Assert.Empty((await SiteMap(owner + 1, system)).Entries);
             legacyPocket["ownership"] = new JsonObject { ["visibilityScope"] = "private", ["missionOwnerCharacterID"] = owner + 1 };
             Assert.Empty((await SiteMap(owner, system)).Entries);

@@ -23,13 +23,15 @@ public sealed class ContractCorporateWalletDivisionHostTests
         await rig.AddCorporationOfficeAsync(corporationId);
         const int selectedWalletKey = 1002;
         const int itemHangarDivision = 118;
+        const long itemHangarTakeRole = 1L << (itemHangarDivision - 102);
         var roles = ContractManagerRole | Eve.Corporations.CorporationRoles.WalletTakeRole(selectedWalletKey);
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var command = new NpgsqlCommand(
-            $"UPDATE {rig.CorporationsSchema}.members SET roles = $2 WHERE character_id = $1", connection))
+            $"UPDATE {rig.CorporationsSchema}.members SET roles = $2, roles_hq = $3 WHERE character_id = $1", connection))
         {
             command.Parameters.AddWithValue(characterId);
             command.Parameters.AddWithValue(roles);
+            command.Parameters.AddWithValue(itemHangarTakeRole);
             Assert.Equal(1, await command.ExecuteNonQueryAsync());
         }
 

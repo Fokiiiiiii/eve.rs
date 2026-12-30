@@ -22,9 +22,12 @@ public class ScanProbeHostTests
         LaunchersOfAsync(rig, ProbeLauncher, CoreProbe, probesPerLauncher);
 
     /// <summary>The same with the launcher and the probe of the types given (the expanded launcher and the combat probe find ships).</summary>
-    private static async Task<(ClientSession Session, Eve.Characters.Created Character, long[] Launchers)> LaunchersOfAsync(Rig rig, int launcherType, int probeType, params long[] probesPerLauncher)
+    private static async Task<(ClientSession Session, Eve.Characters.Created Character, long[] Launchers)> LaunchersOfAsync(Rig rig, int launcherType, int probeType, params long[] probesPerLauncher) =>
+        await LaunchersForAsync(rig, await rig.NewCharacterAsync(), 1, launcherType, probeType, probesPerLauncher);
+
+    private static async Task<(ClientSession Session, Eve.Characters.Created Character, long[] Launchers)> LaunchersForAsync(
+        Rig rig, Eve.Characters.Created character, long sessionId, int launcherType, int probeType, params long[] probesPerLauncher)
     {
-        var character = await rig.NewCharacterAsync();
         // the launcher needs its skill at level five (the SDE's requiredSkill attribute 277 on type 4258, skill 3412)
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
@@ -49,7 +52,7 @@ public class ScanProbeHostTests
             }
             launchers[index] = granted.Id;
         }
-        var session = await rig.SessionAsync(character, 1);
+        var session = await rig.SessionAsync(character, sessionId);
         var oid = await rig.BindShipAsync(session);
         await rig.ShipCallAsync(session, "Undock", oid, new PyLong(session.GetInt("shipid")!.Value), PyBool.False);
         await rig.BindBeyonceAsync(session);
@@ -1223,10 +1226,15 @@ public class ScanProbeHostTests
     {
         await using var rig = await Rig.CreateAsync();
         var (owner, ownerCharacter, ownerLaunchers) = await LaunchersInSpaceAsync(rig, 8);
-        var (other, otherCharacter, otherLaunchers) = await LaunchersInSpaceAsync(rig, 8);
+        var (other, otherCharacter, otherLaunchers) = await LaunchersForAsync(
+            rig, await rig.NewCharacterAsync("Scan Other", 2), 2, ProbeLauncher, CoreProbe, 8);
+        Assert.NotEqual(ownerCharacter.CharacterId, otherCharacter.CharacterId);
+        Assert.NotEqual(ownerCharacter.ShipId, otherCharacter.ShipId);
+        Assert.NotEqual(owner.SessionId, other.SessionId);
         var ownerBound = await rig.BindBeyonceAsync(owner);
         var otherBound = await rig.BindBeyonceAsync(other);
         var system = (int)owner.GetInt("solarsystemid")!.Value;
+        Assert.Equal(system, (int)other.GetInt("solarsystemid")!.Value);
         const long siteId = 5_300_000_000_910;
         const string code = "TRN-101", anomalyCode = "TRN-102";
         double[] origin = [1e9, 2e9, 3e9];

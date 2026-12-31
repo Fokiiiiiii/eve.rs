@@ -1759,6 +1759,41 @@ fn banked_launchers_apply_one_refresh_and_report_one_combined_impact() {
 }
 
 #[test]
+fn lifecycle_a_bank_pays_for_the_whole_volley_or_stops_together() {
+    use crate::modules::tests::effect_states;
+
+    let (mut scene, npc, now) = duel();
+    let pilot = scene.pilots.get_mut(&npc).unwrap();
+    pilot.ship.spec.modules = (0..2)
+        .map(|i| crate::ship::ModuleSpec {
+            item_id: NPC_SHIP + i,
+            type_id: 1,
+            flag: 27 + i as i32,
+            bank_master_id: NPC_SHIP,
+        })
+        .collect();
+    let mut gun = charged_gun(10);
+    gun.capacitor_need = 100.0;
+    let refused = scene.activate(npc, gun.clone(), now);
+    assert!(rounds_left(&refused).is_empty());
+    assert!(scene.pilots[&npc].modules.running.is_empty());
+
+    gun.capacitor_need = 30.0;
+    let mut out = scene.activate(npc, gun.clone(), now);
+    for step in 1..=20 {
+        out.extend(scene.poll(now + step * SECOND / 4));
+    }
+    assert_eq!(rounds_left(&out), [9, 9, 8, 8]);
+    assert!(scene.pilots[&npc].modules.running.is_empty());
+    scene.pilots.get_mut(&npc).unwrap().modules.capacitor.as_mut().unwrap().refill(now + 6 * SECOND);
+    let again = scene.activate(npc, gun, now + 6 * SECOND);
+    for module in [NPC_SHIP, NPC_SHIP + 1] {
+        assert_eq!(effect_states(&out, npc, module), [true, true, false]);
+        assert_eq!(effect_states(&again, npc, module), [true]);
+    }
+}
+
+#[test]
 fn banked_turrets_roll_separately_and_report_one_volley_each_cycle() {
     let (mut scene, npc, now) = duel();
     scene.pilots.get_mut(&npc).unwrap().ship.spec.modules = (0..2)
@@ -2659,6 +2694,76 @@ fn answered(out: &[Out]) -> (bool, i64, i64) {
             _ => None,
         })
         .unwrap_or_else(|| panic!("no answer in {out:?}"))
+}
+
+#[test]
+fn lifecycle_weapons_pause_resume_and_end_without_a_late_start() {
+    use crate::link::ChargeOp;
+    use crate::modules::tests::effect_states;
+
+    for missile in [false, true] {
+        for rounds in [1, 3] {
+            for stop in ["empty", "manual", "unlock", "reload"] {
+                let (mut scene, npc, mut at) = duel();
+                let mut effect = reloading_gun(rounds);
+                if missile {
+                    let mut turret = launcher(2250.0, 2000.0, 56.0);
+                    turret.charge = effect.turret.unwrap().charge;
+                    effect = Effect { repeat: 1_000, ..missile_effect(spec().ship_id, turret) };
+                }
+                let mut out = scene.activate(npc, effect.clone(), at);
+                for _ in 0..(rounds - 1) * 10 {
+                    at += SECOND / 4;
+                    out.extend(scene.poll(at));
+                }
+                assert_eq!(rounds_left(&out).last(), Some(&0));
+                assert!(scene.pilots[&npc].modules.running[0].pending_reload);
+                let states = effect_states(&out, npc, NPC_SHIP);
+                assert_eq!(states.last(), Some(&!missile), "{missile} {rounds} {stop}");
+                assert!(out.iter().all(|o| !matches!(o, Out::ModuleEnded { .. })));
+                at += SECOND;
+                match stop {
+                    "manual" => out.extend(scene.deactivate(npc, NPC_SHIP, at)),
+                    "unlock" => out.extend(scene.target_order(npc, Order::Remove(vec![spec().ship_id]), at)),
+                    _ => {}
+                }
+                let loaded = scene.adjust_charge(
+                    1,
+                    npc,
+                    NPC_SHIP,
+                    222,
+                    ChargeOp::Add {
+                        capacity: 5,
+                        available: if stop == "empty" { 0 } else { 5 },
+                        crystal_wear: None,
+                    },
+                    at,
+                );
+                if stop == "reload" {
+                    assert_eq!(effect_states(&loaded, npc, NPC_SHIP), [true]);
+                    assert_eq!(rounds_left(&loaded), [4]);
+                    assert!(!scene.pilots[&npc].modules.running[0].pending_reload);
+                    out.extend(loaded);
+                    out.extend(scene.deactivate(npc, NPC_SHIP, at));
+                    at += 3 * SECOND;
+                    out.extend(scene.poll(at));
+                } else {
+                    assert!(rounds_left(&loaded).is_empty());
+                    out.extend(loaded);
+                }
+                assert!(scene.pilots[&npc].modules.running.is_empty());
+                assert_eq!(effect_states(&out, npc, NPC_SHIP).last(), Some(&false));
+                assert_eq!(out.iter().filter(|o| matches!(o, Out::ModuleEnded { .. })).count(), 1);
+                if stop == "unlock" {
+                    at = lock_target(&mut scene, npc, spec().ship_id, at);
+                }
+                effect.turret.as_mut().unwrap().charge.as_mut().unwrap().rounds = 5;
+                let restart = scene.activate(npc, effect, at);
+                assert_eq!(effect_states(&restart, npc, NPC_SHIP), [true]);
+                assert_eq!(rounds_left(&restart), [4]);
+            }
+        }
+    }
 }
 
 #[test]

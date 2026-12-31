@@ -599,7 +599,27 @@ fn a_logoff_recovers_near_fighters_and_releases_far_ones() {
             LATER + SECOND,
         );
         let _ = run(&mut scene, LATER + 2 * SECOND, 400);
-        let told = scene.leave(PLAYER, why, LATER + 500 * SECOND).unwrap();
+        let at = LATER + 500 * SECOND;
+        for slot in 0..3 {
+            let ability = Effect {
+                module_id: SQUADRON_SHIP * 8 + slot,
+                action: None,
+                repeat: 1_000,
+                ..kamikaze(0, 0.0, 0.0)
+            };
+            let start = scene.activate(squadron, ability, at);
+            assert!(matches!(start.first(), Some(Out::Accepted { command: 17, .. })));
+        }
+        let told = scene.leave(PLAYER, why, at).unwrap();
+        let released = told.iter().position(|o| matches!(o, Out::FighterReleased { .. })).unwrap();
+        assert_eq!(
+            told[..released]
+                .iter()
+                .filter(|o| matches!(o, Out::ModuleEnded { session, .. } if *session == squadron))
+                .count(),
+            3
+        );
+        assert!(scene.pilots[&squadron].modules.running.is_empty());
         assert!(
             told.iter().any(
                 |out| matches!(out, Out::FighterReleased { fighter_id, .. } if *fighter_id == SQUADRON_SHIP)
@@ -804,6 +824,56 @@ fn a_missile_within_reach_hits_its_target_scaled_by_the_application_factor() {
 }
 
 #[test]
+fn lifecycle_fighter_slots_end_once_on_the_link_and_can_start_again() {
+    use crate::link::Message;
+    use crate::sim::Sim;
+
+    let blast = Blast {
+        explosion_radius: 1.0,
+        explosion_velocity: 1.0,
+        reduction_factor: 1.0,
+        reduction_sensitivity: 5.5,
+    };
+    for slot in 0..3 {
+        let (mut scene, squadron, _) = launched();
+        rat_at(&mut scene, 3_000.0);
+        let mut effect = missiles(RAT_SHIP, 5_000.0, blast, 1.0);
+        effect.module_id = SQUADRON_SHIP * 8 + slot;
+        if slot == 0 {
+            effect.repeat = 1_000;
+        } else if slot == 1 {
+            effect.target_id = 0;
+            effect.action = None;
+            effect.on = crate::modules::tests::afterburner().on;
+            effect.off = crate::modules::tests::afterburner().off;
+        }
+        let mut at = LATER + SECOND;
+        for _ in 0..2 {
+            let start = Sim::messages(scene.activate(squadron, effect.clone(), at));
+            assert!(start.iter().any(|m| matches!(m, Message::Accepted { command: 17, .. })));
+            let elapsed = if slot == 0 { 16 } else { 5 };
+            let mut out = poll_all(&mut scene, at, elapsed);
+            at += elapsed * SECOND;
+            if slot == 0 {
+                out.extend(scene.deactivate(squadron, effect.module_id, at));
+            }
+            assert_eq!(scene.pilots[&squadron].modules.running.len(), 1);
+            out.extend(poll_all(&mut scene, at + SECOND, 2));
+            assert!(scene.pilots[&squadron].modules.running.is_empty());
+            let messages = Sim::messages(out);
+            let ends = messages.iter().filter(|m| {
+                matches!(
+                    m, Message::ModuleEnded { session_id, module_id, .. }
+                        if *session_id == squadron && *module_id == effect.module_id
+                )
+            });
+            assert_eq!(ends.count(), 1);
+            at += 8 * SECOND;
+        }
+    }
+}
+
+#[test]
 fn a_repeating_attack_hits_each_cycle_with_the_members_left_until_the_recall_or_the_targets_end() {
     let blast = Blast {
         explosion_radius: 1.0,
@@ -867,6 +937,16 @@ fn a_projected_ability_acts_on_what_the_controller_has_locked() {
     scene.target_order(PLAYER, crate::targeting::Order::Lock(RAT_SHIP), LATER);
     let at = LATER + 15 * SECOND;
     scene.poll(at);
+    let mut distant = effect.clone();
+    if let Some(Action::Remote { reach, .. }) = distant.action.as_mut() {
+        reach.optimal = 1.0;
+    }
+    let refused = crate::sim::Sim::messages(scene.activate(squadron, distant, at));
+    assert!(matches!(
+        refused.as_slice(),
+        [crate::link::Message::TargetRefused { session_id, command: 17, reason, .. }]
+            if *session_id == squadron && reason == "TARGET_OUT_OF_RANGE"
+    ));
     let told = scene.activate(squadron, effect, at);
     assert!(told.iter().any(|out| matches!(out, Out::Accepted { command: 17, .. })), "{told:?}");
 }

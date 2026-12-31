@@ -670,7 +670,7 @@ pub struct Effect {
     pub capacitor_need: f64,
     /// The capacitor cost of each cycle after a charged effect's charges are exhausted.
     pub fallback_capacitor_need: f64,
-    /// How many cycles the pilot asked for.
+    /// The client repeat value. ShipModuleButton.GetRepeatCount uses 1000 for auto-repeat.
     pub repeat: i32,
     pub target_id: i64,
     /// A turret's numbers when the effect is a weapon that shoots at the target each cycle (`crate::weapons`).
@@ -691,6 +691,10 @@ pub struct Effect {
 }
 
 impl Effect {
+    pub(crate) fn cycle_limit(&self) -> Option<i32> {
+        (self.repeat != 1_000).then_some(self.repeat)
+    }
+
     fn locks_speed(&self) -> bool {
         let (Some(on), Some(off)) = (&self.on, &self.off) else {
             return false;
@@ -1022,6 +1026,10 @@ pub(crate) struct PendingUpdate {
 }
 
 impl Running {
+    fn repeats(&self) -> bool {
+        self.effect.cycle_limit().is_none_or(|limit| self.cycles < limit)
+    }
+
     fn waiting_for_host(&self) -> bool {
         self.pending_structure_damage.is_some()
             || self.pending_work.is_some()

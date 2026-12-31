@@ -536,6 +536,55 @@ public sealed class SpaceFightersRemainderTests
         Assert.Empty(Assert.IsType<PyDict>(changed[2]).Entries);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_ability_ending_on_either_side_of_the_reply_finishes_idle_and_can_restart(bool early)
+    {
+        var session = new ClientSession();
+        var slot = new SpaceFighters.AbilitySlot();
+        var states = new List<bool>();
+        void Start() => states.Add(true);
+        void Stop() => states.Add(false);
+
+        Assert.Null(slot.Begin(1000, null));
+        if (early) slot.Stop(Stop);
+        slot.Started(1000, 2000, null);
+        slot.QueueStart(session, Start, Stop);
+        Assert.Empty(states);
+        session.RunAfterResponse();
+        if (!early) slot.Stop(Stop);
+        Assert.Equal([true, false], states);
+        Assert.False(slot.IsActive);
+
+        Assert.Null(slot.Begin(4000, null));
+        slot.Started(4000, 2000, null);
+        slot.QueueStart(session, Start, Stop);
+        session.RunAfterResponse();
+        Assert.Equal([true, false, true], states);
+        Assert.True(slot.IsActive);
+    }
+
+    [Fact]
+    public void A_late_reply_cannot_restart_an_old_slot_or_stop_its_replacement()
+    {
+        var old = new ClientSession();
+        var current = new ClientSession();
+        var slot = new SpaceFighters.AbilitySlot();
+        var states = new List<bool>();
+        Assert.Null(slot.Begin(1000, null));
+        slot.Started(1000, 2000, null);
+        slot.QueueStart(old, () => states.Add(true), () => states.Add(false));
+        slot.Stop(() => states.Add(false));
+        Assert.Null(slot.Begin(4000, null));
+        slot.Started(4000, 2000, null);
+        slot.QueueStart(current, () => states.Add(true), () => states.Add(false));
+        current.RunAfterResponse();
+        old.RunAfterResponse();
+        Assert.Equal([true], states);
+        Assert.True(slot.IsActive);
+    }
+
     [Fact]
     public void Charge_rearm_preserves_partial_intervals_and_caps_at_the_magazine_size()
     {
@@ -709,7 +758,11 @@ public sealed class SpaceFightersRemainderTests
         var again = await fighters.CmdActivateAbilitySlotsAsync(Call("CmdActivateAbilitySlots", session, new PyList([new PyInt(squadron)]), new PyInt(2), new PyInt(Target)));
         Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(again).Entries).Value);
         Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnFighterAbilitySlotDeactivated");
-        sim.Say(new SimModuleEnded(1UL << 62, squadron * 8 + 2, SimModuleEndReasons.Done));
+        var flight = sim.Heard.OfType<SimActivate>().First().SessionId;
+        sim.Say(new SimModuleEnded(flight + 1, squadron * 8 + 2, SimModuleEndReasons.Done));
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnFighterAbilitySlotDeactivated");
+        session.RunAfterResponse();
+        sim.Say(new SimModuleEnded(flight, squadron * 8 + 2, SimModuleEndReasons.Done));
         var told = new List<Events.Event>();
         await WaitAsync(() =>
         {
@@ -730,6 +783,34 @@ public sealed class SpaceFightersRemainderTests
             Assert.Equal(4, missile.Damage.Count);
             Assert.True(missile.ReachMeters > 0 && missile.ExplosionRadius > 0, "a missile has a reach and an explosion");
         }
+    }
+
+    [PgFact]
+    public async Task A_cancelled_ability_request_releases_the_slot_for_another_attempt()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(pilot);
+        var fighter = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 3);
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, fighter, StateOf(pilot.ShipId));
+        var sim = new FakeSim { ActivateGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        using var fighters = Host(sim, rig);
+        await fighters.RebuildAsync(session, pilot.CharacterId);
+        using var cancel = new CancellationTokenSource();
+        var call = new ServiceCall
+        {
+            Method = "CmdActivateAbilitySlots", Session = session, Cancellation = cancel.Token,
+            Args = [new PyList([new PyLong(fighter)]), new PyInt(0), new PyInt(Target)]
+        };
+        var pending = fighters.CmdActivateAbilitySlotsAsync(call).AsTask();
+        await Rig.UntilAsync(() => sim.Heard.OfType<SimActivate>().Any());
+        cancel.Cancel();
+        sim.ActivateGate.SetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+
+        var retry = await fighters.CmdActivateAbilitySlotsAsync(Call(call.Method, session, call.Args.ToArray()));
+        Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(retry).Entries).Value);
+        Assert.Equal(2, sim.Heard.OfType<SimActivate>().Count());
     }
 
     [PgFact]

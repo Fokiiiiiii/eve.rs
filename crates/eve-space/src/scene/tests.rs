@@ -3863,6 +3863,43 @@ fn heat_profile_refresh_keeps_live_damage_and_applies_a_committed_repair() {
 }
 
 #[test]
+fn lifecycle_burnout_ends_a_repeating_module_and_repair_allows_a_new_start() {
+    let mut scene = scene();
+    let mut profile = heat_profile_for_spec(5);
+    let module = profile.modules[0].module_id;
+    profile.modules[0].structure_hp = 4.0;
+    profile.modules[0].heat_damage_hp = 4.0;
+    scene.set_heat_profile(SESSION, profile.clone(), NOON).unwrap();
+    let mut effect = crate::modules::tests::afterburner();
+    effect.duration_ms = 1_000.0;
+    let start = scene.activate(SESSION, effect.clone(), NOON);
+    assert_eq!(crate::modules::tests::effect_states(&start, SESSION, module), [true]);
+    let at = NOON + 3 * TICKS_PER_SECOND;
+    scene.poll(at);
+    scene.pilots.get_mut(&SESSION).unwrap().heat.levels[HeatRack::Medium.index()] = 100.0;
+    scene.set_module_overheat(SESSION, module, true, at).unwrap();
+    scene.poll(at + TICKS_PER_SECOND);
+    let end = scene.poll(at + 2 * TICKS_PER_SECOND);
+    let last = end.iter().rev().find_map(|event| match event {
+        Out::Notify { name: "OnGodmaShipEffect", args, .. }
+            if args[0] == id(module) && args[1] == int(i64::from(effect.effect_id)) =>
+        {
+            Some(&args[4])
+        }
+        _ => None,
+    });
+    assert_eq!(last, Some(&int(0)));
+    assert!(scene.pilots[&SESSION].modules.running.is_empty());
+    let repaired = at + 3 * TICKS_PER_SECOND;
+    profile.modules[0].damage_hp = 4.0;
+    scene.set_heat_profile(SESSION, profile.clone(), repaired).unwrap();
+    profile.modules[0].damage_hp = 0.0;
+    scene.set_heat_profile(SESSION, profile, repaired).unwrap();
+    let again = scene.activate(SESSION, effect, repaired);
+    assert_eq!(crate::modules::tests::effect_states(&again, SESSION, module), [true]);
+}
+
+#[test]
 fn an_overheated_cycle_damages_and_burns_a_fitted_module_in_its_rack() {
     let mut scene = Scene::new(system());
     let ship = spec();

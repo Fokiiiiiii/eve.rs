@@ -187,6 +187,7 @@ impl Sim {
                             out,
                             Out::Accepted { command: 16 | 17, .. }
                                 | Out::Refused { command: 16 | 17, .. }
+                                | Out::TargetRefused { command: 17, .. }
                                 | Out::ActivationRefused { .. }
                                 | Out::ModuleEnded { .. }
                         ))

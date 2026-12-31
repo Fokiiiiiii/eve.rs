@@ -176,7 +176,8 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
     /// </summary>
     public IReadOnlySet<long> AutoReloadUsers { get; set; } = new HashSet<long>();
 
-    private bool AutoReloadsOf(Pilot pilot) => pilot.Session.UserId is { } user && AutoReloadUsers.Contains(user);
+    private bool AutoReloadsOf(Pilot pilot) =>
+        pilot.Session.UserId is { } user && AutoReloadUsers.Contains(user) && !IsStructureObserver(pilot.Session);
 
     /// <summary>The timed buffs of the ships in space (the command bursts', track C6). In memory: a restart drops them.</summary>
     public ShipBuffs Buffs { get; } = new();

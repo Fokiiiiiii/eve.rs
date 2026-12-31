@@ -480,7 +480,7 @@ pub(super) fn prepare_pilot_heat(pilot: &mut Pilot, session: SessionId, now: i64
                 ActiveHeatCycle {
                     cycle_start,
                     duration_ticks: heat_duration_ticks(effect.duration_ms)?,
-                    repeat: effect.repeat,
+                    repeat: effect.cycle_limit().unwrap_or(0),
                 },
             ))
         })

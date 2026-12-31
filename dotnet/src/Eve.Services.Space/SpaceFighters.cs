@@ -366,7 +366,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var id in IdsOf(call.Arg(0)))
         {
-            var refusal = await DeactivateAbilityAsync(session, characterId, id, slot, call.Cancellation);
+            var refusal = await WithFighterGateAsync(id,
+                () => DeactivateAbilityAsync(session, characterId, id, slot, call.Cancellation), call.Cancellation);
             entries.Add(new(InventoryWire.Id(id), refusal is null ? PyNone.Instance : MachoErrors.UserErrorPayload(refusal)));
         }
         return new PyDict(entries);
@@ -415,7 +416,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             if (refused != "ALREADY_ACTIVE")
                 return Describe(refused);
             // it does what was asked already: the client, which waits for the notice, is told so again
-            session.AfterResponse(() => NotifyAbilityStarted(squadron, slot, state));
+            QueueAbilityStarted(session, squadron, slot, state);
             return null;
         }
         var members = _sizes.GetValueOrDefault(fighterId, 1);
@@ -439,6 +440,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             _log?.Invoke($"fighters: {error.Message}");
             return NoSimulationText;
         }
+        catch
+        {
+            state.Cancel();
+            throw;
+        }
         if (!reply.Accepted)
         {
             state.Cancel();
@@ -450,7 +456,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         if (!await _ships.SetSquadronSlotAsync(squadron.OwnerId, squadron.FighterId, slot,
             new FighterSlotState(saved.Charges, saved.CooldownUntilMs, saved.NextChargeMs)).ConfigureAwait(false))
             throw new InvalidOperationException();
-        session.AfterResponse(() => NotifyAbilityStarted(squadron, slot, state));
+        QueueAbilityStarted(session, squadron, slot, state);
         return null;
     }
 
@@ -485,7 +491,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         }
         if (!_slots.TryGetValue((fighterId, slot), out var state) || !state.IsActive)
         {
-            session.AfterResponse(() => NotifyAbilityStopped(squadron, slot));
+            session.AfterResponse(() =>
+            {
+                if (_launched.GetValueOrDefault(fighterId) == squadron && _slots.GetValueOrDefault((fighterId, slot))?.IsActive != true)
+                    NotifyAbilityStopped(squadron, slot);
+            });
             return null;
         }
         CommandReply reply;
@@ -500,19 +510,25 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         }
         // an accepted stop ends with the cycle, and the pilot is told then (OnAbilityEnded); one the simulation does not run is over already
         if (!reply.Accepted)
-            OnAbilityEnded(fighterId, slot);
+            OnAbilityEnded(squadronSession, fighterId, slot);
         return null;
     }
 
     /// <summary>Whatever a squadron's ability ends at the simulation (its cycles are done, it was stopped, or its target was lost): the slot is free again.</summary>
-    private void OnAbilityEnded(long fighterId, int slot)
+    private void OnAbilityEnded(ulong sessionId, long fighterId, int slot)
     {
-        if (!_launched.TryGetValue(fighterId, out var squadron) || !_slots.TryGetValue((fighterId, slot), out var state) || !state.IsActive)
-        {
-            return;
-        }
-        state.Stop();
-        Later(() => NotifyAbilityStopped(squadron, slot));
+        if (_launched.TryGetValue(fighterId, out var squadron) && squadron.SquadronSession == sessionId
+            && _slots.TryGetValue((fighterId, slot), out var state))
+            state.Stop(() => NotifyAbilityStopped(squadron, slot));
+    }
+
+    private void QueueAbilityStarted(ClientSession session, Launched squadron, int slot, AbilitySlot state)
+    {
+        bool Current() => _launched.GetValueOrDefault(squadron.FighterId) == squadron
+            && _slots.GetValueOrDefault((squadron.FighterId, slot)) == state;
+        state.QueueStart(session,
+            () => { if (Current()) NotifyAbilityStarted(squadron, slot, state); },
+            () => { if (Current()) NotifyAbilityStopped(squadron, slot); });
     }
 
     private static void NotifyAbilityStarted(Launched squadron, int slot, AbilitySlot state) =>
@@ -546,28 +562,13 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     /// <summary>The filetime of a moment, as the client reads a notice's time.</summary>
     private static PyValue FileTimeOf(long unixMs) => new PyLong(Py.FileTimeFromUnixMs(unixMs));
 
-    /// <summary>Runs an action after the answer to the call is sent (the reference queues these notices after its reply).</summary>
-    private void Later(Action action) => _ = Task.Run(async () =>
-    {
-        try
-        {
-            await Task.Delay(AfterAnswer).ConfigureAwait(false);
-            action();
-        }
-        catch (Exception error)
-        {
-            _log?.Invoke($"fighters: a notice could not be sent: {error.Message}");
-        }
-    });
-
-    /// <summary>How long after its answer a queued notice is sent (a reply is sent within this, the reference's setImmediate).</summary>
-    private static readonly TimeSpan AfterAnswer = TimeSpan.FromMilliseconds(50);
-
     /// <summary>The state of one ability slot of a squadron: whether it runs, when it may run again, and the charges it has left.</summary>
     internal sealed class AbilitySlot
     {
         private readonly object _lock = new();
         private bool _active;
+        private bool _announced;
+        private long _activation;
         private long _activeSince;
         private double _duration;
         private long _cooldownUntil;
@@ -643,6 +644,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
                     }
                 }
                 _active = true;
+                _announced = false;
+                _activation++;
                 return null;
             }
         }
@@ -676,11 +679,31 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             }
         }
 
-        public void Stop()
+        // fightersSvc marks the slot pending on reply. Send the accepted charge/cooldown first,
+        // even when the simulation ended the ability before that reply reached the pilot.
+        public void QueueStart(ClientSession session, Action started, Action stopped)
+        {
+            long activation;
+            lock (_lock) activation = _activation;
+            session.AfterResponse(() =>
+            {
+                lock (_lock)
+                {
+                    if (activation != _activation) return;
+                    if (_active || !_announced) started();
+                    _announced = true;
+                    if (!_active) stopped();
+                }
+            });
+        }
+
+        public void Stop(Action? stopped = null)
         {
             lock (_lock)
             {
+                if (!_active) return;
                 _active = false;
+                if (_announced) stopped?.Invoke();
             }
         }
 
@@ -1005,8 +1028,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
                     RecordFighterSize(size.FighterId, size.Size);
                     Background(() => _ships.SetSquadronSizeAsync(abandoned.OwnerId, size.FighterId, size.Size), $"fighter {size.FighterId} size");
                     break;
-                case SimModuleEnded ended when _launched.ContainsKey(ended.ModuleId / 8) && ended.ModuleId % 8 is >= 0 and <= 7:
-                    OnAbilityEnded(ended.ModuleId / 8, (int)(ended.ModuleId % 8));
+                case SimModuleEnded ended:
+                    OnAbilityEnded(ended.SessionId, ended.ModuleId / 8, (int)(ended.ModuleId % 8));
                     break;
                 case SimDestroyed destroyed when _launched.TryRemove(destroyed.ShipId, out var lost):
                     Background(() => LoseAsync(lost), $"fighter {destroyed.ShipId} destroyed");

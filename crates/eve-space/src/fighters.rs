@@ -155,12 +155,12 @@ impl Scene {
             let Some(fighter) = self.session_of(id).filter(|&session| self.is_fighter(session)) else {
                 continue;
             };
-            out.extend(self.stop_all_modules(fighter, now));
             if recover
                 && self
                     .fighter_home_gap(fighter, controller)
                     .is_some_and(|gap| gap <= FIGHTER_RECOVERY_DISTANCE)
             {
+                out.extend(self.stop_all_modules(fighter, now));
                 out.extend(self.take_in(fighter, controller, now));
             } else {
                 out.extend(self.abandon(fighter, now));
@@ -282,10 +282,7 @@ impl Scene {
                     out.extend(self.stop_all_modules(session, now));
                     out.extend(self.go_home(session, DEPARTING, now));
                 }
-                FighterOrder::Abandon => {
-                    out.extend(self.stop_all_modules(session, now));
-                    out.extend(self.abandon(session, now));
-                }
+                FighterOrder::Abandon => out.extend(self.abandon(session, now)),
 
                 // a scoop is answered for the squadrons let go, before the control check above (`scoop_abandoned`)
                 FighterOrder::Scoop => unreachable!("a scoop is answered by scoop_abandoned"),

@@ -83,7 +83,7 @@ impl Scene {
             }
             let cycle_number = current.cycles;
             let ends_effect_after_cycle = current.stopping
-                || current.cycles >= current.effect.repeat
+                || !current.repeats()
                 || !pilot
                     .modules
                     .capacitor
@@ -144,10 +144,46 @@ impl Scene {
                     && crate::npc::npc_self_repair_module_id(repair.effect_id) == module_id
             })
         });
-        let affordable =
-            pilot.modules.capacitor.as_ref().is_some_and(|c| c.charge_at(at) >= cycle_capacitor_need);
-        let more = run.cycles < run.effect.repeat;
-        if run.stopping || !more || !affordable || !target_ok {
+        let available = pilot.modules.capacitor.as_ref().map(|c| c.charge_at(at));
+        let mut affordable = available.is_some_and(|charge| charge >= cycle_capacitor_need);
+        // Check the remaining members of this volley before any of them draws capacitor.
+        let fitted = &pilot.ship.spec.modules;
+        if run.effect.turret.is_some()
+            && cycle_capacitor_need > 0.0
+            && !run.pending_reload
+            && !run.stopping
+            && run.repeats()
+            && let Some(member) = fitted.iter().find(|m| m.item_id == module_id && m.bank_master_id > 0)
+        {
+            let due = |other: &Running| {
+                other.effect.module_id != module_id
+                    && !other.stopping
+                    && other.repeats()
+                    && !other.waiting_for_host()
+                    && other.cycle_start
+                        + (other.effect.duration_ms * TICKS_PER_SECOND as f64 / 1000.0) as i64
+                        == at
+                    && fitted.iter().any(|m| {
+                        m.item_id == other.effect.module_id && m.bank_master_id == member.bank_master_id
+                    })
+            };
+            let rest: f64 = pilot
+                .modules
+                .running
+                .iter()
+                .filter(|other| due(other))
+                .map(|other| {
+                    other.pending_update.as_ref().map_or(other.effect.capacitor_need, |u| u.capacitor_need)
+                })
+                .sum();
+            if available.is_none_or(|charge| charge < cycle_capacitor_need + rest) {
+                affordable = false;
+                for other in pilot.modules.running.iter_mut().filter(|other| due(other)) {
+                    other.stopping = true;
+                }
+            }
+        }
+        if run.stopping || !run.repeats() || !affordable || !target_ok {
             let ending = if target_ok { Ending::Done } else { Ending::TargetGone };
             pilot.modules.running.remove(index);
             out.extend(self.effect_ended(session, run, owner, ship_id, at, ending));
@@ -183,7 +219,8 @@ impl Scene {
         let next = &mut pilot.modules.running[index];
         next.cycle_start = at;
         next.cycle_id = next_work_cycle_id();
-        next.cycles += 1;
+        next.cycles = next.cycles.saturating_add(1);
+        next.pending_reload = false;
         next.charged_this_cycle = next.rounds.is_some_and(|left| left > 0);
         next.structure_damage_charge_committed = false;
         next.pending_remote_repair = None;
@@ -191,7 +228,10 @@ impl Scene {
         let next = next.clone();
         out.push(Self::charge_told(session, owner, ship_id, at, after, before));
         if next.effect.turret.is_none() {
-            out.push(Self::effect_told(session, owner, ship_id, &next, at, true, at, None));
+            // The mining laser's cycle indicator repeats locally from the initial start.
+            if !matches!(next.effect.action, Some(Action::Mining { .. })) {
+                out.push(Self::effect_told(session, owner, ship_id, &next, at, true, at, None));
+            }
             out.extend(self.act(session, &next.effect, Applies::CycleStart, at));
             if npc_self_repair && let Some(brains) = self.brains.as_mut() {
                 brains.effect_started(ship_id, i64::from(next.effect.effect_id));
@@ -226,6 +266,9 @@ impl Scene {
             }
             return out;
         }
+        if run.pending_reload && next.effect.turret.as_ref().is_some_and(|t| t.missile.is_some()) {
+            out.push(Self::effect_told(session, owner, ship_id, &next, at, true, at, None));
+        }
         let Some(goes_on) =
             self.fire_cycle_and_spend_round(session, &next.effect, next.charged_this_cycle, at, &mut out)
         else {
@@ -239,7 +282,7 @@ impl Scene {
             {
                 out.push(Self::effect_told(session, owner, ship_id, &next, at, true, at, None));
             }
-        } else if !self.park_for_reload(session, next.effect.module_id)
+        } else if !self.park_for_reload(session, next.effect.module_id, at, &mut out)
             && let Some(pilot) = self.pilots.get_mut(&session)
             && let Some(position) =
                 pilot.modules.running.iter().position(|run| run.effect.module_id == next.effect.module_id)

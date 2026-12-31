@@ -24,6 +24,7 @@ internal sealed class FakeRounds : ISpaceRounds
     private readonly TaskCompletionSource _completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task AdjustmentCompleted => _completed.Task;
+    public Action? OnAdjusted { get; set; }
 
     /// <summary>What every change of rounds is answered with: a gun that does not run, unless the test says it does.</summary>
     public GunRounds Answer { get; set; } = GunRounds.Idle;
@@ -39,7 +40,9 @@ internal sealed class FakeRounds : ISpaceRounds
                 var restored = chargeType == Answer.ChargeTypeId ? Math.Min(add.Available, add.Capacity - before) : 0;
                 Answer = Answer with { Before = before, After = before + restored };
             }
-            return await afterwards(Answer);
+            var result = await afterwards(Answer);
+            OnAdjusted?.Invoke();
+            return result;
         }
         finally
         {

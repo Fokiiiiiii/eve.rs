@@ -4733,6 +4733,15 @@ fn activating_a_weapon_bank_master_starts_every_member_on_the_same_cycle() {
         })
         .count();
     assert_eq!(effects, 2, "both bank members start together: {started:?}");
+    let stop = Message::Command { session_id: SESSION, command: 16, args: vec![77.0] };
+    let stopped = sim.handle(stop, NOON + 2 * SECOND).unwrap();
+    for (command, reply) in [(17, started), (16, stopped)] {
+        let answers = reply
+            .iter()
+            .filter(|m| matches!(m, Message::Accepted { command: code, .. } if *code == command))
+            .count();
+        assert_eq!(answers, 1, "the host has one waiter per bank order");
+    }
 }
 
 #[test]

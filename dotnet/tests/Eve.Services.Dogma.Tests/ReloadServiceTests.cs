@@ -31,15 +31,15 @@ public class ReloadServiceTests
         return id;
     }
 
-    /// <summary>A pilot in space whose slot 28 holds a 125mm Railgun I (online), with 200 antimatter in the hold, bound to dogma.</summary>
-    private static async Task<Flight> InSpaceAsync(long inGun = 0)
+    /// <summary>A pilot in space with an online 125mm Railgun I in slot 28 and antimatter in the hold.</summary>
+    private static async Task<Flight> InSpaceAsync(long inGun = 0, long inHold = 200)
     {
         var rig = await Rig.CreateAsync();
         var c = await rig.NewCharacterAsync();
         Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(c.CharacterId, c.ShipId + 3, c.ShipId, Rig.Station, ItemFlags.Hangar, null));
         var gun = (await rig.Ships.GrantAsync(c.CharacterId, RailgunI, 1, singleton: true))!.Single().After.Id;
         Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(c.CharacterId, gun, Rig.Station, c.ShipId, Slot, 1));
-        var stack = await PutAsync(rig, c.CharacterId, c.ShipId, Cargo, Antimatter, 200);
+        var stack = await PutAsync(rig, c.CharacterId, c.ShipId, Cargo, Antimatter, inHold);
         if (inGun > 0)
         {
             await PutAsync(rig, c.CharacterId, c.ShipId, Slot, Antimatter, inGun);
@@ -310,6 +310,27 @@ public class ReloadServiceTests
         await f.Rig.Rounds.AdjustmentCompleted.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Contains(f.Rig.Rounds.Asked, asked => asked.StartsWith($"{f.Gun} {Antimatter} Add"));
         Assert.Equal((80L, 120L), (await InGunAsync(f) ?? 0, await HoldAsync(f)));
+    }
+
+    [PgFact]
+    public async Task Spending_the_only_reloaded_round_before_the_load_returns_requests_another_answer()
+    {
+        await using var f = await InSpaceAsync(inHold: 1);
+        var rounds = f.Rig.Rounds;
+        var gun = new SpentGun(f.Session, f.Character.CharacterId, f.Character.ShipId, f.Gun, Antimatter);
+        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rounds.Answer = new GunRounds(true, 0, 1);
+        rounds.OnAdjusted = () =>
+        {
+            rounds.OnAdjusted = () => answered.TrySetResult();
+            rounds.Answer = new GunRounds(true, 0, 0);
+            rounds.RunDry(gun);
+        };
+        await LoadAsync(f);
+        f.Rig.Delay.Release();
+        await answered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, rounds.Asked.Count);
+        Assert.Equal(0, await HoldAsync(f));
     }
 
     [PgFact]

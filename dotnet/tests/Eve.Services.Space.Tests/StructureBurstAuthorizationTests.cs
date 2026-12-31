@@ -77,6 +77,7 @@ public sealed class StructureBurstAuthorizationTests
         var pilot = await DroneHostTests.FlyingWithADroneAsync(rig, solarSystemId: 30002537, characterName: "Missile Controller");
         var target = await DroneHostTests.FlyingWithADroneAsync(rig, solarSystemId: pilot.System, characterName: "Missile Target", sessionId: 2);
         var war = false;
+        rig.Space.AutoReloadUsers = new HashSet<long> { pilot.Session.UserId!.Value };
         await ControlStructureAsync(rig, pilot, 35922, "useMissiles", war: () => war, chargeTypeId: 37848);
         var targetId = target.Session.GetInt("shipid")!.Value;
 
@@ -89,6 +90,7 @@ public sealed class StructureBurstAuthorizationTests
         var activation = Assert.Single(rig.Sim.Heard.OfType<SimActivate>());
         var turret = Assert.IsType<SimTurret>(activation.Effect.Turret);
         Assert.Equal(37848, turret.Charge?.TypeId);
+        Assert.False(turret.Charge!.Reloads);
         Assert.NotNull(turret.Missile);
     }
 

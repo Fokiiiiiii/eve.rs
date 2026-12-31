@@ -1473,6 +1473,33 @@ fn switching_to_passive_suppresses_retaliation_but_not_an_explicit_attack() {
 }
 
 #[test]
+fn lifecycle_return_clears_the_drone_target_and_the_next_order_restores_it() {
+    let orders = [DroneCommand::Engage { target: RAT_SHIP }, DroneCommand::MineRepeatedly { target: 90_001 }];
+    for order in orders {
+        let (mut scene, drone, _) = work_drone();
+        let home = scene.pilots[&PLAYER].ship.position;
+        spawn_rat_at(&mut scene, RAT_SHIP, 1_500.0);
+        scene.place_asteroid(ore_asteroid(90_001, home, 100), LATER);
+        let mut now = LATER;
+        for _ in 0..3 {
+            let start = scene.drone_command(PLAYER, &[DRONE_SHIP], order, now);
+            let state = scene.drone_state_args(drone);
+            assert_ne!(state[6], Value::None);
+            assert_eq!(target_of_the_state(&start), Some(state[6].clone()));
+            now += SECOND;
+            scene.poll(now);
+            let returning = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnHome, now);
+            assert_eq!(states(&returning).last(), Some(&i64::from(DEPARTING)));
+            scene.pilots.get_mut(&drone).unwrap().ship.position = scene.pilots[&PLAYER].ship.position;
+            let idle = scene.advance_drones(now);
+            assert_eq!(states(&idle).last(), Some(&i64::from(IDLE)));
+            assert_eq!(target_of_the_state(&idle), Some(Value::None));
+            assert_eq!(scene.drones[&drone].task, Task::Idle);
+        }
+    }
+}
+
+#[test]
 fn returning_to_orbit_becomes_idle_once_without_scooping() {
     let (mut scene, drone, _) = launched();
     scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnHome, LATER);

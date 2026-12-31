@@ -18,8 +18,8 @@ namespace Eve.Services.Dogma;
 /// </summary>
 public sealed partial class DogmaIMService
 {
-    /// <summary>The reloads that wait, by module: a module that is asked to load while one waits goes on waiting for it.</summary>
-    private readonly ConcurrentDictionary<long, ReloadPlan> _reloads = new();
+    /// <summary>Reloads in progress, with any new dry shot fired as the simulation resumed the module.</summary>
+    private readonly ConcurrentDictionary<long, SpentGun?> _reloads = new();
 
     private static PyValue NextActivation(long characterId, long moduleId, long fileTime, long next, long previous) => Py.Tuple(
         new PyStr("OnModuleAttributeChange"), InventoryWire.Id(characterId), InventoryWire.Id(moduleId), new PyInt(AmmoRules.NextActivationTimeAttribute), new PyLong(fileTime),
@@ -95,7 +95,7 @@ public sealed partial class DogmaIMService
             if (ids.Any(_reloads.ContainsKey))
                 return false;
             foreach (var id in ids)
-                _reloads[id] = plans[0];
+                _reloads[id] = null;
         }
 
         async Task<bool> CompleteAsync(long? readyAt)
@@ -110,10 +110,12 @@ public sealed partial class DogmaIMService
             }
             finally
             {
+                SpentGun? spent = null;
                 lock (_reloads)
                 {
                     foreach (var id in ids)
-                        _reloads.TryRemove(id, out _);
+                        if (_reloads.TryRemove(id, out var dry) && dry is not null && rounds?.IsCurrent(dry) == true)
+                            spent = dry;
                 }
                 if (readyAt is { } ready)
                 {
@@ -121,6 +123,8 @@ public sealed partial class DogmaIMService
                     Tell(() => session.SendNotification("OnModuleAttributeChanges", "clientID", new PyList(
                         plans.Select(plan => NextActivation(characterId, plan.ModuleId, finished, 0, ready)).ToArray())));
                 }
+                // Planning one member reloads the entire bank.
+                if (spent is not null) OnGunRanDry(spent);
             }
         }
 
@@ -171,14 +175,17 @@ public sealed partial class DogmaIMService
             }
             if (await ships.ReloadRoomAsync(characterId, plan, cancellationToken) is { } room)
             {
-                answered = true;
+                var wear = rounds is null ? null : await ships.CrystalWearForReloadAsync(characterId, plan, cancellationToken);
+                // This adjustment answers any earlier dry shot. A shot from the resumed cycle needs its own answer.
+                _reloads[plan.ModuleId] = null;
                 outcome = rounds is null
                     ? await ships.CompleteReloadAsync(characterId, plan, GunRounds.Idle, cancellationToken)
                     : await rounds.AdjustAsync(
                         session, plan.ModuleId, plan.ChargeTypeId,
-                        new RoundsChange.Add(room.Capacity, room.Available, await ships.CrystalWearForReloadAsync(characterId, plan, cancellationToken)),
+                        new RoundsChange.Add(room.Capacity, room.Available, wear),
                         gun =>
                         {
+                            answered = true;
                             adjusted = gun;
                             return ships.CompleteReloadAsync(characterId, plan, gun, cancellationToken);
                         }, cancellationToken);
@@ -269,6 +276,14 @@ public sealed partial class DogmaIMService
 
     private void OnGunRanDry(SpentGun gun)
     {
+        lock (_reloads)
+        {
+            if (_reloads.ContainsKey(gun.ModuleId))
+            {
+                _reloads[gun.ModuleId] = gun;
+                return;
+            }
+        }
         if (!_dryPlanning.TryAdd(gun, 0)) return;
         _ = Task.Run(async () =>
         {

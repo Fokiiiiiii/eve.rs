@@ -268,7 +268,11 @@ impl Scene {
         };
         let position = self.pilots[&session].ship.position;
         let fighter = self.is_fighter(session);
-        let mut out = if fighter { self.end_projections(session, now) } else { Vec::new() };
+        let mut out = Vec::new();
+        if fighter {
+            out.extend(self.stop_all_modules(session, now));
+            out.extend(self.end_projections(session, now));
+        }
         if let Some(pilot) = self.pilots.get_mut(&session) {
             if let Some(link) = pilot.ship.npc.as_mut().and_then(|npc| npc.drone.as_mut()) {
                 link.controller = 0;

@@ -1027,11 +1027,8 @@ fn a_crab_link_blocks_new_cloak_activation_until_the_status_tail_clears() {
     assert!(accepted.iter().any(|event| matches!(event, Out::Accepted { command: 17, .. })));
 }
 
-#[test]
-fn a_power_booster_transfers_to_its_own_ship_and_spends_one_charge_per_cycle() {
-    let (mut scene, t) = reaching(2_000.0);
-    let ship_id = scene.pilots[&A].ship.spec.ship_id;
-    let effect = Effect {
+fn power_booster(ship_id: i64, charges: i64) -> Effect {
+    Effect {
         rules: Default::default(),
         burns_fuel: false,
         module_id: MODULE,
@@ -1055,13 +1052,20 @@ fn a_power_booster_transfers_to_its_own_ship_and_spends_one_charge_per_cycle() {
             charge_type_id: 91002,
             charge_flag: 27,
             charge_per_cycle: 1,
-            charges: 2,
+            charges,
         }),
         on: None,
         off: None,
         on_changes: Vec::new(),
         off_changes: Vec::new(),
-    };
+    }
+}
+
+#[test]
+fn a_power_booster_transfers_to_its_own_ship_and_spends_one_charge_per_cycle() {
+    let (mut scene, t) = reaching(2_000.0);
+    let ship_id = scene.pilots[&A].ship.spec.ship_id;
+    let effect = power_booster(ship_id, 2);
     let started = scene.activate(A, effect, t);
     assert!(started.iter().any(|event| matches!(event, Out::Accepted { command: 17, .. })));
     assert!(
@@ -2244,6 +2248,10 @@ fn a_projected_effect_ends_once_for_its_target_on_warp_or_departure() {
                 poll_until(&mut scene, t + 1, 35.0).0
             };
             ended.extend(scene.poll(t + 70 * SECOND));
+            if let Some(pilot) = scene.pilots.get(&A) {
+                assert!(pilot.modules.running.is_empty());
+                assert_eq!(effect_states(&ended, A, MODULE), [false]);
+            }
             let ended: Vec<_> = Sim::messages(ended)
                 .into_iter()
                 .filter_map(|message| match message {
@@ -3777,6 +3785,145 @@ fn ended(out: &[Out]) -> Vec<u8> {
 
 fn cycles_of(scene: &Scene) -> i32 {
     scene.pilots[&A].modules.running.first().map_or(0, |run| run.cycles)
+}
+
+// godma.OnGodmaShipEffect stores active (field 4); the module button follows start (field 3).
+pub(crate) fn effect_states(out: &[Out], pilot: SessionId, module: i64) -> Vec<bool> {
+    out.iter()
+        .filter_map(|event| match event {
+            Out::Notify { session, name: "OnGodmaShipEffect", args, .. }
+                if *session == pilot && args[0] == id(module) =>
+            {
+                assert_eq!(args[3], args[4]);
+                Some(args[4] == int(1))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn lifecycle_cycles_stop_and_restart_match_the_last_effect() {
+    let smartbomb = smartbomb(500.0, [1.0; 4], true);
+    let mut salvager = mining_on(WRECK, 1_000);
+    salvager.action = Some(Action::Salvage { access_bonus: 5.0 });
+    let mut tractor = salvager.clone();
+    tractor.action = Some(Action::Tractor { velocity: 500.0, hold: 500.0, range: 20_000.0 });
+    let web = projected(Remote::Web { percent: -50.0 }, Applies::CycleStart, partner());
+    for (name, mut effect) in [
+        ("propulsion", afterburner()),
+        ("armor", repairer(Layer::Armor, 10.0, Applies::CycleEnd)),
+        ("shield", repairer(Layer::Shield, 10.0, Applies::CycleStart)),
+        ("capacitor", power_booster(spec().ship_id, 4)),
+        ("web", web),
+        (
+            "remote armor",
+            projected(Remote::Repair { layer: Layer::Armor, amount: 5.0 }, Applies::CycleEnd, partner()),
+        ),
+        (
+            "neutralizer",
+            projected(
+                Remote::Neutralize { amount: 1.0, signature_resolution: 0.0 },
+                Applies::CycleStart,
+                partner(),
+            ),
+        ),
+        ("smartbomb", smartbomb),
+        ("mining", mining_on(99_300_110, 1_000)),
+        ("salvage", salvager),
+        ("tractor", tractor),
+    ] {
+        effect.duration_ms = 2_000.0;
+        for stop in ["manual", "finite", "offline", "capacitor", "unlock", "refused", "depleted"] {
+            let work = matches!(name, "mining" | "salvage");
+            let targeted = work || matches!(name, "web" | "tractor" | "remote armor" | "neutralizer");
+            if (stop == "unlock" && !targeted)
+                || (matches!(stop, "refused" | "depleted") && !work)
+                || (stop == "capacitor" && name == "capacitor")
+            {
+                continue;
+            }
+            let (mut scene, mut at) = match name {
+                "mining" => mining_rock(effect.target_id),
+                "tractor" | "salvage" => {
+                    let (mut scene, now) = crowd();
+                    scene.place_wreck(tractor_wreck(&scene, WRECK), now);
+                    let at = lock_for_tractor(&mut scene, WRECK, now);
+                    (scene, at)
+                }
+                _ => reaching(2_000.0),
+            };
+            if name == "smartbomb" {
+                clear_of_the_station(&mut scene);
+            }
+            effect.capacitor_need = if stop == "capacitor" { 10.0 } else { 0.0 };
+            effect.repeat = if stop == "finite" { 3 } else { 1_000 };
+            let mut out = scene.activate(A, effect.clone(), at);
+            assert_eq!(effect_states(&out, A, MODULE), [true], "{name} {stop}: {out:?}");
+            for cycle in 1..=3 {
+                let begin = out.len();
+                assert_eq!(cycles_of(&scene), cycle, "{name} {stop}");
+                if cycle == 3 {
+                    let (events, halfway) = poll_until(&mut scene, at, 1.0);
+                    at = halfway;
+                    out.extend(events);
+                    match stop {
+                        "manual" => out.extend(scene.deactivate(A, MODULE, at)),
+                        "offline" => out.extend(scene.offline_module(A, MODULE, at)),
+                        "unlock" => {
+                            out.extend(scene.target_order(A, Order::Remove(vec![effect.target_id]), at));
+                        }
+                        "capacitor" => {
+                            scene.take_capacitor(A, 1_000.0, at);
+                        }
+                        _ => {}
+                    }
+                }
+                let (events, now) = poll_until(&mut scene, at, if cycle == 3 { 1.0 } else { 2.0 });
+                at = now;
+                out.extend(events);
+                for (cycle_id, ..) in work_cycles(&out[begin..]) {
+                    let answer = ModuleWorkAnswer {
+                        target_id: effect.target_id,
+                        cycle_id,
+                        accepted: cycle < 3 || stop != "refused",
+                        reason: "",
+                        depleted: cycle == 3 && stop == "depleted",
+                    };
+                    out.extend(scene.module_work_result(A, MODULE, answer, at));
+                }
+                let active = cycles_of(&scene) > 0;
+                assert_eq!(active, cycle < 3, "{name} {stop} {cycle}");
+                assert_eq!(effect_states(&out, A, MODULE).last(), Some(&active), "{name} {stop}");
+            }
+            assert_eq!(ended(&out).len(), 1, "{name} {stop}");
+            if name == "mining" {
+                assert_eq!(effect_states(&out, A, MODULE), [true, false]);
+            }
+            if stop == "unlock" {
+                at = lock_for_tractor(&mut scene, effect.target_id, at);
+            }
+            scene.give_capacitor(A, 150.0, at);
+            let restart = scene.activate(A, effect.clone(), at);
+            assert_eq!(effect_states(&restart, A, MODULE), [true], "{name} {stop}: {restart:?}");
+            assert_eq!(cycles_of(&scene), 1);
+        }
+    }
+}
+
+#[test]
+fn lifecycle_auto_repeat_keeps_running_past_the_client_display_count() {
+    let (mut scene, t) = crowd();
+    let mut effect = afterburner();
+    effect.duration_ms = 10.0;
+    effect.capacitor_need = 0.0;
+    scene.activate(A, effect, t);
+    let (out, at) = poll_until(&mut scene, t, 10.25);
+    assert_eq!(cycles_of(&scene), 1_026);
+    assert!(ended(&out).is_empty());
+    scene.deactivate(A, MODULE, at);
+    let (out, _) = poll_until(&mut scene, at, 0.25);
+    assert_eq!(effect_states(&out, A, MODULE), [false]);
 }
 
 #[test]
@@ -6648,6 +6795,43 @@ fn web_lands_on(scene: &Scene, session: SessionId) -> bool {
         sensor_strength: [1.0; 4],
     };
     scene.pilots[&session].incoming.worked(&base, &[]).max_velocity < base.max_velocity
+}
+
+#[test]
+fn lifecycle_structure_pulses_stop_and_restart_after_the_host_settles_them() {
+    for mut effect in [point_defense_effect(), structure_burst_effect(Remote::Web { percent: -20.0 })] {
+        let (mut scene, structure, _, mut now) = controlled_structure_point_defense();
+        if let Some(Action::Charged { charges, .. }) = &mut effect.action {
+            *charges = 5;
+        }
+        let mut out = scene.activate(A, effect.clone(), now);
+        for cycle in 1..=3 {
+            assert_eq!(effect_states(&out, A, MODULE), [true]);
+            assert_eq!(scene.structure_modules[&structure].modules.running[0].cycles, cycle);
+            let (nonce, lease, id, ordinal, _) = burst_request(&out);
+            scene.structure_damage_candidates_result(
+                A,
+                structure,
+                MODULE,
+                effect.effect_id,
+                nonce,
+                lease,
+                id,
+                ordinal,
+                &[],
+                now + 1,
+            );
+            if cycle == 3 {
+                scene.deactivate(A, MODULE, now + SECOND);
+            }
+            now += 10 * SECOND;
+            out = scene.poll(now);
+        }
+        assert_eq!(effect_states(&out, A, MODULE), [false]);
+        assert!(scene.structure_modules[&structure].modules.running.is_empty());
+        let restart = scene.activate(A, effect, now);
+        assert_eq!(effect_states(&restart, A, MODULE), [true]);
+    }
 }
 
 #[test]

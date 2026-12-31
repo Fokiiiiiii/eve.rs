@@ -213,49 +213,56 @@ impl Scene {
         actions
     }
 
-    /// Activating a weapon-bank master starts every fitted member at the same simulation time.
-    pub fn activate(&mut self, session: SessionId, effect: Effect, now: i64) -> Vec<Out> {
-        let module_ids = self
-            .pilots
-            .get(&session)
-            .and_then(|pilot| {
-                let master = pilot
-                    .ship
-                    .spec
-                    .modules
-                    .iter()
-                    .find(|module| module.item_id == effect.module_id)?
-                    .bank_master_id;
-                (master > 0).then(|| {
-                    pilot
-                        .ship
-                        .spec
-                        .modules
-                        .iter()
-                        .filter(|module| module.bank_master_id == master)
-                        .map(|module| (module.item_id, module.flag))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .unwrap_or_default();
-        if module_ids.len() < 2 {
-            return self.activate_one(session, effect, now);
+    fn bank_members(&self, session: SessionId, module_id: i64) -> Vec<(i64, i32)> {
+        let bank = self.weapon_bank(session, module_id);
+        if bank == 0 {
+            return Vec::new();
         }
-        let mut out = Vec::new();
-        for (module_id, flag) in module_ids {
+        self.pilots[&session]
+            .ship
+            .spec
+            .modules
+            .iter()
+            .filter(|module| module.bank_master_id == bank)
+            .map(|module| (module.item_id, module.flag))
+            .collect()
+    }
+
+    /// A bank has one command reply, but each member has its own effects and ammunition.
+    pub fn activate(&mut self, session: SessionId, effect: Effect, now: i64) -> Vec<Out> {
+        let members = self.bank_members(session, effect.module_id);
+        if members.is_empty() {
+            return self.activate_one(session, effect, now, 1);
+        }
+        let mut out = self.activate_one(session, effect.clone(), now, members.len());
+        if !out.iter().any(|o| matches!(o, Out::Accepted { command: 17, .. })) {
+            return out;
+        }
+        for (module_id, flag) in members {
+            if module_id == effect.module_id {
+                continue;
+            }
             let mut member = effect.clone();
             member.module_id = module_id;
             if let Some(charge) = member.turret.as_mut().and_then(|turret| turret.charge.as_mut()) {
                 charge.flag = flag;
             }
-            out.extend(self.activate_one(session, member, now));
+            let events = self.activate_one(session, member, now, 1);
+            out.extend(events.into_iter().filter(|event| {
+                !matches!(
+                    event,
+                    Out::Accepted { command: 17, .. }
+                        | Out::Refused { command: 17, .. }
+                        | Out::TargetRefused { command: 17, .. }
+                        | Out::ActivationRefused { .. }
+                )
+            }));
         }
         self.flush_volleys(&mut out);
         out
     }
 
-    /// The host asks for an effect to run. Answered with `Accepted` (code 17) or `Refused`: `ALREADY_ACTIVE`, `NOT_ENOUGH_CAPACITOR`.
-    fn activate_one(&mut self, session: SessionId, effect: Effect, now: i64) -> Vec<Out> {
+    fn activate_one(&mut self, session: SessionId, effect: Effect, now: i64, bank_size: usize) -> Vec<Out> {
         const CODE: u8 = 17;
         if !self.pilots.contains_key(&session) {
             let Some(structure_id) = self.controlled_structure_id(session) else {
@@ -634,7 +641,7 @@ impl Scene {
         let Some(capacitor) = pilot.modules.capacitor.as_ref() else {
             return vec![Out::Refused { session, command: CODE, reason: "NO_CAPACITOR" }];
         };
-        if capacitor.charge_at(now) < effect.capacitor_need {
+        if capacitor.charge_at(now) < effect.capacitor_need * bank_size as f64 {
             return vec![Out::Refused { session, command: CODE, reason: "NOT_ENOUGH_CAPACITOR" }];
         }
         // a P.A.N.I.C. needs an asteroid its pilot holds the lock on, and starts when the host has granted its fleet the buffs (`WORK_PANIC`)
@@ -835,7 +842,7 @@ impl Scene {
             matches!(effect.action.as_ref(), Some(Action::Charged { fallback: None, .. }));
         if !goes_on
             && (effect.turret.is_some() || stop_without_charge)
-            && !self.park_for_reload(session, effect.module_id)
+            && !self.park_for_reload(session, effect.module_id, now, &mut out)
             && let Some(pilot) = self.pilots.get_mut(&session)
             && let Some(at) =
                 pilot.modules.running.iter().position(|r| r.effect.module_id == effect.module_id)
@@ -908,7 +915,7 @@ impl Scene {
             charge.crystal_wear = crystal_wear;
         }
         // A gun waiting on reload starts its next cycle with the loaded rounds, or stops if none arrived.
-        let waiting = std::mem::take(&mut run.pending_reload);
+        let waiting = run.pending_reload;
         let mut out = answer(
             true,
             before,
@@ -918,7 +925,9 @@ impl Scene {
         );
         if waiting {
             out.extend(if after > 0 {
-                self.finish_cycle(session, module_id, now, Vec::new(), true, false)
+                let effect = run.effect.clone();
+                let target_ok = self.cycle_target_ok(session, &effect, true);
+                self.finish_cycle(session, module_id, now, Vec::new(), target_ok, false)
             } else {
                 self.end_without_rounds(session, module_id, now)
             });
@@ -927,14 +936,37 @@ impl Scene {
     }
 
     /// A turret that has spent its last round and reloads from its hold waits for the host's load (`AdjustCharge`); nothing is ended. Returns whether it waits.
-    pub(super) fn park_for_reload(&mut self, session: SessionId, module_id: i64) -> bool {
-        let Some(run) = self.running_mut(session, module_id) else { return false };
-        let reloads =
-            run.effect.turret.as_ref().and_then(|turret| turret.charge).is_some_and(|charge| charge.reloads);
-        if reloads {
-            run.pending_reload = true;
+    pub(super) fn park_for_reload(
+        &mut self,
+        session: SessionId,
+        module_id: i64,
+        at: i64,
+        out: &mut Vec<Out>,
+    ) -> bool {
+        let Some(pilot) = self.pilots.get_mut(&session) else { return false };
+        let Some(run) = pilot.modules.running.iter_mut().find(|r| r.effect.module_id == module_id) else {
+            return false;
+        };
+        let Some(turret) = &run.effect.turret else { return false };
+        if !turret.charge.is_some_and(|charge| charge.reloads) {
+            return false;
         }
-        reloads
+        run.pending_reload = true;
+        // A launcher idles on the HUD while the host loads it. The activation still owns the reload.
+        if turret.missile.is_some() {
+            let ship = &pilot.ship.spec;
+            out.push(Self::effect_told(
+                session,
+                ship.character_id,
+                ship.ship_id,
+                run,
+                at,
+                false,
+                run.cycle_start,
+                None,
+            ));
+        }
+        true
     }
 
     /// The effect of a module ends for want of rounds (the host gave none to a gun that waited for them).
@@ -1294,30 +1326,14 @@ impl Scene {
 
     /// Deactivating a weapon-bank master stops every member at the same cycle boundary.
     pub fn deactivate(&mut self, session: SessionId, module_id: i64, now: i64) -> Vec<Out> {
-        let module_ids = self
-            .pilots
-            .get(&session)
-            .and_then(|pilot| {
-                let master =
-                    pilot.ship.spec.modules.iter().find(|module| module.item_id == module_id)?.bank_master_id;
-                (master > 0).then(|| {
-                    pilot
-                        .ship
-                        .spec
-                        .modules
-                        .iter()
-                        .filter(|module| module.bank_master_id == master)
-                        .map(|module| module.item_id)
-                        .collect::<Vec<_>>()
-                })
-            })
-            .unwrap_or_default();
-        if module_ids.len() < 2 {
-            return self.deactivate_one(session, module_id, now);
-        }
-        let mut out = Vec::new();
-        for module_id in module_ids {
-            out.extend(self.deactivate_one(session, module_id, now));
+        let mut out = self.deactivate_one(session, module_id, now);
+        for (member, _) in self.bank_members(session, module_id) {
+            if member != module_id {
+                let events = self.deactivate_one(session, member, now);
+                out.extend(events.into_iter().filter(|event| {
+                    !matches!(event, Out::Accepted { command: 16, .. } | Out::Refused { command: 16, .. })
+                }));
+            }
         }
         out
     }

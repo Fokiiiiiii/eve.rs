@@ -216,8 +216,17 @@ public sealed partial class ContractProxyService(
         var (corporationId, allianceId) = await ReadCurrentOrganizationIdsAsync(call);
         var info = ParseCreationInfo(call.Arg(0));
 
-        if (info.ContractType is < 1 or > 3)
+        if (info.ContractType is < 1 or > 3 || info.MultiContract && info.ContractType != 1)
             throw MachoErrors.ThrowUserError("ConIllegalType");
+        if (info.MultiContract)
+        {
+            if (info.Reward != 0)
+                throw MachoErrors.ThrowUserError("ConMultiContracCannotOfferIsk");
+            if (info.RequestedTypes.Count > 0)
+                throw MachoErrors.ThrowUserError("ConMultiContractCannotAskForItems");
+            if (info.ItemList.Count == 0)
+                throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("You need to include at least 1 ship")));
+        }
         if (info.ForCorp && !await HasContractManagerRoleAsync(call, issuerId, corporationId))
             throw MachoErrors.ThrowUserError("ConNotContractManager");
         var walletAccountKey = PersonalWalletKey;
@@ -289,6 +298,12 @@ public sealed partial class ContractProxyService(
         try
         {
             using var access = PgItemStore.AuthorizeSecureContainerItems(call.Session.SecureContainerGrants());
+            if (info.MultiContract)
+            {
+                var batch = await writer.CreateFittedShipContractsAsync(request, call.Cancellation);
+                return new PyList(batch.Select(contract => (PyValue)new PyInt(contract.ContractId)).ToArray());
+            }
+
             var created = await writer.CreateContractAsync(request, call.Cancellation);
             return new PyList([new PyInt(created.ContractId)]);
         }
@@ -307,7 +322,7 @@ public sealed partial class ContractProxyService(
         catch (Eve.Wallet.InsufficientFundsException)
         {
             var feeTotal = fees.BrokerFee + request.SalesTax + fees.Deposit;
-            var required = info.Reward + feeTotal;
+            var required = (info.Reward + feeTotal) * (info.MultiContract ? info.ItemList.Count : 1);
             var description = isPrivate ? "Contract reward escrow and broker fee" : "Contract reward escrow and fees";
             throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(
                 $"{description} requires {required.ToString("F2", CultureInfo.InvariantCulture)} ISK, but the wallet does not have enough funds.")));

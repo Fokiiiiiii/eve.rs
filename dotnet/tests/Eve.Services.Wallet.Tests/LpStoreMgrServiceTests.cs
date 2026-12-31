@@ -181,6 +181,56 @@ public class LpStoreMgrServiceTests
     }
 
     [LpPgFact]
+    public async Task A_corporation_purchase_rechecks_a_replaced_offer_before_debiting_any_requirement()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var holder = new LoyaltyHolder(LoyaltyHolderKind.Corporation, PayerCorporation);
+        await rig.Loyalty.ApplyAndCommitAsync(holder, Corporation, 500, "seed", "seed:corp-lp");
+        await rig.SeedIsk(PayerCorporation, 1000m, accountKey: 1001);
+        await rig.SeedItem(Character, Required, 10);
+        await rig.SeedOffer(lpCost: 1, iskCost: 1, required: 1);
+        var refresh = true;
+        var purchases = rig.Purchases(async (typeId, _) =>
+        {
+            if (typeId != Reward)
+                return typeId == Required ? RequiredType : null;
+            if (refresh)
+            {
+                refresh = false;
+                await rig.SeedOffer(lpCost: 501, iskCost: 1, required: 1);
+            }
+            return RewardType;
+        });
+        var request = new LpStorePurchaseRequest(Character, PayerCorporation, 1001, Corporation, Offer, 1, Station);
+
+        async Task RefusedWithoutDebitAsync(string reason)
+        {
+            var error = await Assert.ThrowsAsync<LpStorePurchaseRefusedException>(() => purchases.TakeAsync(request));
+            Assert.Equal(reason, error.Code);
+            Assert.Equal(500L, await rig.LpBalance(holder, Corporation));
+            Assert.Equal(1000m, await rig.Isk(PayerCorporation, 1001));
+            Assert.Equal(10L, Assert.Single(await rig.ItemsAt(Character, Required)).Quantity);
+            Assert.Empty(await rig.ItemsAt(Character, Reward));
+            Assert.Equal(0, await rig.PurchaseRows(Character));
+        }
+
+        await RefusedWithoutDebitAsync("INSUFFICIENT_LP");
+        await rig.SeedOffer(lpCost: 100, iskCost: 1001, required: 1);
+        await RefusedWithoutDebitAsync("INSUFFICIENT_ISK");
+        await rig.SeedOffer(lpCost: 100, iskCost: 50, required: 11);
+        await RefusedWithoutDebitAsync("INSUFFICIENT_REQUIRED_ITEMS");
+        await rig.SeedOffer(lpCost: 100, iskCost: 50, required: 4);
+        var receipt = await purchases.TakeAsync(request);
+        Assert.Equal((100L, 50m), (receipt.LpCost, receipt.IskCost));
+        Assert.Equal(400L, await rig.LpBalance(holder, Corporation));
+        Assert.Equal(950m, await rig.Isk(PayerCorporation, 1001));
+        Assert.Equal((26, -50m), await rig.LastIskJournal(PayerCorporation, 1001));
+        Assert.Equal(6L, Assert.Single(await rig.ItemsAt(Character, Required)).Quantity);
+        Assert.Single(await rig.ItemsAt(Character, Reward));
+        Assert.Equal(1, await rig.PurchaseRows(Character));
+    }
+
+    [LpPgFact]
     public async Task Pochven_station_standing_gates_listing_and_both_purchase_paths_at_the_boundary()
     {
         foreach (var standing in new[] { -0.0101, PochvenMinimumStanding, 0.0 })
@@ -346,10 +396,12 @@ public class LpStoreMgrServiceTests
             Loyalty = new LoyaltyPointStore(source, wallet);
             Items = new PgItemStore(source, inventory);
             Wallets = new WalletTransactions(source, wallet);
-            _purchases = new LpStorePurchases(source, wallet, Wallets, Loyalty, Items,
-                (typeId, _) => Task.FromResult<ItemType?>(typeId == Reward ? rewardType : typeId == Required ? RequiredType : null),
-                Offers);
+            _purchases = Purchases((typeId, _) =>
+                Task.FromResult<ItemType?>(typeId == Reward ? rewardType : typeId == Required ? RequiredType : null));
         }
+
+        public LpStorePurchases Purchases(Func<int, CancellationToken, Task<ItemType?>> itemTypes) =>
+            new(_source, _wallet, Wallets, Loyalty, Items, itemTypes, Offers);
 
         public static async Task<Rig> CreateAsync(ItemType? rewardType = null)
         {

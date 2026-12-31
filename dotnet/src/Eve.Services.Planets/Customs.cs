@@ -22,15 +22,46 @@ public sealed partial class PlanetMgrService
 
     public double OfficeCapacity => Customs.OfficeCapacity;
 
+    public Func<NpgsqlConnection, NpgsqlTransaction?, long, CancellationToken, Task<SkyhookCustomsSite?>>?
+        ReadActiveSkyhookCustomsAsync { get; set; }
+
     public async ValueTask<bool> IsOfficeAsync(long officeId, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand($"SELECT count(*) FROM {inventorySchema}.items WHERE id = $1 AND type_id = $2", connection)
+        await using var command = new NpgsqlCommand($"SELECT type_id FROM {inventorySchema}.items WHERE id = $1", connection);
+        command.Parameters.AddWithValue(officeId);
+        return await command.ExecuteScalarAsync(cancellationToken) switch
         {
-            Parameters = { new() { Value = officeId }, new() { Value = Customs.OfficeTypeId } },
+            Customs.OfficeTypeId => true,
+            Customs.SkyhookTypeId => await ActiveSkyhookAsync(connection, null, officeId, cancellationToken) is not null,
+            _ => false,
         };
-        return (long)(await command.ExecuteScalarAsync(cancellationToken))! > 0;
     }
+
+    private Task<SkyhookCustomsSite?> ActiveSkyhookAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        long itemId, CancellationToken token) =>
+        ReadActiveSkyhookCustomsAsync?.Invoke(connection, transaction, itemId, token) ?? Task.FromResult<SkyhookCustomsSite?>(null);
+
+    private async Task<(long Planet, bool Skyhook)?> CustomsEndpointAsync(long itemId, CancellationToken token)
+    {
+        if (await OfficePlanetAsync(itemId, token) is { } planetId)
+            return (planetId, false);
+
+        await using var connection = await source.OpenConnectionAsync(token);
+        return await ActiveSkyhookAsync(connection, null, itemId, token) is { } site
+            ? (site.PlanetId, true) : null;
+    }
+
+    private static bool IsCustomsItem(Item item, SkyhookCustomsSite? skyhook) => skyhook is { } site
+        ? item.TypeId == Customs.SkyhookTypeId && item.Flag == ItemFlags.InSpace &&
+          item.LocationId == site.SolarSystemId && item.OwnerId == site.OwnerId
+        : item.TypeId == Customs.OfficeTypeId;
+
+    private Task<CustomsPolicy> TransferPolicyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Item office,
+        SkyhookCustomsSite? skyhook, CancellationToken token) => skyhook is { Settings: var settings }
+        ? Task.FromResult(new CustomsPolicy(office.OwnerId, settings.AllowAlliance, settings.AllowStandings,
+            settings.StandingLevel, settings.ReinforceHour, settings.TaxRates))
+        : CustomsPolicyAsync(connection, transaction, office.Id, office.OwnerId, token);
 
     /// <summary>Serializes orbital custody changes with first-time customs office creation at the planet.</summary>
     public async Task LockOrbitalAssignmentAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long planetId,
@@ -127,27 +158,37 @@ public sealed partial class PlanetMgrService
         }
     }
 
-    /// <summary>The office rate the character gets at this planet (creating the office if it does not exist yet); null when the planet has none.</summary>
+    /// <summary>The character's rate at a customs office or active Skyhook, if access is allowed.</summary>
     public async Task<double?> TaxRateAsync(long officeId, long characterId, CancellationToken cancellationToken)
-{
-    if (await OfficePlanetAsync(officeId, cancellationToken) is not { } planetId) return null;
-    var body = await BodyAsync(planetId, cancellationToken);
-    await using var connection = await source.OpenConnectionAsync(cancellationToken);
-    await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-    var office = await EnsureOfficeAsync(connection, transaction, planetId, body.SolarSystemId, cancellationToken);
-    if (office is null || office.Id != officeId) return null;
-    var ownerId = office.OwnerId;
-    var skill = await skills.LevelAsync(connection, transaction, characterId, Customs.CustomsCodeExpertise, cancellationToken);
-    var security = await PlanetCatalogLoader.SecurityAsync(connection, transaction, body.SolarSystemId, cancellationToken);
-    var policy = await CustomsPolicyAsync(connection, transaction, officeId, ownerId, cancellationToken);
-    var ownerRate = await OwnerTaxRateAsync(connection, transaction, policy, characterId, cancellationToken);
-    await transaction.CommitAsync(cancellationToken);
-    if (ownerRate is null) return null;
-    var npcRate = ownerId == CustomsOfficeOwner
-        ? Customs.Rate(security, skill)
-        : security >= Customs.HighSecurity ? Math.Max(0, Customs.NpcRateHighSecurity - 0.01 * Math.Clamp(skill, 0, 5)) : 0;
-    return Customs.CombinedRate(npcRate, ownerRate.Value);
-}
+    {
+        if (await CustomsEndpointAsync(officeId, cancellationToken) is not { } endpoint) return null;
+        var body = await BodyAsync(endpoint.Planet, cancellationToken);
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var skyhook = endpoint.Skyhook ? await ActiveSkyhookAsync(connection, transaction, officeId, cancellationToken) : null;
+        if (endpoint.Skyhook && skyhook?.PlanetId != endpoint.Planet) return null;
+        var office = endpoint.Skyhook
+            ? await items.LockAndGetAsync(connection, transaction, officeId, cancellationToken)
+            : await EnsureOfficeAsync(connection, transaction, endpoint.Planet, body.SolarSystemId, cancellationToken);
+        if (office is null || office.Id != officeId || office.LocationId != body.SolarSystemId || !IsCustomsItem(office, skyhook))
+            return null;
+
+        var policy = await TransferPolicyAsync(connection, transaction, office, skyhook, cancellationToken);
+        var ownerRate = await OwnerTaxRateAsync(connection, transaction, policy, characterId, cancellationToken);
+        var npcRate = await NpcTaxRateAsync(connection, transaction, office, characterId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return ownerRate is { } rate ? Customs.CombinedRate(npcRate, rate) : null;
+    }
+
+    private async Task<double> NpcTaxRateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Item office,
+        long characterId, CancellationToken token)
+    {
+        var skill = await skills.LevelAsync(connection, transaction, characterId, Customs.CustomsCodeExpertise, token);
+        var security = await PlanetCatalogLoader.SecurityAsync(connection, transaction, office.LocationId, token);
+        return office.OwnerId == CustomsOfficeOwner
+            ? Customs.Rate(security, skill)
+            : security >= Customs.HighSecurity ? Math.Max(0, Customs.NpcRateHighSecurity - 0.01 * Math.Clamp(skill, 0, 5)) : 0;
+    }
 
     /// <summary>ImportExportWithPlanet: see <see cref="Eve.Services.Inventory.ICustomsOffices"/>.</summary>
     public async ValueTask ImportExportAsync(ClientSession session, long officeId, long launchpadId, IReadOnlyDictionary<long, long> imports,
@@ -167,34 +208,35 @@ public sealed partial class PlanetMgrService
     IReadOnlyDictionary<int, long> exports, double taxRate, CancellationToken cancellationToken)
 {
     var owner = session.CharacterId ?? throw MachoErrors.ThrowUserError("CustomsOfficeAccessDenied");
-    var planetId = await OfficePlanetAsync(officeId, cancellationToken) ?? throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
+    var endpoint = await CustomsEndpointAsync(officeId, cancellationToken) ?? throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
+    var planetId = endpoint.Planet;
     var nowUnixMs = nowMs();
     var now = Py.FileTimeFromUnixMs(nowUnixMs);
     var body = await BodyAsync(planetId, cancellationToken);
     await using var connection = await source.OpenConnectionAsync(cancellationToken);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+    var skyhook = endpoint.Skyhook ? await ActiveSkyhookAsync(connection, transaction, officeId, cancellationToken) : null;
     var office = await items.LockAndGetAsync(connection, transaction, officeId, cancellationToken)
         ?? throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
-    if (office.TypeId != Customs.OfficeTypeId || office.LocationId != body.SolarSystemId)
+    if (endpoint.Skyhook && skyhook?.PlanetId != planetId || !IsCustomsItem(office, skyhook) || office.LocationId != body.SolarSystemId)
         throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
     var doc = await store.LockAsync(connection, transaction, owner, planetId, cancellationToken)
         ?? throw MachoErrors.ThrowUserError("CannotManagePlanetWithoutCommandCenter");
     var colony = doc.ToColony(catalog, field);
     colony.RunTo(now);
 
-    var security = await PlanetCatalogLoader.SecurityAsync(connection, transaction, body.SolarSystemId, cancellationToken);
-    var skill = await skills.LevelAsync(connection, transaction, owner, Customs.CustomsCodeExpertise, cancellationToken);
-    var policy = await CustomsPolicyAsync(connection, transaction, officeId, office.OwnerId, cancellationToken);
+    var policy = await TransferPolicyAsync(connection, transaction, office, skyhook, cancellationToken);
     var ownerRate = await OwnerTaxRateAsync(connection, transaction, policy, owner, cancellationToken);
     if (ownerRate is null)
         throw MachoErrors.ThrowUserError("PortStandingCheckFail", ("corpName", Py.Tuple(new PyInt(1), new PyLong(office.OwnerId))));
-    var npcRate = office.OwnerId == CustomsOfficeOwner
-        ? Customs.Rate(security, skill)
-        : security >= Customs.HighSecurity ? Math.Max(0, Customs.NpcRateHighSecurity - 0.01 * Math.Clamp(skill, 0, 5)) : 0;
+    var npcRate = await NpcTaxRateAsync(connection, transaction, office, owner, cancellationToken);
     var rate = Customs.CombinedRate(npcRate, ownerRate.Value);
     if (Math.Abs(rate - taxRate) > 1e-9) throw MachoErrors.ThrowUserError("TaxChanged");
 
     var pad = colony.Pins.GetValueOrDefault(launchpadId) ?? throw MachoErrors.ThrowUserError("CannotImportEndpointNotFound");
+    foreach (var (type, quantity) in exports)
+        colony.ExportFromLaunchpad(launchpadId, type, quantity);
+
     var imported = new Dictionary<int, long>();
     var changes = new List<ItemChanged>();
     foreach (var (itemId, quantity) in imports)
@@ -217,7 +259,6 @@ public sealed partial class PlanetMgrService
     }
     foreach (var (type, quantity) in exports)
     {
-        colony.ExportFromLaunchpad(launchpadId, type, quantity);
         var change = await AddToOfficeAsync(connection, transaction, officeId, owner, type, quantity, cancellationToken);
         changes.Add(change with { PreviousLocationId = launchpadId });
     }
@@ -251,7 +292,10 @@ public sealed partial class PlanetMgrService
         if (session.CharacterId is not { } owner || session.GetInt("shipid") is not { } shipId) return 0;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        if (await items.LockAndGetAsync(connection, transaction, officeId, cancellationToken) is not { TypeId: Customs.OfficeTypeId })
+        var skyhook = Customs.PlanetOf(officeId) is null
+            ? await ActiveSkyhookAsync(connection, transaction, officeId, cancellationToken) : null;
+        if (await items.LockAndGetAsync(connection, transaction, officeId, cancellationToken) is not { } office ||
+            !IsCustomsItem(office, skyhook))
             return 0;
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         // only out of a hold: a fitted module or a rig leaves the ship by being unfitted

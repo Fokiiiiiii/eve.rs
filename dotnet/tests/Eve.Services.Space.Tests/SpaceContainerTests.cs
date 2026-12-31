@@ -1272,31 +1272,32 @@ public class SpaceContainerTests
     }
 
     [PgFact]
-    public async Task A_belt_gas_cloud_restores_as_a_mining_target_with_its_saved_stock()
+    public async Task A_reservoir_cloud_keeps_its_stock_across_restart_and_an_asteroid_belt_spawns_no_gas()
     {
         await using var rig = await Rig.CreateAsync();
-        var flying = await FlyingWithCargoAsync(rig);
-        var system = (int)flying.Session.GetInt("solarsystemid")!.Value;
-        const long beltId = 9_000_000_003;
-        bool IsCloud(Eve.Space.SimPlaceAsteroid p) => rig.Statics.GroupName(rig.Statics.Type(p.TypeId)!.GroupId) == "Harvestable Cloud";
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        const int system = 30_000_119;
+        Assert.Null(await rig.Space.RelocateAsync(session, system, null, null, CancellationToken.None));
+        var beltId = rig.Systems.Get(system)!.Belts[0].Id;
+        const long reservoirId = 5_300_000_000_002;
+        var origin = new double[] { 1000, 2000, 3000 };
+        bool IsCloud(SimPlaceAsteroid rock) => rig.Statics.GroupName(rock.GroupId) == "Harvestable Cloud";
 
-        rig.Sim.Say(new Eve.Space.SimArrived((ulong)flying.Session.SessionId, beltId, [1000, 2000, 3000]));
-        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<Eve.Space.SimPlaceAsteroid>().Any(IsCloud));
+        rig.Sim.Say(new SimArrived((ulong)session.SessionId, beltId, origin));
+        await rig.Space.QuiesceAsync();
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimPlaceAsteroid>(), IsCloud);
 
-        var cloud = Assert.Single(rig.Sim.Heard.OfType<Eve.Space.SimPlaceAsteroid>(), IsCloud);
-        Assert.Equal((system, 1_000L), (cloud.SolarSystemId, cloud.UnitsRemaining));
-        var saved = Assert.Single(await rig.SpaceItems.InSystemAsync(system), spaceItem => spaceItem.ItemId == cloud.AsteroidId);
-        Assert.Equal(beltId, saved.LauncherId);
-        var item = (await rig.Items.GetAsync(saved.ItemId))!;
-        Assert.Equal("Harvestable Cloud", rig.Statics.GroupName(rig.Statics.Type(item.TypeId)!.GroupId));
-
-        var (empty, _) = await rig.Ships.CreateAsteroidAsync(cloud.TypeId, system, beltId, 1,
-            [1000, 2000, 3000], [1, 0, 0], 25, rig.SpaceItems);
+        var reservoir = Eve.Services.Space.Sites.SiteTemplates.Load().ById("wormhole-3555")!;
+        await rig.Containers.PlaceSiteResourcesAsync(system, reservoirId, reservoir, origin);
+        var cloud = Assert.Single(rig.Sim.Heard.OfType<SimPlaceAsteroid>(), IsCloud);
+        Assert.Equal(reservoirId, Assert.Single(await rig.SpaceItems.InSystemAsync(system), row => row.ItemId == cloud.AsteroidId).LauncherId);
+        var (legacy, _) = await rig.Ships.CreateAsteroidAsync(cloud.TypeId, system, beltId, 1000,
+            origin, [1, 0, 0], cloud.Radius, rig.SpaceItems);
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             await rig.Items.SetQuantityAsync(connection, transaction, cloud.AsteroidId, 12);
-            await rig.Items.SetQuantityAsync(connection, transaction, empty.Id, 0);
             await transaction.CommitAsync();
         }
 
@@ -1308,7 +1309,7 @@ public class SpaceContainerTests
 
         var restored = Assert.Single(rig.Sim.Heard.OfType<SimPlaceAsteroid>(), IsCloud);
         Assert.Equal((cloud.AsteroidId, 12L), (restored.AsteroidId, restored.UnitsRemaining));
-        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimPlaceWreck>(), wreck => wreck.WreckId == cloud.AsteroidId || wreck.WreckId == empty.Id);
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimPlaceAsteroid>(), item => item.AsteroidId == legacy.Id);
     }
 
     [PgFact]

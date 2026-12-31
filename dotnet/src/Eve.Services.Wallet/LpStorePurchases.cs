@@ -109,10 +109,35 @@ public sealed class LpStorePurchases
         if (request.StoreCorporationId <= 0 || request.LocationId <= 0) throw Refused("INVALID_STORE");
         if (request.NumberOfOffers <= 0) throw Refused("INVALID_QUANTITY");
 
-        var offer = await _offers.GetOfferAsync(request.StoreCorporationId, request.OfferId, cancellationToken)
-            ?? throw Refused("OFFER_NOT_FOUND");
-        if (offer.TypeId is <= 0 or > int.MaxValue) throw Refused("ITEM_GRANT_FAILED");
-        var rewardType = await _itemTypes((int)offer.TypeId, cancellationToken) ?? throw Refused("ITEM_GRANT_FAILED");
+        var lane = _lanes.GetOrAdd(request.CharacterId, _ => new SemaphoreSlim(1, 1));
+        await lane.WaitAsync(cancellationToken);
+        try
+        {
+            while (true)
+            {
+                var offer = await _offers.GetOfferAsync(request.StoreCorporationId, request.OfferId, cancellationToken)
+                    ?? throw Refused("OFFER_NOT_FOUND");
+                if (offer.TypeId is <= 0 or > int.MaxValue) throw Refused("ITEM_GRANT_FAILED");
+                var rewardType = await _itemTypes((int)offer.TypeId, cancellationToken) ?? throw Refused("ITEM_GRANT_FAILED");
+                if (await TakeCurrentOfferAsync(request, offer, rewardType, cancellationToken) is { } receipt)
+                    return receipt;
+            }
+        }
+        finally
+        {
+            lane.Release();
+        }
+    }
+
+    private async Task<LpStorePurchaseReceipt?> TakeCurrentOfferAsync(LpStorePurchaseRequest request,
+        LpStoreOffer offer, ItemType rewardType, CancellationToken cancellationToken)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var current = await _offers.GetLockedOfferAsync(connection, transaction, offer.CorporationId, offer.OfferId, cancellationToken);
+        if (current is null || offer != (current with { RequiredItems = offer.RequiredItems }) ||
+            !offer.RequiredItems.SequenceEqual(current.RequiredItems))
+            return null;
 
         long lpCost, akCost, grantedQuantity;
         int? blueprintRuns;
@@ -151,143 +176,132 @@ public sealed class LpStorePurchases
         var purchaseId = Guid.NewGuid().ToString("N");
         var now = _nowMs();
 
-        var lane = _lanes.GetOrAdd(request.CharacterId, _ => new SemaphoreSlim(1, 1));
-        await lane.WaitAsync(cancellationToken);
-        try
+        LoyaltyPointChange? lpChange = null;
+        IReadOnlyList<JournalEntry> iskEntries = [];
+        var changes = new List<LpStoreItemChange>();
+
+        // Project Discovery rewards lock progress before the ISK wallet as well.
+        if (akCost > 0 && !await _progress.TrySpendAnalysisKreditsAsync(connection, transaction, request.CharacterId, akCost, cancellationToken))
+            throw Refused("INSUFFICIENT_AK");
+
+        if (lpCost > 0)
         {
-            await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-            LoyaltyPointChange? lpChange = null;
-            IReadOnlyList<JournalEntry> iskEntries = [];
-            var changes = new List<LpStoreItemChange>();
-
-            // Project Discovery rewards lock progress before the ISK wallet as well.
-            if (akCost > 0 && !await _progress.TrySpendAnalysisKreditsAsync(connection, transaction, request.CharacterId, akCost, cancellationToken))
-                throw Refused("INSUFFICIENT_AK");
-
-            if (lpCost > 0)
+            try
             {
-                try
-                {
-                    lpChange = await _loyalty.ApplyAsync(connection, transaction, holder, offer.CorporationId, -lpCost,
-                        Reason, $"lp-store:{purchaseId}:lp", cancellationToken);
-                }
-                catch (InsufficientLoyaltyPointsException)
-                {
-                    throw Refused("INSUFFICIENT_LP");
-                }
+                lpChange = await _loyalty.ApplyAsync(connection, transaction, holder, offer.CorporationId, -lpCost,
+                    Reason, $"lp-store:{purchaseId}:lp", cancellationToken);
             }
-
-            if (iskCost > 0)
+            catch (InsufficientLoyaltyPointsException)
             {
-                try
-                {
-                    var settlement = await _wallets.AdjustAsync(connection, transaction, account, -iskCost,
-                        offer.CorporationId, PaymentToLpStoreRefType, Reason, now, $"lp-store:{purchaseId}:isk",
-                        $"lp-store:{purchaseId}", cancellationToken, referenceId: offer.OfferId);
-                    iskEntries = settlement.Entries;
-                }
-                catch (InsufficientFundsException)
-                {
-                    throw Refused("INSUFFICIENT_ISK");
-                }
-                catch (WalletNotFoundException)
-                {
-                    throw Refused(payerCorporation ? "CORPORATION_NOT_FOUND" : "CHARACTER_NOT_FOUND");
-                }
+                throw Refused("INSUFFICIENT_LP");
             }
-
-            if (requiredByType.Count > 0)
-            {
-                var stacks = await _items.LockInLocationAsync(connection, transaction, request.LocationId,
-                    request.CharacterId, ItemFlags.Hangar, requiredByType.Keys.ToArray(), cancellationToken);
-                foreach (var (typeId, quantityNeeded) in requiredByType.OrderBy(pair => pair.Key))
-                {
-                    // The V24.01 LP store counts the largest non-singleton hangar stack for a type
-                    // (lpStoreSvc.GetInvenoryItemQuantity), never the sum of separate stacks.
-                    var stack = stacks
-                        .Where(candidate => candidate.TypeId == typeId && !candidate.Singleton && candidate.Quantity > 0)
-                        .OrderByDescending(candidate => candidate.Quantity)
-                        .ThenBy(candidate => candidate.Id)
-                        .FirstOrDefault();
-                    if (stack is null || stack.Quantity < quantityNeeded)
-                        throw Refused("INSUFFICIENT_REQUIRED_ITEMS");
-
-                    var available = stack.Quantity;
-                    var type = await _itemTypes(stack.TypeId, cancellationToken);
-                    if (available == quantityNeeded)
-                    {
-                        await _items.DeleteAsync(connection, transaction, stack.Id, cancellationToken);
-                        changes.Add(Change(stack.Id, stack.TypeId, type, stack.OwnerId, JunkLocation, stack.Flag, available,
-                            stack.Singleton, stack.LocationId, available, removed: true));
-                    }
-                    else
-                    {
-                        await _items.SetQuantityAsync(connection, transaction, stack.Id, available - quantityNeeded, cancellationToken);
-                        changes.Add(Change(stack.Id, stack.TypeId, type, stack.OwnerId, stack.LocationId, stack.Flag, available - quantityNeeded,
-                            stack.Singleton, stack.LocationId, available));
-                    }
-                }
-            }
-
-            var announceEmblem = GrantEmblem is { } grantEmblem && rewardType.GroupId == 4471
-                ? await grantEmblem(connection, transaction, request, rewardType, cancellationToken)
-                : null;
-            // Blueprint offers quote runs per copy; ships quote units per offer.
-            var itemCount = announceEmblem is not null ? 0 : singleton ? grantedQuantity : 1;
-            var stackQuantity = singleton ? 1 : grantedQuantity;
-            var reward = new NewItem(rewardType.TypeId, request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton,
-                BlueprintCopy: blueprintRuns.HasValue, BlueprintRuns: blueprintRuns);
-            for (var remaining = itemCount; remaining > 0;)
-            {
-                var batchSize = (int)Math.Min(remaining, ItemBatchSize);
-                var itemIds = await _items.CreateCopiesAsync(connection, transaction, reward, batchSize, cancellationToken);
-                foreach (var itemId in itemIds)
-                    changes.Add(new LpStoreItemChange(itemId, rewardType.TypeId, rewardType.GroupId, rewardType.CategoryId,
-                        request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton, 0, 0, Created: true, Removed: false,
-                        BlueprintCopy: blueprintRuns.HasValue));
-                remaining -= batchSize;
-            }
-
-            var required = requiredByType.OrderBy(pair => pair.Key).Select(pair => new { typeId = pair.Key, quantity = pair.Value }).ToArray();
-            var granted = new { itemTypeId = rewardType.TypeId, quantity = grantedQuantity, count = itemCount };
-            await using (var insert = new NpgsqlCommand($"""
-                INSERT INTO {_schema}.lp_store_purchases (purchase_id, character_id, payer_corporation_id, account_key, store_corporation_id,
-                    offer_id, number_of_offers, lp_cost, isk_cost, location_id, required_items, granted_items, created_at_ms, ak_cost)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14)
-                """, connection, transaction))
-            {
-                insert.Parameters.Add(new NpgsqlParameter { Value = purchaseId });
-                insert.Parameters.Add(new NpgsqlParameter { Value = request.CharacterId });
-                insert.Parameters.Add(new NpgsqlParameter { Value = payerCorporation ? (object)request.PayerCorporationId : DBNull.Value });
-                insert.Parameters.Add(new NpgsqlParameter { Value = request.AccountKey });
-                insert.Parameters.Add(new NpgsqlParameter { Value = offer.CorporationId });
-                insert.Parameters.Add(new NpgsqlParameter { Value = offer.OfferId });
-                insert.Parameters.Add(new NpgsqlParameter { Value = request.NumberOfOffers });
-                insert.Parameters.Add(new NpgsqlParameter { Value = lpCost });
-                insert.Parameters.Add(new NpgsqlParameter { Value = iskCost });
-                insert.Parameters.Add(new NpgsqlParameter { Value = request.LocationId });
-                insert.Parameters.Add(new NpgsqlParameter { Value = JsonSerializer.Serialize(required) });
-                insert.Parameters.Add(new NpgsqlParameter { Value = JsonSerializer.Serialize(granted) });
-                insert.Parameters.Add(new NpgsqlParameter { Value = now });
-                insert.Parameters.AddWithValue(akCost);
-                await insert.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            await transaction.CommitAsync(cancellationToken);
-
-            if (lpChange is not null) _loyalty.AnnounceCommitted(lpChange);
-            announceEmblem?.Invoke();
-            foreach (var entry in iskEntries)
-            {
-                _wallets.AnnounceCommitted(new WalletBalanceChange(entry.OwnerId, entry.AccountKey, entry.Balance));
-            }
-            return new LpStorePurchaseReceipt(purchaseId, lpCost, iskCost, changes, akCost);
         }
-        finally
+
+        if (iskCost > 0)
         {
-            lane.Release();
+            try
+            {
+                var settlement = await _wallets.AdjustAsync(connection, transaction, account, -iskCost,
+                    offer.CorporationId, PaymentToLpStoreRefType, Reason, now, $"lp-store:{purchaseId}:isk",
+                    $"lp-store:{purchaseId}", cancellationToken, referenceId: offer.OfferId);
+                iskEntries = settlement.Entries;
+            }
+            catch (InsufficientFundsException)
+            {
+                throw Refused("INSUFFICIENT_ISK");
+            }
+            catch (WalletNotFoundException)
+            {
+                throw Refused(payerCorporation ? "CORPORATION_NOT_FOUND" : "CHARACTER_NOT_FOUND");
+            }
         }
+
+        if (requiredByType.Count > 0)
+        {
+            var stacks = await _items.LockInLocationAsync(connection, transaction, request.LocationId,
+                request.CharacterId, ItemFlags.Hangar, requiredByType.Keys.ToArray(), cancellationToken);
+            foreach (var (typeId, quantityNeeded) in requiredByType.OrderBy(pair => pair.Key))
+            {
+                // The V24.01 LP store counts the largest non-singleton hangar stack for a type
+                // (lpStoreSvc.GetInvenoryItemQuantity), never the sum of separate stacks.
+                var stack = stacks
+                    .Where(candidate => candidate.TypeId == typeId && !candidate.Singleton && candidate.Quantity > 0)
+                    .OrderByDescending(candidate => candidate.Quantity)
+                    .ThenBy(candidate => candidate.Id)
+                    .FirstOrDefault();
+                if (stack is null || stack.Quantity < quantityNeeded)
+                    throw Refused("INSUFFICIENT_REQUIRED_ITEMS");
+
+                var available = stack.Quantity;
+                var type = await _itemTypes(stack.TypeId, cancellationToken);
+                if (available == quantityNeeded)
+                {
+                    await _items.DeleteAsync(connection, transaction, stack.Id, cancellationToken);
+                    changes.Add(Change(stack.Id, stack.TypeId, type, stack.OwnerId, JunkLocation, stack.Flag, available,
+                        stack.Singleton, stack.LocationId, available, removed: true));
+                }
+                else
+                {
+                    await _items.SetQuantityAsync(connection, transaction, stack.Id, available - quantityNeeded, cancellationToken);
+                    changes.Add(Change(stack.Id, stack.TypeId, type, stack.OwnerId, stack.LocationId, stack.Flag, available - quantityNeeded,
+                        stack.Singleton, stack.LocationId, available));
+                }
+            }
+        }
+
+        var announceEmblem = GrantEmblem is { } grantEmblem && rewardType.GroupId == 4471
+            ? await grantEmblem(connection, transaction, request, rewardType, cancellationToken)
+            : null;
+        // Blueprint offers quote runs per copy; ships quote units per offer.
+        var itemCount = announceEmblem is not null ? 0 : singleton ? grantedQuantity : 1;
+        var stackQuantity = singleton ? 1 : grantedQuantity;
+        var reward = new NewItem(rewardType.TypeId, request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton,
+            BlueprintCopy: blueprintRuns.HasValue, BlueprintRuns: blueprintRuns);
+        for (var remaining = itemCount; remaining > 0;)
+        {
+            var batchSize = (int)Math.Min(remaining, ItemBatchSize);
+            var itemIds = await _items.CreateCopiesAsync(connection, transaction, reward, batchSize, cancellationToken);
+            foreach (var itemId in itemIds)
+                changes.Add(new LpStoreItemChange(itemId, rewardType.TypeId, rewardType.GroupId, rewardType.CategoryId,
+                    request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton, 0, 0, Created: true, Removed: false,
+                    BlueprintCopy: blueprintRuns.HasValue));
+            remaining -= batchSize;
+        }
+
+        var required = requiredByType.OrderBy(pair => pair.Key).Select(pair => new { typeId = pair.Key, quantity = pair.Value }).ToArray();
+        var granted = new { itemTypeId = rewardType.TypeId, quantity = grantedQuantity, count = itemCount };
+        await using (var insert = new NpgsqlCommand($"""
+            INSERT INTO {_schema}.lp_store_purchases (purchase_id, character_id, payer_corporation_id, account_key, store_corporation_id,
+                offer_id, number_of_offers, lp_cost, isk_cost, location_id, required_items, granted_items, created_at_ms, ak_cost)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14)
+            """, connection, transaction))
+        {
+            insert.Parameters.Add(new NpgsqlParameter { Value = purchaseId });
+            insert.Parameters.Add(new NpgsqlParameter { Value = request.CharacterId });
+            insert.Parameters.Add(new NpgsqlParameter { Value = payerCorporation ? (object)request.PayerCorporationId : DBNull.Value });
+            insert.Parameters.Add(new NpgsqlParameter { Value = request.AccountKey });
+            insert.Parameters.Add(new NpgsqlParameter { Value = offer.CorporationId });
+            insert.Parameters.Add(new NpgsqlParameter { Value = offer.OfferId });
+            insert.Parameters.Add(new NpgsqlParameter { Value = request.NumberOfOffers });
+            insert.Parameters.Add(new NpgsqlParameter { Value = lpCost });
+            insert.Parameters.Add(new NpgsqlParameter { Value = iskCost });
+            insert.Parameters.Add(new NpgsqlParameter { Value = request.LocationId });
+            insert.Parameters.Add(new NpgsqlParameter { Value = JsonSerializer.Serialize(required) });
+            insert.Parameters.Add(new NpgsqlParameter { Value = JsonSerializer.Serialize(granted) });
+            insert.Parameters.Add(new NpgsqlParameter { Value = now });
+            insert.Parameters.AddWithValue(akCost);
+            await insert.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+
+        if (lpChange is not null) _loyalty.AnnounceCommitted(lpChange);
+        announceEmblem?.Invoke();
+        foreach (var entry in iskEntries)
+        {
+            _wallets.AnnounceCommitted(new WalletBalanceChange(entry.OwnerId, entry.AccountKey, entry.Balance));
+        }
+        return new LpStorePurchaseReceipt(purchaseId, lpCost, iskCost, changes, akCost);
     }
 
     private static LpStoreItemChange Change(long itemId, int typeId, ItemType? type, long ownerId, long locationId, int flag, long quantity,

@@ -121,6 +121,8 @@ internal sealed partial class CharacterServicesComposition
         if (skyhookStore.All.Any(hook => hook.Online && hook.ReagentStock is null && hook.ProductionPaused is null))
             await skyhookService.LoadLegacyReagentsAsync(await ReadPersistedSkyhooksAsync(CancellationToken.None), CancellationToken.None);
         skyhooks = skyhookService;
+        planetMgr.ReadActiveSkyhookCustomsAsync = skyhookService.ReadActiveCustomsAsync;
+        spaceContainers.IsActiveSkyhookCustomsAsync = planetMgr.IsOfficeAsync;
         sovWriteOperations.CommitDeployedSkyhookAcquisitionAsync = CommitSkyhookAcquisitionAsync;
         foundations.Events.Subscribe("sovereignty.skyhook_acquisition_scene", [SkyhookAcquiredTopic], async (context, token) =>
         {

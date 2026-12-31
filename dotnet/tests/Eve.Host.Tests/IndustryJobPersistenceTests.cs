@@ -806,7 +806,7 @@ internal sealed class IndustryRig : IAsyncDisposable
 
     private IndustryRig(
         NpgsqlDataSource source, SdeReader sde, StationCatalog stations, int? solarSystemId,
-        bool resolveIndustryLocations, ExpertSystemCatalog? expertCatalog, Eve.Dogma.DogmaStatic? dogma)
+        bool resolveIndustryLocations, ExpertSystemCatalog? expertCatalog, Eve.Dogma.DogmaStatic? dogma, decimal costIndex)
     {
         var id = Guid.NewGuid().ToString("N")[..12];
         _schemas = ["ij_mk_" + id, "ij_ch_" + id, "ij_wa_" + id, "ij_in_" + id, "ij_sk_" + id,
@@ -843,7 +843,7 @@ internal sealed class IndustryRig : IAsyncDisposable
                     facilityId != OfflineFacilityId, null,
                     Structure ? null : new HashSet<int> { 14, 15 }, Structure ? Activities : null,
                      Structure ? Bonuses : null, Structure ? ServiceTaxRates : null)),
-            new FixedCostIndexes(0m),
+            new FixedCostIndexes(costIndex),
             (characterId, token) => ValueTask.FromResult<long?>(InstallerSystem ?? station.SolarSystemId),
             ReadyJobs,
             () => Now,
@@ -905,7 +905,7 @@ internal sealed class IndustryRig : IAsyncDisposable
 
     public static async Task<IndustryRig> CreateAsync(
         bool includeOffices = false, int? solarSystemId = null, bool resolveIndustryLocations = false,
-        bool expertSystems = false, bool loadDogma = false)
+        bool expertSystems = false, bool loadDogma = false, decimal costIndex = 0m)
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
         IndustryRig? rig = null;
@@ -915,7 +915,7 @@ internal sealed class IndustryRig : IAsyncDisposable
             var stations = await HostTestDatabase.StationsAsync(sde);
             rig = new IndustryRig(source, sde, stations, solarSystemId, resolveIndustryLocations,
                 expertSystems ? await ExpertSystemCatalog.LoadAsync(sde) : null,
-                loadDogma ? await Eve.Dogma.DogmaStatic.LoadAsync(sde) : null);
+                loadDogma ? await Eve.Dogma.DogmaStatic.LoadAsync(sde) : null, costIndex);
             await MarketStore.MigrateAsync(source, rig._schemas[0]);
             await PgCharacterStore.MigrateAsync(source, rig._schemas[1]);
             await PgWalletStore.MigrateAsync(source, rig._schemas[2]);

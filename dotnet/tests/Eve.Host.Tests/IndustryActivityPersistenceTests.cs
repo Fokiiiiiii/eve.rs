@@ -21,6 +21,88 @@ public sealed class IndustryActivityPersistenceTests
     private const int ReactionProduct = 16672;
 
     [PgFact]
+    public async Task Six_SDE_recipes_match_independent_job_quotes_with_skills_hulls_and_rigs()
+    {
+        const int missileBlueprint = 811;
+        await using var engineering = await IndustryRig.CreateAsync(solarSystemId: 30000142, costIndex: 0.05m);
+        engineering.Structure = true;
+        await engineering.SetAdjustedPrices([34, 35, 36, 582, 11550, 11478, 11399, 11558, 3828, 11533, 11534, 11540, 11552, 11544]);
+
+        // SDE 3396210: Raitaru 35825 (2600, 2601, 2602) and the matching T1 rigs.
+        var hull = IndustryBonuses.HullBonuses(new Dictionary<int, double> { [2600] = 0.99, [2601] = 0.97, [2602] = 0.85 });
+        engineering.Bonuses =
+        [
+            .. hull,
+            new(IndustryBonusKind.Time, IndustryRules.Manufacturing, 0.80, IndustryBonuses.SourceRig, CategoryId: 8, RigTypeId: 37150),
+            new(IndustryBonusKind.Material, IndustryRules.Manufacturing, 0.98, IndustryBonuses.SourceRig, CategoryId: 8, RigTypeId: 37158),
+            new(IndustryBonusKind.Time, IndustryRules.Copying, 0.80, IndustryBonuses.SourceRig, RigTypeId: 43893),
+            new(IndustryBonusKind.Time, IndustryRules.ResearchMaterial, 0.80, IndustryBonuses.SourceRig, RigTypeId: 43883),
+            new(IndustryBonusKind.Time, IndustryRules.ResearchTime, 0.80, IndustryBonuses.SourceRig, RigTypeId: 43889),
+            new(IndustryBonusKind.Time, IndustryRules.Invention, 0.80, IndustryBonuses.SourceRig, RigTypeId: 43880),
+        ];
+
+        // At 10 ISK per material, the missile blueprint's value is (69 + 43 + 2) × 10.
+        // Two runs use ME 5, the hull and the material rig. Industry III, Advanced Industry II, TE 10, hull and rig give 303.74784 seconds.
+        // Base 2,280 gives index 111, facility tax 228 and SCC 91.
+        await CheckAsync(engineering, missileBlueprint, IndustryRules.Manufacturing, 304, 111, 228, 430,
+            new Dictionary<int, long> { [34] = 128, [35] = 80, [36] = 4 }, [(3380, 3), (3388, 2)], runs: 2, me: 5, te: 10);
+
+        // 480 seconds for two licensed runs, scaled by Science III, Advanced Industry II, hull and rig.
+        // Base 1,140 × 0.02 × 2 = 45.6, with index 2, tax 5 and SCC 2.
+        await CheckAsync(engineering, missileBlueprint, IndustryRules.Copying, 261, 2, 5, 9,
+            new Dictionary<int, long>(), [(3402, 3), (3388, 2)], licensedRuns: 2);
+
+        // The next ME level and the next TE step both use 105 × 29/21 seconds before bonuses.
+        // Base 1,140 × 0.02 × 29/21 gives index 2, tax 3 and the reduced SCC 1.
+        await CheckAsync(engineering, missileBlueprint, IndustryRules.ResearchMaterial, 79, 2, 3, 6,
+            new Dictionary<int, long>(), [(3409, 3), (3388, 2)], me: 1);
+        await CheckAsync(engineering, missileBlueprint, IndustryRules.ResearchTime, 79, 2, 3, 6,
+            new Dictionary<int, long>(), [(3403, 3), (3388, 2)], te: 2);
+
+        // Invention uses 63,900 seconds and two of each datacore. The output blueprint's 776 manufacturing units
+        // give base 7,760 × 0.02 = 155.2, with index 8, tax 16 and SCC 6.
+        await CheckAsync(engineering, InventionBlueprint, IndustryRules.Invention, 40845, 8, 16, 30,
+            new Dictionary<int, long> { [20416] = 2, [25887] = 2 },
+            [(11442, 1), (11454, 1), (21790, 1), (3388, 2)], product: InventionProduct);
+
+        await using var refinery = await IndustryRig.CreateAsync(solarSystemId: 30002813, costIndex: 0.05m);
+        refinery.Structure = true;
+        await refinery.SetAdjustedPrices([16657, 16661]);
+        refinery.Bonuses =
+        [
+            .. IndustryBonuses.HullBonuses(new Dictionary<int, double> { [2721] = 0.75 }),
+            new(IndustryBonusKind.Time, IndustryRules.Reaction, 0.80, IndustryBonuses.SourceRig, GroupId: 429, RigTypeId: 46484),
+            new(IndustryBonusKind.Material, IndustryRules.Reaction, 0.98, IndustryBonuses.SourceRig, GroupId: 429, RigTypeId: 46486),
+        ];
+        // Tatara 35836 and the low-security composite rigs. Reactions III gives 360 × 0.88 × 0.75 × 0.8 seconds.
+        // Base 2,000 gives index 100, tax 200 and SCC 80.
+        await CheckAsync(refinery, ReactionBlueprint, IndustryRules.Reaction, 190, 100, 200, 380,
+            new Dictionary<int, long> { [16657] = 98, [16661] = 98 }, [(45746, 3)], product: ReactionProduct);
+
+        static async Task CheckAsync(IndustryRig rig, int type, int activity, int seconds, long indexedCost, long tax, long total,
+            Dictionary<int, long> materials, (int TypeId, int Level)[] skills,
+            int runs = 1, int licensedRuns = 1, int me = 0, int te = 0, int? product = null)
+        {
+            var owner = await rig.Owner();
+            await rig.Grant(owner, skills);
+            var copy = activity == IndustryRules.Invention;
+            var blueprint = await rig.Give(owner, type, 1, blueprint: true, copy: copy, runs: copy ? 2 : -1, me: me, te: te);
+            foreach (var (id, quantity) in materials)
+                await rig.Give(owner, id, quantity + 1);
+
+            var balance = await rig.Balance(owner);
+            var job = await rig.Install(owner, blueprint, activity, blueprintType: type, copy: copy, runs: runs,
+                licensedRuns: licensedRuns, productTypeId: product, quote: new(indexedCost, tax, seconds, materials));
+            var row = await rig.JobRow(job);
+            Assert.Equal(seconds, row.Seconds);
+            Assert.Equal(total, row.Cost);
+            Assert.Equal(balance - total, await rig.Balance(owner));
+            foreach (var id in materials.Keys)
+                Assert.Equal(1, await rig.Quantity(owner, id));
+        }
+    }
+
+    [PgFact]
     public async Task Manufacturing_uses_expert_system_time_and_extra_slots_until_expiry()
     {
         const int missileBlueprint = 811;

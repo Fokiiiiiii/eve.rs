@@ -40,7 +40,7 @@ public sealed partial class PlanetOrbitalRegistryService(
         return Py.Tuple(bound, result);
     }
 
-    /// <summary>GetTaxRate(customsOfficeID): the rate the pilot pays at that office, or nothing when it is not one of the server's.</summary>
+    /// <summary>GetTaxRate(customsOfficeID): the pilot's rate at a customs office or active Skyhook, when access is allowed.</summary>
     [Method("GetTaxRate")]
     public async ValueTask<PyValue> GetTaxRate(ServiceCall call)
     {

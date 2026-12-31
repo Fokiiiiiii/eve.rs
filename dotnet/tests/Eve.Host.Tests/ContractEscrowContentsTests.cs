@@ -4,6 +4,8 @@ using Eve.Corporations;
 using Eve.Data;
 using Eve.Host.Persistence;
 using Eve.Inventory;
+using Eve.Marshal;
+using Eve.Services;
 using Eve.Services.Core;
 using Eve.Wallet;
 using Npgsql;
@@ -21,7 +23,7 @@ public sealed class ContractEscrowContentsTests
         public PgItemStore Items { get; } = new(source, "i" + s);
         public PgCharacterStore Characters { get; } = new(source, "c" + s);
         public PgWalletStore Wallets { get; } = new(source, "w" + s);
-        public PersistenceContractWriteModel Writer => new(source, Items, new WalletTransactions(source, "w" + s), () => 1_800_000_000_000L, "k" + s, characters: Characters);
+        public PersistenceContractWriteModel Writer => new(source, Items, new WalletTransactions(source, "w" + s), () => 1_800_000_000_000L, Schema, sdeSchema: Schema, characters: Characters);
         public static async Task<Rig> CreateAsync()
         {
             var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
@@ -84,6 +86,73 @@ public sealed class ContractEscrowContentsTests
                 Assert.Equal((long)item.Quantity, Convert.ToInt64(reader[1]));
             }
             Assert.False(await reader.ReadAsync());
+        }
+    }
+
+    [PgFact]
+    public async Task A_fitted_ship_batch_creates_separate_contracts_and_rolls_back_an_invalid_batch()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var issuer = await rig.Pilot();
+        var assignee = await rig.Pilot();
+        await using (var sde = rig.Source.CreateCommand($$"""
+            CREATE TABLE {{rig.Schema}}.types (key text PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE {{rig.Schema}}.groups (key text PRIMARY KEY, doc jsonb NOT NULL);
+            INSERT INTO {{rig.Schema}}.types VALUES ('587', '{"groupID":25}');
+            INSERT INTO {{rig.Schema}}.groups VALUES ('25', '{"categoryID":6}');
+            """))
+            await sde.ExecuteNonQueryAsync();
+
+        var first = await rig.Make(new NewItem(587, issuer, Rig.Station, ItemFlags.Hangar, Singleton: true));
+        var second = await rig.Make(new NewItem(587, issuer, Rig.Station, ItemFlags.Hangar, Singleton: true));
+        var firstModule = await rig.Make(new NewItem(2048, issuer, first, 27, Singleton: true));
+        var secondModule = await rig.Make(new NewItem(2048, issuer, second, 27, Singleton: true));
+        var assembledForSomeoneElse = await rig.Make(new NewItem(587, assignee, Rig.Station, ItemFlags.Hangar, Singleton: true));
+        var packaged = await rig.Make(new NewItem(587, issuer, Rig.Station, ItemFlags.Hangar, Quantity: 1));
+        var proxy = new ContractProxyService(writeModel: rig.Writer, readSkillLevel: (_, _, _) => ValueTask.FromResult(1),
+            readCurrentOrganizationIds: (_, _) => ValueTask.FromResult((200L, 0L)));
+        var pilot = new ClientSession { CharacterId = issuer };
+        pilot.Set("stationid", new PyInt(Rig.Station));
+
+        Task<PyValue> Create(params long[] ships)
+        {
+            var state = Py.Dict(
+                ("contractType", new PyInt(1)), ("isPrivate", PyBool.True), ("assignedToID", new PyInt(assignee)),
+                ("minutesExpire", new PyInt(1440)), ("startStationID", new PyInt(Rig.Station)),
+                ("price", new PyInt(1000)), ("multiContract", PyBool.True),
+                ("itemList", new PyList(ships.Select(id => (PyValue)new PyList([new PyInt(id), new PyInt(1)])).ToArray())));
+            var terms = new PyObjectEx(ObjectExKind.Ex2,
+                PyTuple.Of(PyTuple.Of(new PyToken("contracts.contractStruct.ContractStruct")), state), [], []);
+            return proxy.CreateContract(new ServiceCall { Method = "CreateContract", Args = [terms], Session = pilot });
+        }
+
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => Create(first, assembledForSomeoneElse));
+        Assert.Equal("ConNotInStation", refusal.Error.UserErrorMessage);
+        var notAssembled = await Assert.ThrowsAsync<MachoWrappedException>(() => Create(first, packaged));
+        Assert.Equal("ConMultiContractNotShip", notAssembled.Error.UserErrorMessage);
+        Assert.Equal(issuer, (await rig.Items.GetAsync(first))!.OwnerId);
+        Assert.Equal(issuer, (await rig.Items.GetAsync(firstModule))!.OwnerId);
+
+        var ids = Assert.IsType<PyList>(await Create(second, first)).Items;
+        Assert.Equal(2, ids.Count);
+        Assert.NotEqual(ids[0], ids[1]);
+        foreach (var (id, ship, module) in new[] { (ids[0], second, secondModule), (ids[1], first, firstModule) })
+        {
+            var contractId = Assert.IsType<PyInt>(id).Value;
+            await using var query = rig.Source.CreateCommand($"""
+                SELECT c.price_isk, i.item_id
+                FROM {rig.Schema}.contract_records c
+                JOIN {rig.Schema}.contract_items i USING (contract_id)
+                WHERE c.contract_id = $1
+                """);
+            query.Parameters.AddWithValue(contractId);
+            await using var row = await query.ExecuteReaderAsync();
+            Assert.True(await row.ReadAsync());
+            Assert.Equal(1000m, row.GetDecimal(0));
+            Assert.Equal(ship, row.GetInt64(1));
+            Assert.False(await row.ReadAsync());
+            Assert.Equal(ship, (await rig.Items.GetAsync(module))!.LocationId);
+            Assert.Equal((await rig.Items.GetAsync(ship))!.OwnerId, (await rig.Items.GetAsync(module))!.OwnerId);
         }
     }
 

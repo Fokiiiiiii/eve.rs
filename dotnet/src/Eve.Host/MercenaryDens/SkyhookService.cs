@@ -66,9 +66,17 @@ public sealed partial class SkyhookService
 
     public Skyhook? Get(long skyhookId) => _store.Get(skyhookId);
 
-    internal OrbitalSettings? GetOrbitalSettings(long skyhookId) => Get(skyhookId) is { } hook
-        ? hook.Settings ?? new OrbitalSettings(_sources.ExitHour, Customs.OwnerTaxRates.Default, 0, false, false, null)
-        : null;
+    internal OrbitalSettings? GetOrbitalSettings(long skyhookId) =>
+        Get(skyhookId) is { } hook ? OrbitalSettingsOf(hook) : null;
+
+    internal async Task<SkyhookCustomsSite?> ReadActiveCustomsAsync(NpgsqlConnection connection,
+        NpgsqlTransaction? transaction, long id, CancellationToken token) =>
+        await _store.ReadAsync(connection, transaction, id, token) is { Online: true } hook
+            ? new SkyhookCustomsSite(hook.PlanetId, hook.SolarSystemId, hook.CorporationId, OrbitalSettingsOf(hook))
+            : null;
+
+    private OrbitalSettings OrbitalSettingsOf(Skyhook hook) =>
+        hook.Settings ?? new OrbitalSettings(_sources.ExitHour, Customs.OwnerTaxRates.Default, 0, false, false, null);
 
     internal async Task UpdateOrbitalSettingsAsync(ServiceCall call, long skyhookId, OrbitalSettings settings, CancellationToken token)
     {

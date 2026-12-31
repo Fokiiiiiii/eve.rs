@@ -805,7 +805,18 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
     }
 
     [PgFact]
-    public async Task Customs_import_starts_an_idle_processor_and_get_planet_info_shows_the_product()
+    public Task Customs_import_starts_an_idle_processor_and_get_planet_info_shows_the_product() =>
+        ImportExportAndReadProcessorOutputAsync(useSkyhook: false);
+
+    [PgFact]
+    public Task An_active_skyhook_quotes_its_configured_tax_and_imports_and_exports_from_the_same_hangar() =>
+        ImportExportAndReadProcessorOutputAsync(useSkyhook: true);
+
+    [PgFact]
+    public Task Customs_removes_exports_before_checking_launchpad_capacity_for_imports() =>
+        ImportExportAndReadProcessorOutputAsync(useSkyhook: false, swapAtCapacity: true);
+
+    private async Task ImportExportAndReadProcessorOutputAsync(bool useSkyhook, bool swapAtCapacity = false)
     {
         var host = await HostComposition.BuildAsync(Settings());
         try
@@ -846,11 +857,47 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
             ], new ColonyContext(0, 1, 5, long.MaxValue));
             colony.RunTo(importTime);
             colony.Pins[processorId].Contents[input] = 20;
+            if (swapAtCapacity)
+            {
+                // SDE 3396210: 1,999,000 Felsic Magma at 0.005 m³ and 20 Silicon at 0.19 m³ occupy
+                // 9,998.8 m³. Exporting the Silicon makes room for 1,000 units of Felsic Magma.
+                colony.Pins[padId].Contents[input] = 1_999_000;
+                colony.Pins[padId].Contents[product] = 20;
+            }
 
             var planets = new PlanetMgrService(source, store, catalog, field, items, wallets, skills, () => nowMs,
                 (_, _) => Task.CompletedTask, _ => Task.CompletedTask, inventorySchema);
             var officeId = Customs.OfficeId(planetId);
-            var rate = Assert.IsType<double>(await planets.TaxRateAsync(officeId, pilot, CancellationToken.None));
+            if (useSkyhook)
+            {
+                await using var connection = await source.OpenConnectionAsync();
+                await using var transaction = await connection.BeginTransactionAsync();
+                officeId = await items.CreateAsync(connection, transaction,
+                    new NewItem(Customs.SkyhookTypeId, CorporationId, planet.SolarSystemId, ItemFlags.InSpace, Singleton: true));
+                await wallets.EnsureAsync(connection, transaction, CorporationId);
+                await transaction.CommitAsync();
+            }
+
+            var registry = new PlanetOrbitalRegistryService(planets, () => nowMs, (_, _) => Task.FromResult<OrbitalSettings?>(null),
+                (_, _, _, _) => Task.CompletedTask, (_, _, _) => Task.FromResult(false));
+            ValueTask<PyValue> QuoteAsync() => registry.GetTaxRate(new ServiceCall
+            {
+                Method = "GetTaxRate", Args = [new PyLong(officeId)], Session = session,
+            });
+            if (useSkyhook)
+            {
+                Assert.False(await planets.IsOfficeAsync(officeId, CancellationToken.None));
+                Assert.Same(PyNone.Instance, await QuoteAsync());
+                var settings = new OrbitalSettings(0, Customs.OwnerTaxRates.Default with { Corporation = 0.07 },
+                    0, false, false, null);
+                planets.ReadActiveSkyhookCustomsAsync = (_, _, id, _) => Task.FromResult(id == officeId
+                    ? new SkyhookCustomsSite(planetId, planet.SolarSystemId, CorporationId, settings) : null);
+                Assert.True(await planets.IsOfficeAsync(officeId, CancellationToken.None));
+            }
+
+            var rate = Assert.IsType<PyReal>(await QuoteAsync()).Value;
+            if (useSkyhook)
+                Assert.Equal(0.17, rate, precision: 8);
             long stockId;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
@@ -858,7 +905,8 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
                 await wallets.EnsureAsync(connection, transaction, pilot);
                 await wallets.AdjustAsync(connection, transaction, pilot, 10_000_000m, 0, 0,
                     "planetary customs test funds", nowMs, $"poco-processor:{Guid.NewGuid():N}");
-                stockId = await items.CreateAsync(connection, transaction, new NewItem(input, pilot, officeId, 4, Quantity: 6000));
+                stockId = await items.CreateAsync(connection, transaction,
+                    new NewItem(input, pilot, officeId, ItemFlags.Hangar, Quantity: swapAtCapacity ? 1000 : 6000));
                 await store.SaveAsync(connection, transaction, pilot, planetId, ColonyDocument.From(colony), importTime);
                 await transaction.CommitAsync();
             }
@@ -868,11 +916,30 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
             {
                 Customs = planets,
             };
+            if (swapAtCapacity)
+            {
+                await ImportExportWithPlanetAsync(inventory, session, officeId, padId,
+                    new PyDict([new KeyValuePair<PyValue, PyValue>(new PyLong(stockId), new PyLong(1000))]),
+                    new PyDict([new KeyValuePair<PyValue, PyValue>(new PyInt(product), new PyLong(20))]), rate);
+                Assert.Null(await items.GetAsync(stockId));
+                var exported = Assert.Single(await items.InLocationAsync(officeId, pilot));
+                Assert.Equal((product, 20L), (exported.TypeId, exported.Quantity));
+                // Import 1,000 × 0.5 × 5 × 0.10, export 20 × 1 × 400 × 0.10.
+                Assert.Equal(9_998_950m, await wallets.AccountBalanceAsync(new WalletAccount(pilot)));
+                return;
+            }
+
             await ImportExportWithPlanetAsync(inventory, session, officeId, padId,
                 new PyDict([new KeyValuePair<PyValue, PyValue>(new PyLong(stockId), new PyLong(6000))]), new PyDict([]), rate);
             nowMs += 1000;
             await ImportExportWithPlanetAsync(inventory, session, officeId, padId, new PyDict([]),
                 new PyDict([new KeyValuePair<PyValue, PyValue>(new PyInt(input), new PyLong(20))]), rate);
+            if (useSkyhook)
+            {
+                Assert.Null(await items.GetAsync(stockId));
+                var exported = Assert.Single(await items.InLocationAsync(officeId, pilot));
+                Assert.Equal((input, 20L, ItemFlags.Hangar), (exported.TypeId, exported.Quantity, exported.Flag));
+            }
 
             static PyValue Field(PyValue value, string name) =>
                 Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args).Entries.Single(pair => pair.Key is PyStr key && key.Value == name).Value;

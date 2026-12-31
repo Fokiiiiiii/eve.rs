@@ -732,6 +732,10 @@ public sealed class ContractProxyServiceTests
             return ValueTask.FromResult(new CreatedContract(777, [5001]));
         }
 
+        public ValueTask<IReadOnlyList<CreatedContract>> CreateFittedShipContractsAsync(
+            CreateItemExchangeRequest request, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         public ValueTask<AcceptedContract> AcceptContractAsync(long contractId, long characterId, long corporationId,
             long allianceId, bool acceptForCorporation, int acceptorWalletKey, long currentStationId, CancellationToken cancellationToken)
         {

@@ -68,11 +68,13 @@ public sealed class ContractReadModelTests
     }
 
     [PgFact]
-    public async Task Corporate_auction_claim_records_the_bid_wallet_division()
+    public async Task Forced_auction_expiry_leaves_the_corporate_winner_to_claim_with_its_bid_wallet_division()
     {
         var schema = $"contract_bid_wallet_{Guid.NewGuid():N}";
+        var schedulerSchema = schema + "_jobs";
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
         await PersistenceContractReadModel.MigrateAsync(source, schema);
+        await Eve.Scheduler.DurableScheduler.MigrateAsync(source, schedulerSchema);
         try
         {
             const long nowMs = 1_800_000_000_000;
@@ -88,12 +90,19 @@ public sealed class ContractReadModelTests
                 SELECT contract_id, 200, 5000, $2, true, 1002 FROM auction;
                 """))
             {
-                seed.Parameters.AddWithValue(now - 1);
+                seed.Parameters.AddWithValue(now + TimeSpan.TicksPerDay);
                 seed.Parameters.AddWithValue(now - 2);
                 await seed.ExecuteNonQueryAsync();
             }
             var jobs = new ContractExpiryJobs(source, new PgItemStore(source, schema),
-                new WalletTransactions(source, schema), new Eve.Scheduler.DurableScheduler(source, () => nowMs, schema: schema), schema);
+                new WalletTransactions(source, schema), new Eve.Scheduler.DurableScheduler(source, () => nowMs, schema: schedulerSchema), schema);
+            Assert.True(await jobs.ExpireNowAsync(1, nowMs, default));
+            await using (var read = source.CreateCommand($"SELECT date_expired_filetime, status, acceptor_id FROM {schema}.contract_records WHERE contract_id = 1"))
+            await using (var expired = await read.ExecuteReaderAsync())
+            {
+                Assert.True(await expired.ReadAsync());
+                Assert.Equal((now - 1, (short)0, 0L), (expired.GetInt64(0), expired.GetInt16(1), expired.GetInt64(2)));
+            }
             Assert.True(await jobs.ClaimAuctionAsync(1, nowMs, 300, 200, false, true, default));
             await using var record = source.CreateCommand($"""
                 SELECT acceptor_id, acceptor_wallet_account_key FROM {schema}.contract_records WHERE contract_id = 1
@@ -104,7 +113,7 @@ public sealed class ContractReadModelTests
         }
         finally
         {
-            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema}, {schedulerSchema} CASCADE");
             await cleanup.ExecuteNonQueryAsync();
         }
     }
@@ -1777,8 +1786,10 @@ public sealed class ContractReadModelTests
         }
     }
 
-    [Fact]
-    public async Task Delete_auction_returns_items_reward_and_active_bids_and_cancels_expiry()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Delete_auction_returns_escrow_only_when_no_bid_was_placed(bool hasBid)
     {
         var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL must name the assigned PostgreSQL lane");
@@ -1823,7 +1834,32 @@ public sealed class ContractReadModelTests
                 WalletAccountKey: 1000, Title: "Auction", Description: "", OutstandingLimit: 500,
                 Items: [new Eve.Services.Core.ContractOfferedItem(itemId, 1)], ContractType: 2, Collateral: 2000),
                 CancellationToken.None);
-            Assert.True(await writer.PlaceBidAsync(created.ContractId, 300, 301, 0, false, 1000, 1000, CancellationToken.None));
+            if (hasBid)
+            {
+                Assert.True(await writer.PlaceBidAsync(created.ContractId, 300, 301, 0, false, 1000, 1000, CancellationToken.None));
+                var escrowed = await itemStore.GetAsync(created.EscrowItemIds.Single(), CancellationToken.None);
+                Assert.NotNull(escrowed);
+                var error = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
+                    writer.DeleteContractAsync(created.ContractId, 100, 200, false, CancellationToken.None).AsTask());
+                Assert.Equal("ConContractNotOutstanding", error.Message);
+                var stillEscrowed = await itemStore.GetAsync(escrowed.Id, CancellationToken.None);
+                Assert.NotNull(stillEscrowed);
+                Assert.Equal((escrowed.OwnerId, escrowed.LocationId, escrowed.Flag),
+                    (stillEscrowed.OwnerId, stillEscrowed.LocationId, stillEscrowed.Flag));
+                Assert.Equal(975m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
+                Assert.Equal(0m, await wallets.AccountBalanceAsync(new WalletAccount(300), CancellationToken.None));
+                var pendingJobs = await scheduler.ListAsync(ContractExpiryJobs.JobKind, "pending", cancellationToken: CancellationToken.None);
+                Assert.Contains(pendingJobs, job => job.Key == created.ContractId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                await using var unchanged = source.CreateCommand($"""
+                    SELECT status = 0 AND reward_escrow = 25
+                        AND EXISTS (SELECT 1 FROM {contractsSchema}.contract_bids WHERE contract_id = $1 AND NOT is_refunded)
+                        AND NOT EXISTS (SELECT 1 FROM {walletSchema}.journal WHERE reference_id = $1 AND ref_type_id IN (64, 66))
+                    FROM {contractsSchema}.contract_records WHERE contract_id = $1
+                    """);
+                unchanged.Parameters.AddWithValue(created.ContractId);
+                Assert.True(await unchanged.ExecuteScalarAsync() is true);
+                return;
+            }
 
             Assert.True(await writer.DeleteContractAsync(created.ContractId, 100, 200, false, CancellationToken.None));
             Assert.True(await writer.DeleteContractAsync(created.ContractId, 100, 200, false, CancellationToken.None));

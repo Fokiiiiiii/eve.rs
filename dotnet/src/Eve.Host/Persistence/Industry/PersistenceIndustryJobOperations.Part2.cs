@@ -983,7 +983,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             request.Context.Actor.CharacterId, cancellationToken);
         if (facility is null)
             throw new IndustryJobUserErrorException(Validation.MissingFacility);
-        if (!facility.IsOnline)
+        // Finished Upwell jobs can still be delivered after their production service loses fuel.
+        if (!facility.IsOnline && (facility.StarbaseTowerId > 0 || facility.StationServices is not null))
             throw new IndustryJobUserErrorException(Validation.FacilityOffline);
         if (facility.SolarSystemId != request.SolarSystemId)
             throw new IndustryJobUserErrorException(Validation.InvalidFacility);

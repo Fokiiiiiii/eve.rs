@@ -54,6 +54,37 @@ public sealed class IndustryCorporationPersistenceTests
         Assert.Equal(director, Assert.IsType<long>(await completedBy.ExecuteScalarAsync()));
     }
 
+    [PgFact]
+    public async Task Losing_factory_manager_leaves_the_corporation_job_intact_for_an_authorized_member()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var director = await rig.Owner(10_000_000m);
+        var corporation = await rig.Corporation(director);
+        var installer = await rig.Member(corporation, FactoryManager | FactoryManufacturing | WalletDivisionOne);
+        await rig.Fund(corporation, 1_000_000m);
+        var blueprint = await rig.Give(corporation, Blueprint, 1, blueprint: true);
+        await rig.Give(corporation, Material, 86);
+        var job = await rig.InstallForCorporation(installer, corporation, blueprint, IndustryRules.Manufacturing);
+        await using (var roles = rig.Source.CreateCommand($"UPDATE {rig.CorporationSchema}.members SET roles = $1 WHERE character_id = $2"))
+        {
+            roles.Parameters.AddWithValue(FactoryManufacturing | WalletDivisionOne);
+            roles.Parameters.AddWithValue(installer);
+            Assert.Equal(1, await roles.ExecuteNonQueryAsync());
+        }
+
+        var cancel = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Cancel(installer, job, corporation));
+        Assert.Equal("IndustryJobAccessDenied", cancel.MessageKey);
+        Assert.Equal(1, (await rig.JobRow(job)).Status);
+        Assert.True((await rig.Blueprint(blueprint)).BlueprintLocked);
+
+        rig.Now += (ManufacturingTimeSeconds + 1) * 1000L;
+        var deliver = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Complete(installer, job, corporation));
+        Assert.Equal("IndustryJobAccessDenied", deliver.MessageKey);
+        await rig.Complete(director, job, corporation);
+        Assert.Equal(101, (await rig.JobRow(job)).Status);
+        Assert.False((await rig.Blueprint(blueprint)).BlueprintLocked);
+    }
+
     [Fact]
     public async Task A_director_installs_a_manufacturing_job_for_the_corporation_from_its_wallet()
     {

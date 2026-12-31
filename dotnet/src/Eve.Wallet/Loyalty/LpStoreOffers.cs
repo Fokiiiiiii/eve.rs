@@ -59,16 +59,24 @@ public sealed class LpStoreOfferStore
 
     internal async Task<IReadOnlyList<LpStoreOffer>> ReadOffersAsync(long corporationId, long? offerId, CancellationToken cancellationToken)
     {
-        // Both primary keys start with (corporation_id, offer_id). A purchase only visits the requested offer
-        // and its materials; a listing uses the same join and sees one consistent catalog snapshot.
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        return await ReadOffersAsync(connection, null, corporationId, offerId, cancellationToken);
+    }
+
+    internal async Task<IReadOnlyList<LpStoreOffer>> ReadOffersAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        long corporationId, long? offerId, CancellationToken cancellationToken)
+    {
+        // A purchase protects its offer from replacement until settlement. Requirements are replaced with their parent offer.
         var filter = offerId.HasValue ? "AND o.offer_id = $2" : "";
-        await using var command = _source.CreateCommand($"""
+        var rowLock = transaction is null ? "" : "FOR SHARE OF o";
+        await using var command = new NpgsqlCommand($"""
             SELECT o.offer_id, o.type_id, o.quantity, o.lp_cost, o.isk_cost, o.ak_cost, r.type_id, r.quantity
             FROM {_schema}.lp_store_offers o
             LEFT JOIN {_schema}.lp_store_offer_requirements r USING (corporation_id, offer_id)
             WHERE o.corporation_id = $1 {filter}
             ORDER BY o.offer_id, r.type_id
-            """);
+            {rowLock}
+            """, connection, transaction);
         command.Parameters.AddWithValue(corporationId);
         if (offerId.HasValue) command.Parameters.AddWithValue(offerId.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -245,6 +253,10 @@ public sealed class LpStoreOfferCache(LpStoreOfferStore store, EsiLpStoreOffers?
         await EnsureFreshAsync(corporationId, cancellationToken);
         return (await store.ReadOffersAsync(corporationId, offerId, cancellationToken)).SingleOrDefault();
     }
+
+    public async Task<LpStoreOffer?> GetLockedOfferAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long corporationId, long offerId, CancellationToken cancellationToken) =>
+        (await store.ReadOffersAsync(connection, transaction, corporationId, offerId, cancellationToken)).SingleOrDefault();
 
     private Task<bool> EnsureFreshAsync(long corporationId, CancellationToken cancellationToken)
     {

@@ -26,6 +26,15 @@ public sealed class OrbitalStore<T>(NpgsqlDataSource source, string schema, stri
 
     public T? Get(long itemId) => _all.GetValueOrDefault(itemId);
 
+    internal async Task<T?> ReadAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long itemId,
+        CancellationToken token)
+    {
+        var rowLock = transaction is null ? "" : " FOR SHARE";
+        await using var command = Sql.Command(connection, transaction,
+            Sql.In(schema, $"SELECT data::text FROM {{schema}}.{table} WHERE item_id = $1{rowLock}"), itemId);
+        return await command.ExecuteScalarAsync(token) is string json ? JsonSerializer.Deserialize<T>(json, Json) : null;
+    }
+
     public async Task LoadAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);

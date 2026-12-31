@@ -374,7 +374,19 @@ public sealed class ContractExpiryJobs(
         }
 
         if (contract.Type == 2)
-            return false;
+        {
+            // Finishing the auction remains a separate claim for each party.
+            if (!force)
+                return false;
+            if (contract.ExpiredFileTime <= nowFileTime)
+                return true;
+
+            await using var endAuction = new NpgsqlCommand(
+                $"UPDATE {_schema}.contract_records SET date_expired_filetime = $2 WHERE contract_id = $1", connection, transaction);
+            endAuction.Parameters.AddWithValue(contractId);
+            endAuction.Parameters.AddWithValue(nowFileTime - 1);
+            return await endAuction.ExecuteNonQueryAsync(cancellationToken) == 1;
+        }
 
         var issuerOwner = contract.CorporationIssued ? contract.IssuerCorporationId : contract.IssuerId;
         var escrowLocation = checked(EscrowLocationBase + contractId);

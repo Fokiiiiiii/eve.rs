@@ -10,3 +10,5 @@ public sealed record OrbitalSettings(
     bool AllowAlliance,
     bool AllowStandings,
     long? AccessGroupId);
+
+public sealed record SkyhookCustomsSite(long PlanetId, long SolarSystemId, long OwnerId, OrbitalSettings Settings);

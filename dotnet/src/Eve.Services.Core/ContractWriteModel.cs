@@ -49,6 +49,10 @@ public interface IContractWriteModel
         CreateItemExchangeRequest request,
         CancellationToken cancellationToken);
 
+    ValueTask<IReadOnlyList<CreatedContract>> CreateFittedShipContractsAsync(
+        CreateItemExchangeRequest request,
+        CancellationToken cancellationToken);
+
     ValueTask<AcceptedContract> AcceptContractAsync(long contractId, long characterId, long corporationId,
         long allianceId, bool acceptForCorporation, int acceptorWalletKey, long currentStationId,
         CancellationToken cancellationToken);

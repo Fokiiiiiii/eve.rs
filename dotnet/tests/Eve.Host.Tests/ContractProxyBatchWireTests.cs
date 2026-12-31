@@ -291,7 +291,7 @@ public partial class HostServerTests
     }
 
     [Fact]
-    public async Task Contract_missing_detail_and_keyval_multicontract_return_client_user_errors()
+    public async Task Contract_missing_detail_and_empty_fitted_ship_requests_return_client_user_errors()
     {
         var writer = new RecordingContractWriter();
         StartContractHost(writer, new RecordingContractReadModel());
@@ -472,6 +472,10 @@ public partial class HostServerTests
             CreatedRequest = request;
             return ValueTask.FromResult(new CreatedContract(6001, request.Items.Select(item => item.ItemId).ToArray()));
         }
+
+        public ValueTask<IReadOnlyList<CreatedContract>> CreateFittedShipContractsAsync(
+            CreateItemExchangeRequest request, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
 
         public ValueTask<AcceptedContract> AcceptContractAsync(long contractId, long characterId, long corporationId,
             long allianceId, bool acceptForCorporation, int acceptorWalletKey, long currentStationId,

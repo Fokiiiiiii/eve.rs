@@ -75,8 +75,6 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     private readonly EntityGates _restoreGates = new();
     /// <summary>The belts whose rocks are being seeded now (a second arrival does not seed the same belt twice). Whether a belt has rocks is read from the store.</summary>
     private readonly ConcurrentDictionary<(int SystemId, long BeltId), byte> _seedingBelts = new();
-    /// <summary>The belts whose gas cloud is being seeded now (a second arrival does not make a second cloud).</summary>
-    private readonly ConcurrentDictionary<(int SystemId, long BeltId), byte> _seedingClouds = new();
     private readonly ConcurrentDictionary<ulong, long> _cooldownUntil = new();
 
     /// <summary>The roll of a mining crystal's volatility (a number in 0 to 1, a hit at or under the chance): the host draws it, as EVE.js does.</summary>
@@ -186,6 +184,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     // ── opening ──────────────────────────────────────────────────────────────
 
+    public Func<long, CancellationToken, ValueTask<bool>>? IsActiveSkyhookCustomsAsync { get; set; }
+
     public async Task<Item?> OpenAsync(ClientSession session, long containerId, CancellationToken cancellationToken) =>
         (await OpenContainerAsync(session, containerId, "NotCloseEnoughToOpen", cancellationToken))?.Item;
 
@@ -244,8 +244,13 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             await RequireCorporateHangarAccessAsync(session, item, cancellationToken);
             return (item, false);
         }
+        var skyhook = item.TypeId == Customs.SkyhookTypeId;
+        if (skyhook && (IsActiveSkyhookCustomsAsync is not { } isActive || !await isActive(containerId, cancellationToken)))
+            return null;
+
+        var customs = type.GroupId == Customs.OfficeGroupId || skyhook;
         var groupName = _statics.GroupName(type.GroupId);
-        if (type.GroupId != CanGroup && type.GroupId != WreckGroup && type.GroupId != AnalysisBeaconGroup && type.GroupId != Customs.OfficeGroupId &&
+        if (type.GroupId != CanGroup && type.GroupId != WreckGroup && type.GroupId != AnalysisBeaconGroup && !customs &&
             type.GroupId is not 340 and not 448 and not 649 and not MissionContainerGroup &&
             !groupName.Equals("Biomass", StringComparison.OrdinalIgnoreCase) &&
             !IsStructureDropContainer(item))
@@ -253,7 +258,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         if (type.GroupId == AnalysisBeaconGroup && item.CustomInfo != "analysis_beacon_wreck"
             && !HasAnalysisBeaconLootAccess(item, session.CharacterId)) return null;
 
-        var args = type.GroupId == Customs.OfficeGroupId
+        var args = customs
             ? new[] { (double)containerId, (double)session.GetInt("shipid")!.Value }
             : [(double)containerId];
         if (await MeasureContainerAsync(session, args, cancellationToken) > OpenRange
@@ -542,7 +547,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
             return (await MoveControlTowerBayAsync(session, container, [itemId], shipId, toShip, destinationFlag, quantity, cancellationToken))[0];
         var maintenanceArray = IsPosShipMaintenanceArray(container);
-        var customs = container.TypeId == Customs.OfficeTypeId;
+        var customs = container.TypeId is Customs.OfficeTypeId or Customs.SkyhookTypeId;
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? theft = null;
         if (customs && !toShip)
             return null;
@@ -691,7 +696,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return (await MoveControlTowerBayAsync(session, container, itemIds, shipId, true, flag, quantity, cancellationToken)).Count > 0;
         if (IsPosShipMaintenanceArray(container))
             return null; // Stored hulls use the single-item move or launch and board operations.
-        var customs = container.TypeId == Customs.OfficeTypeId;
+        var customs = container.TypeId is Customs.OfficeTypeId or Customs.SkyhookTypeId;
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? theft = null;
         if (!customs)
         {
@@ -1219,7 +1224,7 @@ private void OnReceived(SimMessage message)
         }
         else if (message is SimArrived arrived)
         {
-            var pending = Task.WhenAll(SeedAsteroidBeltAsync(arrived), SeedGasCloudAsync(arrived));
+            var pending = SeedAsteroidBeltAsync(arrived);
             _space.Background(() => pending);
         }
         else if (message is SimStructureDamaged { Attack.State: 210 or 212 or 220 or 222 } damage)
@@ -1409,9 +1414,8 @@ private void OnReceived(SimMessage message)
                     }
                     if (type is not null && MiningTargets.IsMineable(_statics, type))
                     {
-                        // Natural belts are restored before the first SetState, including after scene eviction.
-                        if (stored.Quantity <= 0 || (!MiningTargets.IsGasCloud(_statics, type)
-                            && _space.BeltsOfSystem(system).Any(belt => belt.Id == item.LauncherId)))
+                        // Natural belt ores are restored before SetState. Gas belongs to resource sites.
+                        if (stored.Quantity <= 0 || _space.BeltsOfSystem(system).Any(belt => belt.Id == item.LauncherId))
                         {
                             continue;
                         }

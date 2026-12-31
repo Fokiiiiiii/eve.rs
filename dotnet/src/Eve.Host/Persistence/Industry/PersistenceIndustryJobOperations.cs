@@ -774,10 +774,10 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     {
         if (actor.CharacterId <= 0)
             return false;
-        if (actor.CharacterId == installerId)
-            return true;
+        if (ownerId == actor.CharacterId)
+            return actor.CharacterId == installerId;
         if (ownerId != actor.CorporationId)
-            return ownerId == actor.CharacterId && actor.CharacterId == installerId;
+            return false;
         var corporation = await _corporations.GetAsync(ownerId, cancellationToken);
         var member = await _corporations.MemberAsync(actor.CharacterId, cancellationToken);
         if (corporation is null || member is null || member.CorporationId != ownerId)

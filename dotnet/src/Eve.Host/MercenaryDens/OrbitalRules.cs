@@ -43,7 +43,7 @@ public sealed record Skyhook(
 /// </summary>
 public static class SkyhookRules
 {
-    public const int TypeId = 81080, GroupId = 4736, WreckTypeId = 83844;
+    public const int TypeId = Eve.Planets.Customs.SkyhookTypeId, GroupId = 4736, WreckTypeId = 83844;
     public const long ReinforceMs = 129_600_000;
     public const int DefaultExitHour = 12;
     public const long RepairMs = 900_000;

@@ -72,7 +72,8 @@ internal sealed partial class CharacterServicesComposition
         ]);
 
     async ValueTask<PersistenceIndustryJobOperations.IndustryFacility?> ResolveIndustryFacilityAsync(
-        long facilityId, long stationId, long solarSystemId, long characterId, CancellationToken token)
+        long facilityId, long stationId, long solarSystemId, long characterId, CancellationToken token,
+        bool includeOffline = false)
     {
         if (stations.Get(facilityId) is { } station)
         {
@@ -92,7 +93,7 @@ internal sealed partial class CharacterServicesComposition
             return null;
         if (await ReadIndustryStructureAsync(facilityId, token) is not { } structure)
             return null;
-        return await ResolveIndustryStructureFacilityAsync(facilityId, solarSystemId, characterId, structure, token);
+        return await ResolveIndustryStructureFacilityAsync(facilityId, solarSystemId, characterId, structure, token, includeOffline);
     }
 
     async ValueTask<JsonObject?> ReadIndustryStructureAsync(long facilityId, CancellationToken token)
@@ -1051,7 +1052,8 @@ internal sealed partial class CharacterServicesComposition
             return new PyList([]);
         var systemId = IndustryLong(structure["solarSystemID"]);
         var typeId = checked((int)IndustryLong(structure["typeID"]));
-        var resolved = await ResolveIndustryStructureFacilityAsync(facilityId, systemId, characterId, structure, token);
+        var resolved = await ResolveIndustryStructureFacilityAsync(facilityId, systemId, characterId, structure, token,
+            includeOffline: includeInventoryMapping);
         if (resolved is null)
             return new PyList([]);
         if (!corporate)
@@ -1358,7 +1360,9 @@ internal sealed partial class CharacterServicesComposition
         structureTimers.ChangeServiceDependentsAsync = industryReady.ChangeStructureServiceAsync;
         industryJobOperations = new PersistenceIndustryJobOperations(
             source, industrySchema, items, economyWallets, skills, sde, adjustedPrices, corporations,
-            foundations.Events, stations, ResolveIndustryFacilityAsync, industryCostIndexes,
+            foundations.Events, stations,
+            (facility, station, system, pilot, token) => ResolveIndustryFacilityAsync(facility, station, system, pilot, token, includeOffline: true),
+            industryCostIndexes,
             async (characterId, token) => (await characters.GetAsync(characterId, token)) is { } character ? (long?)character.SolarSystemId : null,
             industryReady, now, ResolveIndustryJobLocationsAsync, structureStore,
             clusterOptions.ExpertSystemsEnabled ? expertSystems : null, dogma);

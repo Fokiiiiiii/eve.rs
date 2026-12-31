@@ -183,6 +183,11 @@ public sealed class MoonExtractions
         var now = _scheduler.Now;
         if (e.ChunkAvailableMs > now)
             return FractureOutcome.NotReady;
+        if (e.NaturalDecayMs <= now)
+        {
+            await CompleteAsync(connection, transaction, e, Decayed, true, cancellationToken);
+            return FractureOutcome.NoExtraction;
+        }
         var fired = e with { State = "fracturing", FractureStartedMs = now, FractureCompleteMs = now + FractureMs };
         await _store.UpdateAsync(connection, transaction, fired, cancellationToken);
         await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(FractureJobKind, fired.FractureCompleteMs) { Key = KeyOf(e.ExtractionId), Payload = new ExtractionJob(e.ExtractionId) }, cancellationToken);

@@ -19,7 +19,8 @@ public sealed record ContractCreationInfo(
     IReadOnlyList<ContractOfferedItem> ItemList,
     int StartStationDivision,
     IReadOnlyList<ContractRequestedItem> RequestedTypes,
-    bool ForCorp)
+    bool ForCorp,
+    bool MultiContract = false)
 {
     public static ContractCreationInfo Parse(PyValue value)
     {
@@ -37,8 +38,6 @@ public sealed record ContractCreationInfo(
             PyDict dict => dict,
             _ => throw new ArgumentException("contract info must be a KeyVal or ContractStruct", nameof(value)),
         };
-        if (Flag(fields, "multiContract"))
-            throw new ArgumentException("multiContract creation is not supported", nameof(value));
         return new ContractCreationInfo(
             ContractType: checked((int)Integer(fields, "contractType")),
             IsPrivate: Flag(fields, "isPrivate"),
@@ -56,7 +55,8 @@ public sealed record ContractCreationInfo(
             StartStationDivision: checked((int)Integer(fields, "startStationDivision")),
             RequestedTypes: Pairs(fields, "requestItemTypeList")
                 .Select(pair => new ContractRequestedItem(checked((int)pair.Key), pair.Value)).ToArray(),
-            ForCorp: Flag(fields, "forCorp"));
+            ForCorp: Flag(fields, "forCorp"),
+            MultiContract: Flag(fields, "multiContract"));
     }
 
     private static PyDict ClientContractFields(PyTuple tuple)
@@ -71,11 +71,7 @@ public sealed record ContractCreationInfo(
         {
             throw new ArgumentException("ContractStruct must contain all V24 fields", nameof(tuple));
         }
-        if (tuple.Items[16] is PyBool { Value: true } or PyInt { Value: not 0 } or PyLong { Value: not 0 })
-        {
-            throw new ArgumentException("multiContract creation is not supported", nameof(tuple));
-        }
-        return new PyDict(names.Take(16)
+        return new PyDict(names
             .Select((name, index) => new KeyValuePair<PyValue, PyValue>(new PyStr(name), tuple.Items[index]))
             .ToArray());
     }

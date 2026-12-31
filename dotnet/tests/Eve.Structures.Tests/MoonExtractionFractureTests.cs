@@ -115,6 +115,27 @@ public class MoonExtractionFractureTests
 
 
     [PgFact]
+    public async Task Natural_decay_wins_when_the_pilot_fires_after_the_deadline_before_the_job_runs()
+    {
+        await using var rig = await Rig.Create();
+        var (_, watch, chunk) = await StartedChunk(rig, "past-due");
+        rig.Now = chunk.ChunkAvailableMs;
+        await rig.Tick();
+
+        rig.Now = chunk.NaturalDecayMs;
+        Assert.Equal(FractureOutcome.NoExtraction, await Fire(rig, watch));
+        await rig.Tick();
+        await rig.Tick();
+
+        var ended = (await Row(rig, watch, chunk.ExtractionId))!;
+        Assert.Equal(("completed", Decayed), (ended.State, ended.CompletedReason));
+        Assert.Equal(Decayed, Assert.Single(watch.Ended).Reason);
+        Assert.Empty(watch.FractureStarted);
+        var field = await rig.Scheduler.FindAsync(FieldDecayJobKind, $"extraction:{chunk.ExtractionId}");
+        Assert.Equal(rig.Now + FieldLifetimeMs, field!.RunAtMs);
+    }
+
+    [PgFact]
     public async Task Field_decay_uses_the_start_snapshot_after_restart_and_rig_rules_change()
     {
         await using var rig = await Rig.Create();

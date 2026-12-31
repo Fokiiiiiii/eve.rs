@@ -175,6 +175,10 @@ public sealed class IndustryReadyTests
         rig.Now++;
         await rig.RestartAndRunDueAsync();
         Assert.Equal(3, (await rig.JobRow(job)).Status);
+
+        rig.OfflineFacilityId = rig.Station.Id;
+        await SetService(false);
+        Assert.Equal(3, (await rig.JobRow(job)).Status);
         await rig.Complete(owner, job);
         Assert.Equal(101, (await rig.JobRow(job)).Status);
 

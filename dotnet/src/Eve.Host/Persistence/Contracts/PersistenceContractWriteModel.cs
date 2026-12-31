@@ -56,9 +56,21 @@ public sealed partial class PersistenceContractWriteModel(
 
     public async ValueTask<CreatedContract> CreateContractAsync(
         CreateItemExchangeRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        (await CreateContractsAsync(request, fittedShips: false, cancellationToken))[0];
+
+    public ValueTask<IReadOnlyList<CreatedContract>> CreateFittedShipContractsAsync(
+        CreateItemExchangeRequest request,
+        CancellationToken cancellationToken) =>
+        CreateContractsAsync(request, fittedShips: true, cancellationToken);
+
+    private async ValueTask<IReadOnlyList<CreatedContract>> CreateContractsAsync(
+        CreateItemExchangeRequest request, bool fittedShips, CancellationToken cancellationToken)
     {
         ContractCreationRules.ValidateItemExchangeTerms(request);
+        if (fittedShips && (request.ContractType != 1 || request.Items.Count == 0 || request.Reward != 0 ||
+            request.RequestedItems is { Count: > 0 } || request.Items.Any(item => item.Quantity != 1)))
+            throw new ArgumentException("Invalid fitted ship contract terms.", nameof(request));
         var ownerId = request.IsCorporationIssued ? request.IssuerCorporationId : request.IssuerCharacterId;
         var nowMs = nowUnixMs();
         var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
@@ -76,8 +88,30 @@ public sealed partial class PersistenceContractWriteModel(
             request.AssigneeId > 0 && request.AssigneeId == request.IssuerCorporationId;
         var counts = await PersistenceContractReadModel.CountOutstandingAsync(connection, transaction, _schema,
             ownerId, request.IsCorporationIssued, nowFileTime, cancellationToken);
-        if ((internalAssignment ? counts.Total : counts.External) >= request.OutstandingLimit)
-            throw new ContractUserErrorException("ConTooManyContractsMax", ("max", new Eve.Marshal.PyInt(request.OutstandingLimit)));
+        var count = fittedShips ? request.Items.Count : 1;
+        if (request.OutstandingLimit - (internalAssignment ? counts.Total : counts.External) < count)
+            throw new ContractUserErrorException("ConTooManyContractsMax", ("max", new PyInt(request.OutstandingLimit)));
+
+        var results = new List<CreatedContract>(count);
+        var settlements = new List<WalletSettlement?>(count * 4);
+        for (var index = 0; index < count; index++)
+        {
+            var contract = fittedShips ? request with { Items = [request.Items[index]] } : request;
+            results.Add(await StageContractAsync(connection, transaction, contract, fittedShips, ownerId, internalAssignment,
+                nowMs, nowFileTime, expiry, settlements, cancellationToken));
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        wallets.AnnounceSettlements([.. settlements]);
+        events?.Wake();
+        return results;
+    }
+
+    private async Task<CreatedContract> StageContractAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, CreateItemExchangeRequest request, bool fittedShip,
+        long ownerId, bool internalAssignment, long nowMs, long nowFileTime, long expiry,
+        List<WalletSettlement?> settlements, CancellationToken cancellationToken)
+    {
         long contractId;
         await using (var command = new NpgsqlCommand($"""
             INSERT INTO {_schema}.contract_records
@@ -152,6 +186,9 @@ public sealed partial class PersistenceContractWriteModel(
                     ownerId, request.StartStationId, division, Eve.Services.Inventory.CorporationHangarOperation.Take, cancellationToken);
                 if (canTakeOfficeItems != true) throw new ContractUserErrorException("ConNotInStation");
             }
+
+            if (fittedShip && (!item.Singleton || !await IsShipTypeAsync(connection, transaction, item.TypeId, cancellationToken)))
+                throw new ContractUserErrorException("ConMultiContractNotShip");
 
             Item moved;
             if (item.Singleton)
@@ -232,10 +269,21 @@ public sealed partial class PersistenceContractWriteModel(
                 request.Availability == 2 ? request.AssigneeId : 0,
                 request.Availability == 3 ? request.AssigneeId : 0,
                 "OnContractAssigned", contractId, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        wallets.AnnounceSettlements(rewardSettlement, brokerFeeSettlement, salesTaxSettlement, depositSettlement);
-        events?.Wake();
+        settlements.AddRange([rewardSettlement, brokerFeeSettlement, salesTaxSettlement, depositSettlement]);
         return new CreatedContract(contractId, escrowItemIds);
+    }
+
+    private async Task<bool> IsShipTypeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int typeId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"""
+            SELECT g.doc->>'categoryID' = '6'
+            FROM {_sdeSchema}.types t
+            JOIN {_sdeSchema}.groups g ON g.key = t.doc->>'groupID'
+            WHERE t.key = $1::text
+            """, connection, transaction);
+        command.Parameters.AddWithValue(typeId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     private async Task<long?> CourierCentiVolumeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
@@ -828,13 +876,13 @@ public sealed partial class PersistenceContractWriteModel(
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         short status, contractType;
-        long issuerId, issuerCorporationId, startStationId, wrapItemId, expired;
+        long issuerId, issuerCorporationId, startStationId, wrapItemId;
         bool corporationIssued;
         decimal rewardEscrow;
         int issuerWalletKey, issuerItemFlag;
         await using (var command = new NpgsqlCommand($"""
             SELECT status, contract_type, issuer_id, issuer_corporation_id, is_corporation_issued,
-                   start_station_id, plastic_wrap_item_id, reward_escrow, issuer_wallet_account_key, issuer_item_flag, date_expired_filetime
+                   start_station_id, plastic_wrap_item_id, reward_escrow, issuer_wallet_account_key, issuer_item_flag
             FROM {_schema}.contract_records WHERE contract_id = $1 FOR UPDATE
             """, connection, transaction))
         {
@@ -844,7 +892,7 @@ public sealed partial class PersistenceContractWriteModel(
             status = reader.GetInt16(0); contractType = reader.GetInt16(1); issuerId = reader.GetInt64(2);
             issuerCorporationId = reader.GetInt64(3); corporationIssued = reader.GetBoolean(4);
             startStationId = reader.GetInt64(5); wrapItemId = reader.GetInt64(6); rewardEscrow = reader.GetDecimal(7);
-            issuerWalletKey = reader.GetInt32(8); issuerItemFlag = reader.GetInt32(9); expired = reader.GetInt64(10);
+            issuerWalletKey = reader.GetInt32(8); issuerItemFlag = reader.GetInt32(9);
         }
         var issuerOwner = corporationIssued ? issuerCorporationId : issuerId;
         if (corporationIssued ? corporationId != issuerCorporationId || !hasCorpContractManager : characterId != issuerId)
@@ -856,34 +904,18 @@ public sealed partial class PersistenceContractWriteModel(
         }
         if (status is not (0 or 6)) throw new ContractUserErrorException("ConContractNotOutstanding");
 
-        var settlements = new List<WalletSettlement>();
-        var bids = new List<(long BidId, long BidderId, decimal Amount, bool IsCorporation, int WalletKey)>();
         if (contractType == 2)
         {
             await using var command = new NpgsqlCommand($"""
-                SELECT bid_id, bidder_id, amount, bidder_is_corporation, wallet_account_key
-                FROM {_schema}.contract_bids WHERE contract_id = $1 AND NOT is_refunded ORDER BY bid_id FOR UPDATE
+                SELECT EXISTS (SELECT 1 FROM {_schema}.contract_bids WHERE contract_id = $1)
                 """, connection, transaction);
             command.Parameters.AddWithValue(contractId);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-                bids.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetDecimal(2), reader.GetBoolean(3), reader.GetInt32(4)));
+            if (await command.ExecuteScalarAsync(cancellationToken) is true)
+                throw new ContractUserErrorException("ConContractNotOutstanding");
         }
         var nowMs = nowUnixMs();
         var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
-        if (bids.Count > 0 && expired <= nowFileTime)
-            throw new ContractUserErrorException("ConContractNotOutstanding");
-        foreach (var bid in bids)
-        {
-            settlements.Add(await wallets.AdjustAsync(connection, transaction,
-                new WalletAccount(bid.BidderId, bid.IsCorporation ? bid.WalletKey : 1000), bid.Amount,
-                issuerOwner, ContractAuctionBidRefundRef, "Contract auction bid returned on deletion", nowMs,
-                $"contract:{contractId}:delete:bid:{bid.BidId}:refund", $"contract:{contractId}", cancellationToken,
-                referenceId: contractId));
-            await using var refunded = new NpgsqlCommand($"UPDATE {_schema}.contract_bids SET is_refunded = true WHERE bid_id = $1", connection, transaction);
-            refunded.Parameters.AddWithValue(bid.BidId);
-            await refunded.ExecuteNonQueryAsync(cancellationToken);
-        }
+        var settlements = new List<WalletSettlement>();
 
         var offered = new List<long>();
         await using (var command = new NpgsqlCommand($"SELECT item_id FROM {_schema}.contract_items WHERE contract_id = $1 AND in_crate ORDER BY item_id", connection, transaction))

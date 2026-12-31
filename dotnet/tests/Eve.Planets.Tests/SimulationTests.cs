@@ -50,15 +50,43 @@ public class SimulationTests
         Assert.Equal(hours, PlanetRules.CycleHours(length));
 
     [Fact]
-    public void A_chain_moves_extracted_commodities_into_storage()
+    public void A_colony_routes_four_extractor_cycles_and_transfers_the_stored_commodities()
     {
+        const int resource = TestCatalog.AqueousLiquids;
         var colony = Fixtures.Chain();
         var pin = colony.Pins[3];
+        var storage = colony.Pins[2];
+        colony.ApplyCommands([
+            new UpgradeCommandCenterCommand(1, 5),
+            new CreatePinCommand(5, TestCatalog.Launchpad, 0.5, 1.03),
+            new CreateLinkCommand(2, 5, TestCatalog.Link, 0),
+        ], Fixtures.Ctx());
+
+        // With base 9 and 15-minute cycles, the four bar heights using decay 0.012 and noise 0.8
+        // are 9.418, 8.841, 8.738 and 8.637. The extractor outputs 33 units before routing.
         Assert.Equal(9, pin.QtyPerCycle);
-        colony.CreateRoute(100, [3, 2], TestCatalog.AqueousLiquids, 3);
-        colony.RunTo(Fixtures.Now + 2 * PlanetRules.Hour);
-        Assert.True(colony.Pins[2].Contents.GetValueOrDefault(TestCatalog.AqueousLiquids) > 0);
-        Assert.Equal(2 * PlanetRules.Hour + Fixtures.Now, colony.CurrentSimTime);
+        Assert.Equal(new long[] { 9, 8, 8, 8 }, Enumerable.Range(1, 4).Select(cycle =>
+            PlanetRules.EcuOutput(Fixtures.Now + cycle * 15 * PlanetRules.Min, 9, 15 * PlanetRules.Min, Fixtures.Now, 0.012, 0.8)));
+
+        // A 12,000 m³ store can hold 2,400,000 units at 0.005 m³ each. The route moves
+        // three on the first cycle, two on the second and zero on the last two.
+        storage.Contents[resource] = 2_399_995;
+        colony.CreateRoute(100, [3, 2], resource, 3);
+        colony.RunTo(Fixtures.Now + 15 * PlanetRules.Min + 1);
+        Assert.Equal(2_399_998, storage.Contents[resource]);
+        colony.RunTo(Fixtures.Now + PlanetRules.Hour + 1);
+        Assert.Equal(2_400_000, storage.Contents[resource]);
+
+        // 1,000 units take 5 m³. At 1,250 m³/hour, the transfer takes the five-minute minimum.
+        var (time, sourceReady) = colony.ExpeditedTransfer([2, 5], new Dictionary<int, long> { [resource] = 1000 });
+        Assert.Equal(5 * PlanetRules.Min, sourceReady - time);
+        Assert.Equal(2_399_000, storage.Contents[resource]);
+
+        colony.ImportToLaunchpad(5, resource, 100);
+        colony.ExportFromLaunchpad(5, resource, 20);
+        Assert.Equal(1080, colony.Pins[5].Contents[resource]);
+        Assert.Equal((25d, 10d), Customs.Taxes(colony.Catalog, TestCatalog.Launchpad,
+            new Dictionary<int, long> { [resource] = 100 }, new Dictionary<int, long> { [resource] = 20 }, 0.10));
     }
 
     [Fact]

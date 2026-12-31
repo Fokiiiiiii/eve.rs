@@ -1,3 +1,5 @@
+using Eve.Hacking;
+
 namespace Eve.Services.Space;
 
 public sealed record HackableTarget(long ItemId, long SolarSystemId, int Difficulty, bool Relic, int TypeId = 0)
@@ -5,6 +7,7 @@ public sealed record HackableTarget(long ItemId, long SolarSystemId, int Difficu
     public long VoidInstanceId { get; init; }
     public long HomefrontInstanceId { get; init; }
     public long PreviousHackUntilMs { get; init; }
+    public HackingBoardPreset Preset { get; init; }
 }
 
 /// <summary>One settled loot stack the client reveals on the hacking core.</summary>

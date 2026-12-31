@@ -163,14 +163,26 @@ public class CynoJumpHostTests
         Assert.Equal(SimCommands.CynoJump, spool.Code);
         Assert.Equal(new double[] { Field, Destination, Spool, 0.95 }, spool.Args.ToArray());
         Assert.IsType<PyTuple>(answer);
-        var queue = Assert.Single(Events.Of(session, clear: false), entry => entry.Name == "OnJumpQueueUpdate");
-        Assert.Equal(new PyInt(480), queue.Args[4]);
+        var departure = Events.Of(session, clear: false)
+            .Where(entry => entry.Name is "OnItemChange" or "OnJumpQueueUpdate").ToArray();
+        Assert.Equal(new PyInt(480), Assert.Single(departure, entry => entry.Name == "OnJumpQueueUpdate").Args[4]);
+        Assert.DoesNotContain(departure, entry => entry.Name == "OnItemChange");
         // one light year: 3 000 units of helium (the hull's 868), and the fatigue and the cooldown of two steps
         Assert.Equal(47_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
-        var state = await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(character.CharacterId);
+        var fatigue = new PgJumpFatigueStore(rig.Source, rig.SpaceSchema);
+        Assert.Equal(JumpFatigueState.None, await fatigue.GetAsync(character.CharacterId));
+        Assert.DoesNotContain(Events.Of(session), entry => entry.Name == "OnJumpTimersUpdated");
+
+        rig.Now += Spool;
+        rig.Sim.Say(new SimJumped((ulong)session.SessionId, Origin, 0, Destination, 0));
+        await rig.Space.QuiesceAsync();
+
+        Assert.Equal(Destination, session.GetInt("solarsystemid"));
+        var state = await fatigue.GetAsync(character.CharacterId);
         Assert.Equal((rig.Now + 20 * Minute, rig.Now + 2 * Minute), (state.FatigueUntilMs, state.CooldownUntilMs));
-        // the jumping pilot's client is told its jump timers as the GetTimers tuple: the activation, the fatigue, and when they were written (FILETIMEs)
-        var timers = Assert.Single(Events.Of(session), timer => timer.Name == "OnJumpTimersUpdated");
+        var notices = Events.Of(session).Where(entry => entry.Name is "OnItemChange" or "OnJumpTimersUpdated").ToArray();
+        Assert.Equal(["OnItemChange", "OnItemChange", "OnJumpTimersUpdated"], notices.Select(entry => entry.Name));
+        var timers = Assert.Single(notices, entry => entry.Name == "OnJumpTimersUpdated");
         Assert.Equal("clientID", timers.IdType);
         Assert.Equal(new PyValue[]
         {
@@ -397,7 +409,7 @@ public class CynoJumpHostTests
     }
 
     [PgFact]
-    public async Task A_refunded_jump_clears_the_online_pilots_cached_timers()
+    public async Task A_refunded_spool_leaves_the_online_pilots_timers_unchanged()
     {
         await using var rig = await Rig.CreateAsync();
         var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000);
@@ -405,15 +417,13 @@ public class CynoJumpHostTests
         await LightAsync(rig, Field, character.CharacterId, ship);
         var drive = Drive(rig, id => id == character.CharacterId ? session : null);
         await drive.JumpToFieldAsync(session, Field, character.CharacterId, Destination, oid, CancellationToken.None);
-        Assert.Single(Events.Of(session), entry => entry.Name == "OnJumpTimersUpdated");
+        Assert.DoesNotContain(Events.Of(session), entry => entry.Name == "OnJumpTimersUpdated");
 
         rig.Now += Spool + SpaceJumpDrive.SpoolGraceMs + 1;
         await drive.SweepAsync();
         await drive.SweepAsync();
 
-        var restored = Assert.Single(Events.Of(session), entry => entry.Name == "OnJumpTimersUpdated");
-        Assert.Same(PyNone.Instance, restored.Args[0]);
-        Assert.Same(PyNone.Instance, restored.Args[1]);
+        Assert.DoesNotContain(Events.Of(session), entry => entry.Name == "OnJumpTimersUpdated");
         Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
     }
 
@@ -1330,9 +1340,11 @@ public class CynoJumpHostTests
 
         await Conduits(rig, passengerCharacter.CharacterId, passengerSession).GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None);
 
-        // the passenger's client is told its own timers, as the debit wrote them for the passenger, and once only
         var passengerState = await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(passengerCharacter.CharacterId);
-        var timers = Assert.Single(Events.Of(passengerSession), timer => timer.Name == "OnJumpTimersUpdated");
+        var notices = Events.Of(passengerSession)
+            .Where(entry => entry.Name is "OnJumpTimersUpdated" or "OnGroupJumpedPassenger").ToArray();
+        Assert.Equal(["OnJumpTimersUpdated", "OnGroupJumpedPassenger"], notices.Select(entry => entry.Name));
+        var timers = notices[0];
         Assert.Equal("clientID", timers.IdType);
         Assert.Equal(new PyValue[]
         {

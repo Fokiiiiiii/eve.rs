@@ -314,7 +314,7 @@ impl Scene {
         let audience = self.structure_audience();
         let mut out = self.break_structure_tethers(structure_id, at);
         if let Some(controller) = self.controller_of_structure(structure_id) {
-            out.extend(self.release_structure_fighters(controller, false, at));
+            out.extend(self.release_fighters(controller, false, at));
             if let Some(released) = self.release_controlled_structure(controller, structure_id, at) {
                 out.extend(released);
             }
@@ -393,7 +393,7 @@ impl Scene {
         let change = payload::structure_slim_change(stamp, system, index);
         let mut out: Vec<_> = Self::broadcast_body_change(self.structure_audience(), change);
         if power_lost && let Some(controller) = self.controller_of_structure(structure_id) {
-            out.extend(self.release_structure_fighters(controller, true, at));
+            out.extend(self.release_fighters(controller, true, at));
         }
         if restored && let Some(subject) = self.subject(structure_id, at) {
             out.extend(self.announce_damage_state(&subject, at));

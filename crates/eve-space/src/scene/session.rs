@@ -304,7 +304,7 @@ impl Scene {
         if self.controlled_structure_id(session) != Some(structure_id) {
             return Vec::new();
         }
-        let mut out = self.release_structure_fighters(session, true, now);
+        let mut out = self.release_fighters(session, true, now);
         out.extend(self.settle_modules(now));
         self.with_controlled_structure_modules(now, |scene| {
             let held = scene.pilots.get(&session).map(|pilot| pilot.targeting.clone()).unwrap_or_default();
@@ -480,6 +480,7 @@ impl Scene {
             return Vec::new();
         }
         self.settle_all(now);
+        self.take_in_view(session);
         self.snapshot_asteroid_view(session);
         let stamp = self.next_stamp(now);
         let ships = self.ships_in_view(session);

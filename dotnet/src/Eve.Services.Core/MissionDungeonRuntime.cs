@@ -350,7 +350,7 @@ public sealed class MissionDungeonRuntime(
     /// A completed kill dungeon records the objective; the agent must still be visited to claim the reward.
     /// </summary>
     public async Task OnDungeonOutcomeAsync(string outcome, long owner, string definition, long instanceId, CancellationToken cancellationToken = default, string? missionKey = null,
-        long? legacyStartedAt = null)
+        long? legacyStartedAt = null, bool objectiveFromContainer = false)
     {
         if (!definition.StartsWith(DefinitionPrefix, StringComparison.Ordinal) ||
             !long.TryParse(definition.AsSpan(DefinitionPrefix.Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var dungeonId))
@@ -374,7 +374,7 @@ public sealed class MissionDungeonRuntime(
 
         if (outcome == "completed")
         {
-            if (FetchOf(record.Content.MissionId) is { } fetch)
+            if (!objectiveFromContainer && FetchOf(record.Content.MissionId) is { } fetch)
             {
 
 

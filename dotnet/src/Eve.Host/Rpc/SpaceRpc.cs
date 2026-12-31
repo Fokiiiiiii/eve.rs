@@ -64,7 +64,7 @@ internal sealed partial class CharacterServicesComposition
             : homefront is { } operations && spaceSessions?.HomefrontSystemOf(containerId) is { } system
             ? operations.FindNodeAsync(system, containerId, cancellationToken)
             : spaceSessions?.HackableContainers is { } hacks
-            ? hacks.FindAsync(containerId, cancellationToken)
+            ? hacks.FindAsync(containerId, cancellationToken, characterId)
             : ValueTask.FromResult<HackableTarget?>(null);
         hackingSite.Reserve = async (session, target, reservationId, cancellationToken) =>
         {

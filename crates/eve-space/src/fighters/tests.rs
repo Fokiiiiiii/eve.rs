@@ -373,6 +373,76 @@ fn a_recalled_squadron_lands_when_it_is_within_reach_of_its_ship_and_the_host_is
 }
 
 #[test]
+fn a_squadron_warps_back_on_recall_and_is_abandoned_when_its_carrier_dies() {
+    let (mut scene, fighter, _) = launched();
+    let position = scene.pilots[&PLAYER].ship.position;
+    let ship = &mut scene.pilots.get_mut(&fighter).unwrap().ship;
+    ship.position = eve_destiny::Vec3::new(position.x + 1_000_000.0, position.y, position.z);
+    ship.velocity = eve_destiny::Vec3::ZERO;
+
+    let recall = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Recall, LATER);
+    assert_eq!(results_of(&recall), [(SQUADRON_SHIP, None)]);
+    let told = run(&mut scene, LATER + SECOND, 30);
+
+    assert!(
+        told.iter()
+            .any(|out| matches!(out, Out::FighterLanded { session: PLAYER, fighter_id: SQUADRON_SHIP }))
+    );
+    assert!(!told.iter().any(|out| matches!(out, Out::FighterReleased { .. })));
+    assert!(scene.session_of(SQUADRON_SHIP).is_none());
+
+    let now = LATER + 32 * SECOND;
+    let (fighter, _) = scene.launch_fighter(PLAYER, squadron(), 1_200, 0.5, 6, now).unwrap();
+    let told = scene.destroy(PLAYER, None, now);
+    let release = told
+        .iter()
+        .position(|out| {
+            matches!(out, Out::FighterReleased { session: PLAYER, fighter_id: SQUADRON_SHIP, .. })
+        })
+        .expect("the fighter is abandoned during destruction");
+    let death = told
+        .iter()
+        .position(|out| matches!(out, Out::Destroyed { session: PLAYER, .. }))
+        .expect("the carrier is destroyed");
+    assert!(release < death);
+    assert_eq!(scene.controller_of_drone(fighter), Some(0));
+}
+
+#[test]
+fn carrier_warp_preserves_control_but_dock_and_jump_release_the_squadron() {
+    use crate::scene::Departure;
+
+    let (mut scene, fighter, _) = launched();
+    let mut destination = scene.pilots[&PLAYER].ship.position;
+    destination.x += crate::warp::ONE_AU;
+    scene.command(PLAYER, Command::WarpToPoint { destination, range: 0.0 }, LATER);
+    let mut at = LATER;
+    for _ in 0..15 {
+        at += SECOND;
+        scene.poll(at);
+        if scene.pilots[&PLAYER].flight.as_ref().is_some_and(|flight| flight.is_warping()) {
+            break;
+        }
+    }
+    assert!(scene.pilots[&PLAYER].flight.as_ref().is_some_and(|flight| flight.is_warping()));
+    assert_eq!(scene.controller_of_drone(fighter), Some(PLAYER));
+    let mut next = squadron();
+    next.ship_id += 1;
+    assert!(matches!(scene.launch_fighter(PLAYER, next, 1_200, 0.5, 6, at), Err("IN_WARP")));
+
+    for departure in [Departure::Docked, Departure::Jumped] {
+        let (mut scene, fighter, _) = launched();
+        let told = scene.leave(PLAYER, departure, LATER + SECOND).unwrap();
+        assert_eq!(scene.controller_of_drone(fighter), Some(0));
+        assert!(told.iter().any(|out| matches!(
+            out,
+            Out::FighterReleased { session: PLAYER, fighter_id: SQUADRON_SHIP, .. }
+        )));
+        assert!(!told.iter().any(|out| matches!(out, Out::FighterLanded { .. })));
+    }
+}
+
+#[test]
 fn a_squadron_sent_to_a_point_flies_there_and_is_told_the_point_as_the_reference_does() {
     let (mut scene, squadron, _) = launched();
     scene.poll(LATER + SECOND);

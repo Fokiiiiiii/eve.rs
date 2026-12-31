@@ -19,6 +19,24 @@ public sealed class HackingBoardTests
     }
 
     [Theory]
+    [InlineData(HackingBoardPreset.DataTraining, 10)]
+    [InlineData(HackingBoardPreset.GuardedTraining, 20)]
+    public void Authored_training_profiles_override_the_normal_tier(HackingBoardPreset preset, int coherence)
+    {
+        var board = HackingBoard.Generate(4, 123, preset);
+        Assert.Equal((6, 5), (board.Columns, board.Rows));
+        var core = Assert.Single(board.Tiles.Values, tile => tile.Type == HackingWire.TypeCore);
+        Assert.Equal((coherence, 10), (core.Coherence, core.Strength));
+        var defenses = board.Tiles.Values.Where(tile => tile.Type == HackingWire.TypeDefenseSoftware);
+        if (preset == HackingBoardPreset.DataTraining)
+            Assert.Empty(defenses);
+        else
+            Assert.All(defenses, tile => Assert.Equal((HackingWire.SubtypeDsFirewall, 20, 10), (tile.Subtype, tile.Coherence, tile.Strength)));
+        Assert.All(board.Tiles.Values.Where(tile => tile.Type == HackingWire.TypeDataCache),
+            tile => Assert.Equal((HackingWire.TypeUtilityElementTile, HackingWire.SubtypeUeSelfRepair), tile.Contents!.Value));
+    }
+
+    [Theory]
     [InlineData(0, 8, 8, 50, 10, 11)]
     [InlineData(1, 8, 8, 50, 10, 11)]
     [InlineData(2, 8, 8, 70, 10, 11)]

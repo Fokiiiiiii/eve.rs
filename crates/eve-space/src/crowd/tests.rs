@@ -862,6 +862,27 @@ fn set_state_preserves_slim_group_order_and_omits_objects_outside_the_view() {
 }
 
 #[test]
+fn a_state_refresh_uses_the_current_grid_before_the_next_visibility_poll() {
+    let mut scene = both();
+    assert!(scene.sees_ship(A, B));
+    let now = NOON + SECOND;
+    let here = scene.pilots[&A].ship.position;
+    scene.pilots.get_mut(&B).unwrap().ship.position =
+        Vec3::new(here.x + crate::visibility::GRID_BOX * 3.0, here.y, here.z);
+    let first = scene.update_state(A, now);
+    let snapshot = first.iter().find(|out| names(out) == ["SetState"]).unwrap();
+    let other = crate::slim::ship_object(&scene.pilots[&B].ship);
+    assert!(!state_slims(snapshot).contains(&other));
+    assert!(!scene.sees_ship(A, B));
+
+    scene.pilots.get_mut(&B).unwrap().ship.position = Vec3::new(here.x + 2_000.0, here.y, here.z);
+    let second = scene.update_state(A, now);
+    let snapshot = second.iter().find(|out| names(out) == ["SetState"]).unwrap();
+    assert!(state_slims(snapshot).contains(&other));
+    assert!(scene.sees_ship(A, B));
+}
+
+#[test]
 fn an_order_is_told_to_the_pilot_and_to_the_watcher_at_one_stamp() {
     let mut scene = both();
     let out = scene.command(B, Command::SetSpeedFraction(0.5), NOON + 2 * SECOND);

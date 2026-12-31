@@ -645,6 +645,7 @@ internal sealed partial class CharacterServicesComposition
         var missionExpiry = new AgentMissionExpiryJobs(agentMissionStore, foundations.Scheduler, foundations.Events, notificationMailbox!);
         missionExpiry.Register();
         await missionExpiry.RestoreAsync(missionId => agentMissionStatic.Mission(missionId)?.ExpirationMinutes);
+        foundations.Events.Subscribe("mission.hacking-loot", [SiteContainerTopics.Cleared], CompleteHackingDungeonAsync);
         foreach (var (topic, outcome) in new[] { ("content.dungeon.completed", "completed"), ("content.dungeon.failed", "failed"),
                      ("content.dungeon.abandoned", "abandoned"), ("content.dungeon.expired", "expired") })
         {
@@ -937,8 +938,13 @@ internal sealed partial class CharacterServicesComposition
             data.TryGetProperty("usesMissionDelivery", out var usesDelivery) && usesDelivery.ValueKind == JsonValueKind.True &&
             data.TryGetProperty("solarSystemId", out var system) && system.TryGetInt32(out var solarSystemId))
             await RemoveEpicDeliveryContainerAsync(context, instanceId, owner, solarSystemId, token);
+        var hackingObjective = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("hasHackingObjective", out var hacking) &&
+            hacking.ValueKind == JsonValueKind.True;
+        if (hackingObjective)
+            await RemoveHackingContainersAsync(context, instanceId, owner, token);
         if (!recovered)
-            await runtime.OnDungeonOutcomeAsync(outcome, owner, definitionElement.GetString()!, instanceId, token, missionKey, legacyStartedAt);
+            await runtime.OnDungeonOutcomeAsync(outcome, owner, definitionElement.GetString()!, instanceId, token, missionKey, legacyStartedAt,
+                objectiveFromContainer: hackingObjective);
     }
 
     /// <summary>How long the pocket of a mission without an expiry lasts.</summary>
@@ -958,6 +964,7 @@ internal sealed partial class CharacterServicesComposition
         var position = await spaceSessions.PositionOfAsync(session, shipId.Value, cancellationToken);
         if (position is not { } at) return "the pilot's position is not known";
         var delivery = mission.ContainerDelivered ? null : agentMissionStatic.ContainerDelivery(mission.Content.MissionId);
+        var hack = HackingObjective(dungeonId, agentMissionStatic.Mission(mission.Content.MissionId)?.Kill?.ObjectiveTypeId);
         if (delivery is not null && mission.DungeonInstanceId is { } legacy)
         {
             if (mission.DeliveryContainerId is not null || !await RecoverLegacyDeliveryPocketAsync(mission, legacy, cancellationToken))
@@ -971,10 +978,13 @@ internal sealed partial class CharacterServicesComposition
             origin, dungeonId, lifetime, cancellationToken,
             delivery is null ? null : (connection, transaction, instanceId, token) =>
                 BindEpicDeliveryDungeonAsync(connection, transaction, instanceId, mission, delivery, token),
-            delivery?.HasFetchObjective);
+            delivery?.HasFetchObjective, hack is null ? null : (connection, transaction, instanceId, token) =>
+                BindHackingDungeonAsync(connection, transaction, instanceId, mission, hack, token));
         if (!start.Started) return start.Refusal ?? "the dungeon did not start";
         if (delivery is not null && spaceContainers is { } containers && start.InstanceId is { } id)
             await containers.RestoreSiteResourcesAsync(solarSystemId, [id]);
+        if (hack is not null && spaceContainers is { } placement && start.InstanceId is { } pocket)
+            await placement.RestoreSiteContainersAsync(solarSystemId, pocket, cancellationToken);
         // the client keeps the journal it read at the acceptance, which had no place to warp to yet
         session.SendNotification("OnAgentMissionChange", "clientID", new PyStr("dungeon_moved"), new PyInt(mission.AgentId));
         return null;
@@ -985,10 +995,11 @@ internal sealed partial class CharacterServicesComposition
         Eve.Agents.AgentMissionRecord mission, int solarSystemId, double[] origin, long dungeonId,
         TimeSpan lifetime, CancellationToken cancellationToken,
         Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<bool>>? bindDelivery = null,
-        bool? deliveryBeforeCombat = null) =>
+        bool? deliveryBeforeCombat = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<bool>>? bindHack = null) =>
         director.StartAsync(mission.CharacterId, solarSystemId, origin, dungeonId, cancellationToken, mission.MissionKey,
-            bindDelivery ?? ((connection, transaction, instanceId, token) => store.BindDungeonAsync(connection, transaction, mission, instanceId, token)),
-            lifetime, deliveryBeforeCombat: deliveryBeforeCombat);
+            bindDelivery ?? bindHack ?? ((connection, transaction, instanceId, token) => store.BindDungeonAsync(connection, transaction, mission, instanceId, token)),
+            lifetime, deliveryBeforeCombat: deliveryBeforeCombat, hasHackingObjective: bindHack is not null);
 
     /// <summary>
     /// A mission's completion, its consumed objective items and its standings in one transaction (the mission store, the items and the relations

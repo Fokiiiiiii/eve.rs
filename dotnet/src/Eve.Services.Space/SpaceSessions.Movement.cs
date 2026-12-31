@@ -631,6 +631,7 @@ public sealed partial class SpaceSessions
             var arrivedAt = _nowUnixMs();
             var fleetBridgeArrival = jumped.FromGate == 0 ? pilot.FleetBridgeArrival : null;
             var bridgeRejected = false;
+            JumpFatigueState? driveTimers = null;
             async Task<bool> SettleGateAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, CancellationToken token)
             {
                 if (fleetBridgeArrival is { } arrival && !await arrival.Check(token))
@@ -663,6 +664,13 @@ public sealed partial class SpaceSessions
                 if (structureJump?.SourceId == jumped.FromGate && structureJump.Complete is { } complete &&
                     !await complete(connection, transaction, token))
                     return false;
+                if (jumped.FromGate == 0 && pilot.DriveJump is { } drive && pilot.DriveFatigue is { } driveFatigue)
+                {
+                    var (fatigueMs, cooldownMs) = JumpDriveRules.AfterJump(
+                        Math.Max(0, drive.Spool.Prior.FatigueUntilMs - arrivedAt), driveFatigue.Distance);
+                    driveTimers = new JumpFatigueState(arrivedAt + fatigueMs, arrivedAt + cooldownMs, arrivedAt);
+                    await driveFatigue.Store.SaveAsync(connection, transaction, pilot.CharacterId, driveTimers, token);
+                }
                 if (TimedActions is { } scheduler)
                     await Gates.EmanationLocks.RecordJumpAsync(scheduler, connection, transaction, pilot.CharacterId,
                         jumped.FromSystem, jumped.ToSystem, inspectContraband ? jumped.ToGate : 0, arrivedAt, token);
@@ -707,6 +715,8 @@ public sealed partial class SpaceSessions
                     { CynoArrival = pilot.CynoJumpPending };
                     if (!_pilots.TryUpdate((ulong)session.SessionId, arrived, pilot))
                         return false;
+                    if (jumped.FromGate == 0)
+                        Interlocked.Exchange(ref pilot.DriveFuelChange, null)?.Invoke();
                     pilot.End();
                     if (jumpCloak)
                         ArmProtection(arrived, _jumpCloak);
@@ -746,6 +756,8 @@ public sealed partial class SpaceSessions
                         ("constellationid", new PyInt(moved.Character.ConstellationId)),
                         ("regionid", new PyInt(moved.Character.RegionId)),
                         ("locationid", system));
+                    if (driveTimers is not null)
+                        SpaceBridges.SendJumpTimers(session, driveTimers, arrivedAt);
                     if (activated is not null)
                         EmanationLockChanged?.Invoke(pilot.CharacterId, activated, true);
                     await ReplayProbesAsync(session);

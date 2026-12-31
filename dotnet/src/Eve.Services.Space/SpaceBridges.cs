@@ -402,8 +402,19 @@ public sealed class SpaceBridges(
 
     internal void SendFuelChanges(long characterId, IReadOnlyList<ItemChanged> changes)
     {
-        if (sessionOf?.Invoke(characterId) is not { } session)
-            return;
+        if (sessionOf?.Invoke(characterId) is { } session)
+            SendFuelChanges(session, changes, statics, log);
+    }
+
+    internal static void SendFuelChanges(ClientSession session, IReadOnlyList<ItemChanged> changes, DogmaStatic statics, Action<string>? log)
+    {
+        ItemRow FuelRow(Item item)
+        {
+            var type = statics.Type(item.TypeId);
+            return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
+                item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+        }
+
         try
         {
             foreach (var change in changes)
@@ -411,15 +422,8 @@ public sealed class SpaceBridges(
         }
         catch (Exception error)
         {
-            log?.Invoke($"the bridge fuel changes for character {characterId} could not be sent: {error.Message}");
+            log?.Invoke($"the jump fuel changes for character {session.CharacterId} could not be sent: {error.Message}");
         }
-    }
-
-    private ItemRow FuelRow(Item item)
-    {
-        var type = statics.Type(item.TypeId);
-        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-            item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
     }
 
     /// <summary>Tells the jumping pilot's client its jump timers (the GetTimers tuple: activation, fatigue, and when they were written) once a jump has settled.</summary>

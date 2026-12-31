@@ -995,7 +995,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             _log?.Invoke($"fighters: the simulation did not launch fighter {squadron.Id}: {reply?.Error ?? "no answer"}");
             await _ships.TakeFighterIntoTubeAsync(characterId, shipId, squadron.Id, tubeFlag, system,
                 resolveHost: RecoveryOf(session, characterId, ownerId, shipId, system));
-            return reply?.Error ?? NoSimulationText;
+            return reply?.Error == "IN_WARP" ? "ShipInWarp" : reply?.Error ?? NoSimulationText;
         }
 
         var launched = launching with { SquadronSession = reply.Session };

@@ -9,7 +9,8 @@ public sealed record HackingAttempt(
     int VirusCoherence,
     int VirusStrength,
     int VirusSlots,
-    int Seed);
+    int Seed,
+    HackingBoardPreset Preset = HackingBoardPreset.Standard);
 
 /// <summary>One event of the client's <c>OnHackingTurnComplete</c> list: the client's event id and its named fields.</summary>
 public sealed record HackingEvent(int EventId, IReadOnlyDictionary<string, object?> Data);
@@ -64,7 +65,7 @@ public sealed class HackingGame
     }
 
     public static HackingGame Create(HackingAttempt attempt) =>
-        new(attempt, HackingBoard.Generate(attempt.Difficulty, attempt.Seed));
+        new(attempt, HackingBoard.Generate(attempt.Difficulty, attempt.Seed, attempt.Preset));
 
     public HackingBoard Board { get; }
     public UtilityItem?[] Slots { get; }

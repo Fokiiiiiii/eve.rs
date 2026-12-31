@@ -2066,8 +2066,7 @@ public sealed class AllianceWarInheritanceWorker(
         CorporationBill bill, Eve.Relations.Relation war, long nowMs,
         WarBillDue payload, Eve.Scheduler.JobContext job, CancellationToken token)
     {
-        var finishAtMs = checked(nowMs + 24L * 60 * 60 * 1000);
-        var finishAtFiletime = Filetime(finishAtMs);
+        var finishAtFiletime = Filetime(nowMs);
         WarsInfoMgrService.WarRecord? endedWar = null;
         var processed = await store.MarkWarBillProcessedAsync(
             bill.BillId, "defaulted", token,
@@ -2085,7 +2084,7 @@ public sealed class AllianceWarInheritanceWorker(
                 attributes["reasonEnded"] = 10;
                 await relations.SetAsync(
                     connection, transaction, "war", current.Subject, current.Object, current.Value,
-                    "war-unpaid-bill", attributes, finishAtMs, cancellationToken);
+                    "war-unpaid-bill", attributes, nowMs, cancellationToken);
                 await store.WarNegotiations.CreatePeaceTreatiesAsync(connection, transaction, current.Id,
                     current.Subject, current.Object, peaceReason: 5, createdDateTime: Filetime(nowMs),
                     expiryDateTime: checked(Filetime(nowMs) + 2 * WeekFiletime), token: cancellationToken);

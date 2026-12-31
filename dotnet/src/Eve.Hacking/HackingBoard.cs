@@ -78,6 +78,8 @@ public sealed record HackingDifficultyProfile(
     };
 }
 
+public enum HackingBoardPreset { Standard, DataTraining, GuardedTraining }
+
 public sealed class HackingBoard
 {
     public const int CoreMinDistance = 8;
@@ -210,9 +212,23 @@ public sealed class HackingBoard
         return distance;
     }
 
-    public static HackingBoard Generate(int difficulty, int seed)
+    public static HackingBoard Generate(int difficulty, int seed, HackingBoardPreset preset = HackingBoardPreset.Standard)
     {
         var profile = ProfileFor(difficulty);
+        if (preset != HackingBoardPreset.Standard)
+        {
+            var guarded = preset == HackingBoardPreset.GuardedTraining;
+            profile = ProfileFor(1) with
+            {
+                Columns = 6,
+                Rows = 5,
+                CoreCoherence = guarded ? 20 : 10,
+                FirewallCoherence = 20,
+                FirewallStrength = 10,
+                DefenseTypes = guarded ? [HackingWire.SubtypeDsFirewall] : [],
+                CacheUtilityTypes = [HackingWire.SubtypeUeSelfRepair],
+            };
+        }
         var rng = new HackingRandom(seed);
         var fullGrid = new List<Tile>(profile.Columns * profile.Rows);
         for (var y = 0; y < profile.Rows; y++)
@@ -273,7 +289,7 @@ public sealed class HackingBoard
             return selected;
         }
 
-        var defenseCount = defencePool.Count / 15 + 1;
+        var defenseCount = preset == HackingBoardPreset.Standard ? defencePool.Count / 15 + 1 : 0;
         foreach (var tile in Take(defencePool, defenseCount))
         {
             tile.Type = HackingWire.TypeDefenseSoftware;
@@ -284,13 +300,13 @@ public sealed class HackingBoard
         var guardPool = neighboursByCoord[core.Coord].Select(coord => nodeByCoord[coord])
             .Where(tile => !occupied.Contains(tile.Coord) && neighbourCount[tile.Coord] < 6
                 && !startNeighbours.Contains(tile.Coord)).ToList();
-        if (guardPool.Count > 0)
+        if (profile.DefenseTypes.Count > 0 && guardPool.Count > 0)
         {
             var guard = Pick(guardPool, rng);
             occupied.Add(guard.Coord);
             guard.Type = HackingWire.TypeDefenseSoftware;
             guard.Subtype = Pick(profile.DefenseTypes, rng);
-            ApplyDefenceStats(guard, profile.Tier);
+            (guard.Coherence, guard.Strength) = profile.DefenseStats(guard.Subtype);
         }
 
         var populationCount = eligible.Count / 15 + 1;
@@ -308,7 +324,7 @@ public sealed class HackingBoard
             (tile.UtilityAmount, tile.UtilityDuration) = UtilityValues(tile.Subtype, rng);
         foreach (var tile in caches)
         {
-            if (rng.NextDouble() < 0.5)
+            if (preset != HackingBoardPreset.Standard || rng.NextDouble() < 0.5)
             {
                 var subtype = Pick(profile.CacheUtilityTypes, rng);
                 tile.Contents = (HackingWire.TypeUtilityElementTile, subtype);
@@ -338,7 +354,7 @@ public sealed class HackingBoard
 
     private static Topology TopologyFor(HackingDifficultyProfile profile) => profile.Columns switch
     {
-        8 => EightByEight,
+        6 or 8 => EightByEight,
         9 => NineByNine,
         _ => TenByNine,
     };

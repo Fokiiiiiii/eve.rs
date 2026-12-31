@@ -446,7 +446,8 @@ public sealed class HackingMgrService : IService
             (int)Math.Round(values.VirusCoherence),
             (int)Math.Round(values.VirusStrength),
             (int)Math.Round(values.VirusSlots),
-            Random.Shared.Next());
+            Random.Shared.Next(),
+            Preset: target.Preset);
         var window = new HackingWindow(newGame(attempt), target, values.MaxRange, session, reservation.ReservationId);
         Action closedHandler = () => _ = EndAfterSessionCloseAsync(session, characterId, window);
         if (!attempts.TransferReservationToWindow(characterId, reservation, window, closedHandler))

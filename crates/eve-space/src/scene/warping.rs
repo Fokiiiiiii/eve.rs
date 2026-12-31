@@ -280,9 +280,10 @@ impl Scene {
         out
     }
 
-    /// Whether the hull or a running interdiction nullifier grants bubble immunity.
+    /// Fighters returning to their carrier ignore bubbles, but still check warp scrambling.
     pub(crate) fn warp_immune(&self, session: SessionId) -> bool {
-        self.pilots.get(&session).is_some_and(|pilot| pilot.ship.spec.warp_bubble_immune)
+        self.is_fighter(session)
+            || self.pilots.get(&session).is_some_and(|pilot| pilot.ship.spec.warp_bubble_immune)
             || self
                 .running_actions(session)
                 .any(|action| matches!(action, crate::modules::Action::WarpImmunity))

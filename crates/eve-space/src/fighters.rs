@@ -5,7 +5,7 @@
 //! The orders are the client's movement commands and the recall and abandon the pilot gives (`ExecuteMovementCommandOnFighters`, `RecallFightersToTubes`,
 //! `CmdAbandonFighter`). A squadron that lands is reported as [`Out::FighterLanded`] and one that is let go as [`Out::FighterReleased`]; the host moves the
 //! item in each case. Abilities and damage are not in this module: a squadron is refused what it cannot do, with its reason.
-use crate::drones::{DEPARTING, DroneFlight, DroneWorkProfile, FIGHTER_RECOVERY_DISTANCE, Task};
+use crate::drones::{DroneFlight, DroneWorkProfile, FIGHTER_RECOVERY_DISTANCE, Task};
 use crate::modules::Action;
 use crate::payload;
 use crate::scene::{Command, Out, Scene, SessionId};
@@ -143,18 +143,18 @@ impl Scene {
     }
 
     /// Recover nearby squadrons and release the others without removing their balls.
-    pub(crate) fn release_structure_fighters(
-        &mut self,
-        controller: SessionId,
-        recover: bool,
-        now: i64,
-    ) -> Vec<Out> {
-        let mut out = Vec::new();
+    pub(crate) fn release_fighters(&mut self, controller: SessionId, recover: bool, now: i64) -> Vec<Out> {
+        let fighters: Vec<_> = self
+            .drones_of(controller)
+            .into_iter()
+            .filter_map(|id| self.session_of(id).filter(|&session| self.is_fighter(session)))
+            .collect();
+        if fighters.is_empty() {
+            return Vec::new();
+        }
         self.settle_all(now);
-        for id in self.drones_of(controller) {
-            let Some(fighter) = self.session_of(id).filter(|&session| self.is_fighter(session)) else {
-                continue;
-            };
+        let mut out = Vec::new();
+        for fighter in fighters {
             if recover
                 && self
                     .fighter_home_gap(fighter, controller)
@@ -281,7 +281,7 @@ impl Scene {
                     }
                     // an ability that ran on would chase its target again
                     out.extend(self.stop_all_modules(session, now));
-                    out.extend(self.go_home(session, DEPARTING, now));
+                    out.extend(self.approach_controller(session, now));
                 }
                 FighterOrder::Abandon => out.extend(self.abandon(session, now)),
 

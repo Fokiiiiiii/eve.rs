@@ -78,6 +78,7 @@ impl Scene {
         }
         out.extend(self.end_npc_combat_activities(session));
         let Some(mut pilot) = self.pilots.remove(&session) else { return Vec::new() };
+        out.extend(self.release_fighters(session, false, now));
         out.extend(pilot.clear_overheat(session, now));
         self.tournament.destroyed(
             crate::scene::tournament::TournamentPilot {

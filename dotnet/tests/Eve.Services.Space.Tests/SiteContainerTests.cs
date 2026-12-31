@@ -134,6 +134,66 @@ public sealed class SiteContainerTests
         await hacks.EndedAsync(target, reservationId, won, Character, CancellationToken.None);
     }
 
+    [PgTheory]
+    [InlineData("signature-4091", true, 32365, 20)]
+    [InlineData("signature-4092", false, 32366, 10)]
+    [InlineData("dungeon.2054", false, 2595, 20)]
+    [InlineData("dungeon.2059", true, 27059, 20)]
+    public async Task Mission_hacks_keep_their_small_board_and_award_one_objective_item(
+        string template, bool relic, int proofType, int coreCoherence)
+    {
+        await using var rig = await SiteContainerRig.CreateAsync();
+        await rig.InsertAsync(Secure(rig.Now + 60_000, relic: relic) with
+        {
+            Template = template, MissionOwnerId = Character, RewardTypeId = proofType,
+        });
+        var hacks = rig.Hacks();
+        Assert.Null(await hacks.FindAsync(Container, CancellationToken.None, Character + 1));
+        var target = Assert.IsType<HackableTarget>(await hacks.FindAsync(Container, CancellationToken.None, Character));
+        Assert.False(await hacks.TryReserveAsync(target, Guid.NewGuid(), Character + 1, 1, CancellationToken.None));
+        var gameType = target.Relic ? Eve.Hacking.HackingWire.GameTypeArchaeology : Eve.Hacking.HackingWire.GameTypeHacking;
+        var board = Eve.Hacking.HackingGame.Create(new(
+            Container, 22329, gameType, target.Difficulty, 40, 20, 3, 123, Preset: target.Preset)).Board;
+        Assert.Equal((6, 5), (board.Columns, board.Rows));
+        Assert.Equal(coreCoherence, Assert.Single(board.Tiles.Values, tile => tile.Type == Eve.Hacking.HackingWire.TypeCore).Coherence);
+        if (coreCoherence == 10)
+            Assert.DoesNotContain(board.Tiles.Values, tile => tile.Type == Eve.Hacking.HackingWire.TypeDefenseSoftware);
+
+        await EndAsync(hacks, target, won: false);
+        if (template.StartsWith("signature-", StringComparison.Ordinal))
+            await EndAsync(hacks, target, won: false);
+        Assert.Equal(target, await hacks.FindAsync(Container, CancellationToken.None, Character));
+        Assert.Empty(rig.Removed);
+
+        var winner = Guid.NewGuid();
+        Assert.True(await hacks.TryReserveAsync(target, winner, Character, 1, CancellationToken.None));
+        var loot = await hacks.EndedAsync(target, winner, true, Character, CancellationToken.None);
+        Assert.Equal(new HackingLootItem(proofType, 1), Assert.Single(loot));
+        await hacks.EndedAsync(target, winner, true, Character, CancellationToken.None);
+
+        var inventory = new PgItemStore(rig.Source, rig.ItemsSchema) { Events = rig.Bus };
+        var proof = Assert.Single(await inventory.InLocationAsync(Container, Character));
+        Assert.Equal(proofType, proof.TypeId);
+        Assert.Equal(1L, proof.Quantity);
+        Assert.Null(await hacks.FindAsync(Container, CancellationToken.None, Character));
+
+        var recovered = new List<long>();
+        rig.Bus.Subscribe("mission-hack-test", [SiteContainerTopics.Cleared], (context, _) =>
+        {
+            recovered.Add(context.Event.Json().GetProperty("missionOwner").GetInt64());
+            return Task.CompletedTask;
+        });
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await inventory.MoveAsync(connection, transaction, proof.Id, 60_000_001, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+        }
+        await rig.DrainAsync();
+        Assert.Equal([Character], recovered);
+        Assert.Equal("cleared", (await rig.Store.GetAsync(Container))!.State);
+    }
+
     [Fact]
     public void Ghost_timers_are_stable_per_site_and_response_profiles_are_present()
     {

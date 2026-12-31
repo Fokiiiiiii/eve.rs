@@ -1,5 +1,6 @@
 using Eve.Dogma;
 using Eve.Events;
+using Eve.Hacking;
 using Eve.Inventory;
 using Eve.Scheduler;
 using Eve.Space;
@@ -16,6 +17,13 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
     Func<long> nowMs, Action<long> removeFromScene, DogmaStatic? statics = null)
 {
     public const int DestroyAfterFailures = 2;
+
+    private static int? TrainingProofType(SiteContainerRecord record) => record.Template switch
+    {
+        "signature-4091" => 32365,
+        "signature-4092" => 32366,
+        _ => null,
+    };
 
     /// <summary>What the containers of a site hold, and the site, the type's name and the place of a container; without them every container has the plain loot.</summary>
     public Func<Task<SiteCanLoot>>? Loot { get; set; }
@@ -85,6 +93,9 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
     /// <summary>The seed is the container's id, so an attempt that is settled again finds the same loot.</summary>
     private async Task<List<HackingLootItem>> LootOfAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteContainerRecord record, CancellationToken cancellationToken)
     {
+        if ((record.RewardTypeId ?? TrainingProofType(record)) is { } proof)
+            return [new HackingLootItem(proof, 1)];
+
         SiteCanLoot? rules = null;
         var can = Loot is null ? null : CanOf?.Invoke(record);
         var random = new Random((int)SiteSeed.Hash($"{record.ContainerId}:loot"));
@@ -106,9 +117,10 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
         return loot;
     }
 
-    public async ValueTask<HackableTarget?> FindAsync(long containerId, CancellationToken cancellationToken)
+    public async ValueTask<HackableTarget?> FindAsync(long containerId, CancellationToken cancellationToken, long characterId = 0)
     {
-        if (await store.GetAsync(containerId, cancellationToken) is not { State: "secure" } record || record.ExpiresAtMs <= nowMs())
+        if (await store.GetAsync(containerId, cancellationToken) is not { State: "secure" } record || record.ExpiresAtMs <= nowMs() ||
+            (record.MissionOwnerId != 0 && record.MissionOwnerId != characterId))
         {
             return null;
         }
@@ -122,7 +134,12 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
                 difficulty = (int)Math.Min(5, tier);
         }
 
-        return new HackableTarget(record.ContainerId, record.SolarSystemId, difficulty, record.Relic, record.TypeId);
+        return new HackableTarget(record.ContainerId, record.SolarSystemId, difficulty, record.Relic, record.TypeId)
+        {
+            Preset = record.Template == "signature-4092" ? HackingBoardPreset.DataTraining
+                : record.RewardTypeId.HasValue || TrainingProofType(record).HasValue ? HackingBoardPreset.GuardedTraining
+                : HackingBoardPreset.Standard,
+        };
     }
 
     public ValueTask<bool> TryReserveAsync(HackableTarget target, Guid reservationId, long characterId, long sessionId, CancellationToken cancellationToken) =>
@@ -149,8 +166,8 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
         }
         if (attempt.State != "active")
             throw new InvalidOperationException($"hacking reservation {reservationId} is {attempt.State}");
-        var record = await store.GetAsync(connection, transaction, target.ItemId, forUpdate: won, cancellationToken);
-        if (record is { State: "destroyed", Role: "research_cache" })
+        var record = await store.GetAsync(connection, transaction, target.ItemId, forUpdate: true, cancellationToken);
+        if (record is { State: "destroyed", Role: "research_cache" } or { State: "destroyed", MissionOwnerId: > 0 })
         {
             await store.CompleteHackAttemptAsync(connection, transaction, reservationId, "lost", [], nowMs(), cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -189,7 +206,7 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
         bool destroyed = false;
         if (ghost)
             caches = await DetonateAsync(connection, transaction, record.SiteId, cancellationToken, record.ContainerId);
-        else
+        else if (TrainingProofType(record) is null)
         {
             var failures = await store.RecordFailureAsync(connection, transaction, record.ContainerId, cancellationToken)
                 ?? throw new InvalidOperationException($"container {record.ContainerId} could not record the hacking failure");
@@ -247,7 +264,8 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
 
     private Task PublishClearedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteContainerRecord record, CancellationToken cancellationToken) =>
         events.PublishAsync(connection, transaction, SiteContainerTopics.Cleared,
-            new { solarSystemId = record.SolarSystemId, site = record.SiteId, container = record.ContainerId }, key: $"system:{record.SolarSystemId}", cancellationToken: cancellationToken);
+            new { solarSystemId = record.SolarSystemId, site = record.SiteId, container = record.ContainerId,
+                missionOwner = record.State == "looted" ? record.MissionOwnerId : 0 }, key: $"system:{record.SolarSystemId}", cancellationToken: cancellationToken);
 }
 
 public static class SiteContainerTopics

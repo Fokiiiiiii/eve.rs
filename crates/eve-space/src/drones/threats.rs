@@ -273,13 +273,24 @@ impl Scene {
             out.extend(self.stop_all_modules(session, now));
             out.extend(self.end_projections(session, now));
         }
+        let mut tell_stop = false;
         if let Some(pilot) = self.pilots.get_mut(&session) {
             if let Some(link) = pilot.ship.npc.as_mut().and_then(|npc| npc.drone.as_mut()) {
                 link.controller = 0;
                 link.controller_ship_id = 0;
             }
-            pilot.ship.course = Course::Stop;
-            pilot.ship.speed_fraction = 0.0;
+            // A fighter already in warp finishes that warp even when its controller lets it go.
+            if !fighter || !pilot.flight.as_ref().is_some_and(|flight| flight.is_warping()) {
+                pilot.ship.course = Course::Stop;
+                pilot.ship.speed_fraction = 0.0;
+                if fighter {
+                    pilot.flight = None;
+                    tell_stop = true;
+                }
+            }
+        }
+        if tell_stop {
+            out.extend(self.halt(session, now));
         }
         if let Some(ai) = self.drones.get_mut(&session) {
             ai.task = Task::Idle;

@@ -81,7 +81,7 @@ public sealed partial class CharacterShips
         PgJumpFatigueStore fatigue, long anchorCharacterId, long anchorShipId, int fuelTypeId, long quantity,
         IReadOnlyList<(long CharacterId, long ShipId)> participants, int origin, int destination, int constellation, int region,
         Func<long, JumpFatigueState, JumpFatigueState?> afterJump, Func<CancellationToken, Task> confirmArrival,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, List<ItemChanged>? fuelChanges = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -108,7 +108,7 @@ public sealed partial class CharacterShips
             moved.Add(characterId, (arrival, next));
         }
 
-        if (await TakeFuelAsync(connection, transaction, anchorCharacterId, anchorShipId, fuelTypeId, quantity, cancellationToken) > 0)
+        if (await TakeFuelAsync(connection, transaction, anchorCharacterId, anchorShipId, fuelTypeId, quantity, cancellationToken, fuelChanges) > 0)
             return (null, "NOT_ENOUGH_FUEL");
 
         // The immediate conduit uses the simulation's normal arrival receipts. A refusal, link loss
@@ -120,7 +120,7 @@ public sealed partial class CharacterShips
 
     /// <summary>Reserve a drive or bridge jump, including its fuel and the passenger's prior timers.</summary>
     public async Task<bool> DebitJumpAsync(
-        PgJumpFatigueStore fatigue, PgJumpSpoolStore spools, JumpSpool spool, JumpFatigueState next,
+        PgJumpFatigueStore fatigue, PgJumpSpoolStore spools, JumpSpool spool, JumpFatigueState? next,
         CancellationToken cancellationToken = default, List<ItemChanged>? changes = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -134,7 +134,8 @@ public sealed partial class CharacterShips
         if (await TakeFuelAsync(connection, transaction, spool.FuelOwnerId, spool.FuelShipId, spool.FuelTypeId,
             spool.FuelQuantity, cancellationToken, changes) > 0)
             return false;
-        await fatigue.SaveAsync(connection, transaction, spool.CharacterId, next, cancellationToken);
+        if (next is not null)
+            await fatigue.SaveAsync(connection, transaction, spool.CharacterId, next, cancellationToken);
         await spools.InsertAsync(connection, transaction, spool, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;

@@ -36,18 +36,17 @@ impl Scene {
         }
         let fighter = squadron.is_some();
         let kind = if fighter { CompanionKind::Fighter } else { CompanionKind::Drone };
-        // a ship in warp launches no drone (the client's ShipInWarp); one still lining up for a warp does, as in the reference
-        if !fighter
-            && self
-                .pilots
-                .get(&controller)
-                .is_some_and(|pilot| pilot.flight.as_ref().is_some_and(|flight| flight.is_warping()))
+        self.settle_pilot(controller, now);
+        // ShipInWarp applies after warp starts, so ships still aligning can launch.
+        if self
+            .pilots
+            .get(&controller)
+            .is_some_and(|pilot| pilot.flight.as_ref().is_some_and(|flight| flight.is_warping()))
         {
             return Err("IN_WARP");
         }
         let DroneFlight { weapon, graphic_id, orbit_distance, attack_range, cruise_fraction, work, effect } =
             flight;
-        self.settle_pilot(controller, now);
         let index = self.drone_ship_ids(controller).count();
         let (controller_ship, owner_character_id, position, direction, controller_radius) =
             if let Some(structure_id) = home_structure {
@@ -366,7 +365,7 @@ impl Scene {
     }
 
     /// Fly straight in for delivery or recovery. A full-speed orbit can settle outside scoop range.
-    pub(super) fn approach_controller(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+    pub(crate) fn approach_controller(&mut self, session: SessionId, now: i64) -> Vec<Out> {
         let Some(controller_ship) = self
             .pilots
             .get(&session)

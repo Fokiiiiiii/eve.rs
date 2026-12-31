@@ -118,7 +118,7 @@ public sealed class SpaceConduits(
         var calibration = await LevelAsync(JumpDriveRules.CalibrationSkill, character, cancellationToken);
         if (lightYears > JumpDriveRules.Range(baseRange, calibration, await PerLevelAsync(JumpDriveRules.CalibrationSkill, JumpDriveRules.CalibrationPerLevelAttribute, cancellationToken)))
             throw Notify("That cynosural field is out of your jump drive's range.");
-        var quantity = Math.Max(1, JumpDriveRules.FuelQuantity(lightYears, fuelPerLightYear));
+        var quantity = JumpDriveRules.FuelQuantity(lightYears, fuelPerLightYear);
         if (await ships.FuelHeldAsync(character, shipId, (int)fuelType, cancellationToken) < quantity)
             throw Notify("Your ship does not have enough jump fuel.");
 
@@ -185,14 +185,14 @@ public sealed class SpaceConduits(
         }
 
         SpaceBridges.SendJumpTimers(session, states[character], states[character].UpdatedAtMs);
-        session.SendNotification("OnGroupJumpAnchorActivated", "clientID", new PyInt(destinationSystem), new PyInt(passengers.Count));
         foreach (var passenger in passengers)
         {
-            sessionOf?.Invoke(passenger.Character)?.SendNotification(
-                "OnGroupJumpedPassenger", "clientID", new PyLong(character), new PyInt(destinationSystem));
             var state = states[passenger.Character];
             SpaceBridges.SendJumpTimers(passenger.Session, state, state.UpdatedAtMs);
+            sessionOf?.Invoke(passenger.Character)?.SendNotification(
+                "OnGroupJumpedPassenger", "clientID", new PyLong(character), new PyInt(destinationSystem));
         }
+        session.SendNotification("OnGroupJumpAnchorActivated", "clientID", new PyInt(destinationSystem), new PyInt(passengers.Count));
         return answer;
     }
 

@@ -624,7 +624,20 @@ impl Scene {
         }
     }
 
+    fn can_access_site_container(&self, observer: SessionId, deployable: &Deployable) -> bool {
+        deployable.role != Role::SiteContainer
+            || deployable.spec.group_id == 952
+            || deployable.owner_id == 0
+            || self
+                .pilots
+                .get(&observer)
+                .is_some_and(|pilot| pilot.ship.spec.character_id == deployable.owner_id)
+    }
+
     fn sees_deployable(&self, observer: SessionId, presence: Presence, deployable: &Deployable) -> bool {
+        if !self.can_access_site_container(observer, deployable) {
+            return false;
+        }
         // these are records of the scene and have no client ball
         if matches!(deployable.role, Role::DeadspacePocket | Role::JumpBridge { .. }) {
             return false;
@@ -644,7 +657,9 @@ impl Scene {
 
     /// Puts a made deployable into the scene: it is kept, and those who can see its place are told of it.
     fn insert_deployable(&mut self, mut deployable: Deployable, at: i64) -> Vec<Out> {
-        let watchers = if matches!(deployable.role, Role::AccelerationGate | Role::SiteBeacon) {
+        let watchers = if matches!(deployable.role, Role::AccelerationGate | Role::SiteBeacon)
+            || deployable.role == Role::SiteContainer && deployable.owner_id > 0
+        {
             self.view_sessions()
                 .into_iter()
                 .filter(|&observer| {
@@ -1275,6 +1290,7 @@ impl Scene {
                     | Role::AnalysisBeacon { .. }
                     | Role::ControlTower { .. }
             ) || container.ends_at <= now
+                || !self.can_access_site_container(session, container)
             {
                 return None;
             }

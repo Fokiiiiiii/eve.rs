@@ -15,6 +15,27 @@ namespace Eve.Host.Tests;
 
 public sealed class MissionScannerSitesTests
 {
+    [Theory]
+    [InlineData(4091, 32365, 32367, true, 0)]
+    [InlineData(4092, 32366, 32369, false, 0)]
+    [InlineData(2054, 2595, 64880, false, 1)]
+    [InlineData(2059, 27059, 27278, true, 2)]
+    public void Hacking_mission_contents_resolve_to_rooms_in_the_installed_dungeon(
+        int dungeonId, int objectiveTypeId, int containerTypeId, bool relic, int roomIndex)
+    {
+        var hack = Assert.IsType<CharacterServicesComposition.MissionHack>(
+            CharacterServicesComposition.HackingObjective(dungeonId, objectiveTypeId));
+        Assert.Equal((containerTypeId, objectiveTypeId, relic, roomIndex),
+            (hack.ContainerTypeId, hack.RewardTypeId, hack.Relic, hack.RoomIndex));
+        var dungeon = Assert.IsType<DungeonFound>(DungeonCatalog.LoadEmbedded().GetDungeon(dungeonId)).Dungeon;
+        var gateRadii = dungeon.Gates.Select(gate => gate.TypeID).OfType<long>().Distinct()
+            .ToDictionary(type => type, _ => 1000d);
+        var layout = DungeonRoomLayout.Build(dungeon, [0, 0, 0], gateRadii);
+        var room = Assert.Single(layout.Rooms, room => room.Index == roomIndex);
+        if (roomIndex > 0)
+            Assert.Contains(layout.Gates, gate => gate.DestinationRoomKey == room.Key);
+    }
+
     [PgFact]
     public Task Accepted_training_anomaly_is_private_after_reopening_its_stores() =>
         AssertPrivateTrainingSiteAsync(4087, 0, 71);

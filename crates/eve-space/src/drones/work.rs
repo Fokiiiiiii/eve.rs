@@ -362,15 +362,36 @@ impl Scene {
             self.apart(session, controller)
         };
         let Some(apart) = apart else { return Vec::new() };
-        let reach = if fighter { FIGHTER_RECOVERY_DISTANCE } else { SCOOP_DISTANCE };
-        if apart > reach {
+        if !fighter {
+            return if apart <= SCOOP_DISTANCE {
+                self.request_scoop(session, controller, now)
+            } else {
+                Vec::new()
+            };
+        }
+        if self.pilots[&session].flight.as_ref().is_some_and(|flight| !flight.is_coasting()) {
             return Vec::new();
         }
-        if self.is_fighter(session) {
-            self.take_in(session, controller, now)
-        } else {
-            self.request_scoop(session, controller, now)
+        if apart <= FIGHTER_RECOVERY_DISTANCE {
+            return self.take_in(session, controller, now);
         }
+        if apart > crate::warp::MINIMUM_WARP_DISTANCE {
+            let destination = self
+                .controlled_structure_id(controller)
+                .and_then(|id| self.structure_body(id).map(|body| body.position))
+                .or_else(|| self.pilots.get(&controller).map(|pilot| pilot.ship.position));
+            if let Some(destination) = destination {
+                let mut warp = self.warp_npc(session, destination, 0.0, 3.0, now);
+                if warp.iter().any(|out| matches!(out, Out::Accepted { .. })) {
+                    warp.retain(|out| !matches!(out, Out::Accepted { .. }));
+                    return warp;
+                }
+            }
+        }
+        if !matches!(self.pilots[&session].ship.course, Course::Follow { .. }) {
+            return self.approach_controller(session, now);
+        }
+        Vec::new()
     }
 
     pub(super) fn request_scoop(&mut self, session: SessionId, controller: SessionId, now: i64) -> Vec<Out> {

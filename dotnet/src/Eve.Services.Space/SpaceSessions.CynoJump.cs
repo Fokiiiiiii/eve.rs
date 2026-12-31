@@ -319,6 +319,7 @@ public sealed partial class SpaceSessions
         PyValue answer = None;
         var mayHaveMoved = false;
         var committed = false;
+        var fuelChanges = new List<ItemChanged>();
         try
         {
             var result = await _ships.CommitGroupJumpAsync(fatigue, anchorCharacter, anchorShip, fuelType, quantity,
@@ -358,7 +359,7 @@ public sealed partial class SpaceSessions
                         mayHaveMoved = receipts.Any(receipt => receipt is not SimRefused);
                         throw BridgeRefusal(receipts.OfType<SimRefused>().FirstOrDefault()?.Reason);
                     }
-                }, cancellationToken);
+                }, cancellationToken, fuelChanges);
 
             if (result.Moved is not { } moved)
                 throw result.Refusal switch
@@ -369,6 +370,7 @@ public sealed partial class SpaceSessions
                 };
 
             committed = true;
+            SpaceBridges.SendFuelChanges(session, fuelChanges, _statics, _log);
             var departedAtMs = _nowUnixMs();
             foreach (var (jumper, arrival) in arrivals)
             {
@@ -428,7 +430,8 @@ public sealed partial class SpaceSessions
 
     public async Task<PyValue> CynoJumpAsync(
         ClientSession session, long shipId, long fieldId, int destinationSystem, long spoolMs, double capacitorShare, string? boundObjectId,
-        CancellationToken cancellationToken, (PgJumpSpoolStore Store, JumpSpool Spool)? driveJump = null, Action? onAccepted = null)
+        CancellationToken cancellationToken, (PgJumpSpoolStore Store, JumpSpool Spool)? driveJump = null,
+        Action? onAccepted = null, (PgJumpFatigueStore Store, double Distance)? driveFatigue = null, Action? onFuelChange = null)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -453,6 +456,8 @@ public sealed partial class SpaceSessions
         try
         {
             pilot.DriveJump = driveJump;
+            pilot.DriveFatigue = driveFatigue;
+            pilot.DriveFuelChange = onFuelChange;
             pilot.CynoJumpPending = true;
             reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.CynoJump, [fieldId, destinationSystem, spoolMs, capacitorShare], cancellationToken);
         }
@@ -471,6 +476,8 @@ public sealed partial class SpaceSessions
         {
             pilot.CynoJumpPending = false;
             pilot.DriveJump = null;
+            pilot.DriveFatigue = null;
+            pilot.DriveFuelChange = null;
             _log?.Invoke($"cynosural jump of session {session.SessionId} to field {fieldId} refused: {reply.Reason}");
 
             if (reply.Reason == "NOT_ENOUGH_CAPACITOR")

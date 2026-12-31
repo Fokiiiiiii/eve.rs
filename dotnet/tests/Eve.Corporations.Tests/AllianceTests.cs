@@ -2377,7 +2377,7 @@ public class AllianceTests
             var payerAccount = new Eve.Wallet.WalletAccount(executorCorp.Id, 1000);
             var balanceBefore = await rig.Transactions.AccountBalanceAsync(payerAccount);
             rig.Now = sourceBill.DueFiletime / 10_000L - 11_644_473_600_000L;
-            Assert.Equal(2, await scheduler.RunDueAsync());
+            Assert.Equal(2, await scheduler.RunDueAsync(maxJobs: 2));
 
             var renewedBill = Assert.Single(await rig.Store.PendingWarBillsAsync(),
                 bill => bill.DebtorId == alliance.Id);
@@ -2401,7 +2401,7 @@ public class AllianceTests
             Assert.DoesNotContain(await rig.Store.PendingWarBillsAsync(),
                 bill => bill.BillId == inheritedBill.BillId);
 
-            var finishAtMs = rig.Now + 24L * 60 * 60 * 1000;
+            var finishAtMs = rig.Now;
             var finishingWar = await relations.GetAsync("war", leaverCorp.Id, targetCorp.Id);
             Assert.NotNull(finishingWar);
             Assert.Equal(finishAtMs, finishingWar.UntilMs);
@@ -2416,7 +2416,6 @@ public class AllianceTests
                 finishingAttrs.GetProperty("timeFinished").GetString());
             Assert.Equal(3, sink.Packets.Count(packet => NotificationName(packet) == "OnWarChanged"));
 
-            rig.Now = finishAtMs;
             Assert.Equal(1, await scheduler.RunDueAsync());
             Assert.Null(await relations.GetAsync("war", leaverCorp.Id, targetCorp.Id));
         }

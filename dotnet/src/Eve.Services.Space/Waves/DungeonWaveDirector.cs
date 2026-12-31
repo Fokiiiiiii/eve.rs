@@ -53,6 +53,7 @@ public sealed record DungeonInstanceData(long DungeonID, int SolarSystemId, doub
     public long? Revision { get; init; }
     public string? ModId { get; init; }
     public bool UsesMissionDelivery { get; init; }
+    public bool HasHackingObjective { get; init; }
     public DungeonExpedition? Expedition { get; init; }
     public long? EditorSession { get; init; }
     public long? EditorShip { get; init; }
@@ -232,11 +233,11 @@ public sealed partial class DungeonWaveDirector
     public async Task<DungeonStart> StartAsync(long characterId, int solarSystemId, double[] origin, long dungeonID, CancellationToken cancellationToken = default,
         string? missionKey = null, Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<bool>>? bindMission = null, TimeSpan? lifetime = null,
         long? editorRoomId = null, long? revision = null, long? editorSession = null, long? editorShip = null,
-        bool? deliveryBeforeCombat = null)
+        bool? deliveryBeforeCombat = null, bool hasHackingObjective = false)
     {
         var saved = await ReadDesignAsync(dungeonID, revision, cancellationToken);
         var authored = saved?.Design.Build(Installed(dungeonID));
-        if (ValidatedPlan(dungeonID, out var plan, authored) is { } refusal)
+        if (ValidatedPlan(dungeonID, out var plan, authored, allowTrainingSite: hasHackingObjective) is { } refusal)
         {
             // a refused start is retried by every sweep of its mission: the reason is logged once per pilot and dungeon
             if (_refusalsLogged.TryAdd($"{characterId}:{dungeonID}", true))
@@ -260,7 +261,7 @@ public sealed partial class DungeonWaveDirector
         }) with
         {
             MissionKey = missionKey, StartedBy = editorRoomId is null ? null : "levelEditor",
-            UsesMissionDelivery = deliveryBeforeCombat.HasValue,
+            UsesMissionDelivery = deliveryBeforeCombat.HasValue, HasHackingObjective = hasHackingObjective,
         };
         if (missionKey is not null)
             data = await WithAuthoredMissionSpawnsAsync(data, cancellationToken);
@@ -272,6 +273,8 @@ public sealed partial class DungeonWaveDirector
             var delivery = new ObjectiveDef(MissionDeliveryObjective, "manual");
             definition = definition with { Objectives = first ? [delivery, .. definition.Objectives] : [.. definition.Objectives, delivery] };
         }
+        if (hasHackingObjective)
+            definition = definition with { Objectives = [.. definition.Objectives, new ObjectiveDef("recover-hacking-loot", "manual")] };
         StartResult started = await _content.StartSnapshotAsync(connection, transaction, definition, characterId, data, editorRoomId is null
             ? $"dungeon:{characterId}:{dungeonID}" : $"levelEditor:{characterId}",
             (long)(lifetime ?? Lifetime).TotalMilliseconds, cancellationToken);
@@ -520,14 +523,20 @@ public sealed partial class DungeonWaveDirector
     }
 
     /// <summary>The waves of a dungeon, checked against the planner and the NPC authority: the plan, or why there is none (nothing starts then).</summary>
-    private string? ValidatedPlan(long dungeonID, out WavePlan? plan, Dungeon? authored = null)
+    private string? ValidatedPlan(long dungeonID, out WavePlan? plan, Dungeon? authored = null, bool allowTrainingSite = false)
     {
         plan = null;
         if (_catalog.GetDungeon(dungeonID) is not DungeonFound found)
         {
             return $"dungeon {dungeonID} is not in the catalog";
         }
-        WavePlanAnswer answer = WavePlanner.Plan(authored ?? found.Dungeon, authored is null ? _rules : null);
+        var dungeon = authored ?? found.Dungeon;
+        if (allowTrainingSite && dungeonID is (4091 or 4092) && dungeon.Waves.Count == 0 && dungeon.SiteFamily is ("data" or "relic"))
+        {
+            plan = new WavePlan(dungeonID, []);
+            return null;
+        }
+        WavePlanAnswer answer = WavePlanner.Plan(dungeon, authored is null ? _rules : null);
         if (answer.Plan is not { } checkedPlan)
         {
             return answer.Refusal!;
@@ -581,7 +590,7 @@ public sealed partial class DungeonWaveDirector
     /// Why the dungeon cannot start now (no plan, or a spawn query the NPC authority does not resolve), or null when it can start. The same check
     /// <see cref="StartAsync"/> makes before it creates the instance; an offer uses it so that an accepted mission can always start.
     /// </summary>
-    public string? StartRefusalOf(long dungeonID) => ValidatedPlan(dungeonID, out _);
+    public string? StartRefusalOf(long dungeonID) => ValidatedPlan(dungeonID, out _, allowTrainingSite: true);
 
     public WavePlanAnswer PlanOf(long dungeonID) => _catalog.GetDungeon(dungeonID) switch
     {

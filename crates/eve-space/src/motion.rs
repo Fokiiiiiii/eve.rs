@@ -317,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn position_queries_do_not_change_guidance_during_a_destiny_tick() {
+    fn position_queries_do_not_change_ten_minutes_of_tick_guidance() {
         let target = Target::at_rest(Vec3::new(2_000.0, 0.0, 0.0), 100.0);
         for course in [
             Course::GotoPoint { point: Vec3::new(150.0, 0.0, 0.0) },
@@ -327,8 +327,8 @@ mod tests {
             let mut whole = ship(course);
             let mut split = whole.clone();
             let start = crate::scene::unix_millis_to_filetime(0);
-            advance_at(&mut whole, 3.0, Some(target), start);
-            for quarter in 0..12 {
+            advance_at(&mut whole, 600.0, Some(target), start);
+            for quarter in 0..2_400 {
                 advance_at(
                     &mut split,
                     0.25,

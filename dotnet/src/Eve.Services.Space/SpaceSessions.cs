@@ -96,6 +96,8 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public bool CynoJumpPending;
         public (Func<CancellationToken, Task<bool>> Check, Func<Task> Refund)? FleetBridgeArrival;
         public (PgJumpSpoolStore Store, JumpSpool Spool)? DriveJump;
+        public (PgJumpFatigueStore Store, double Distance)? DriveFatigue;
+        public Action? DriveFuelChange;
         public ConduitArrival? ConduitArrival;
         public bool CynoArrival;
         public long TetherDelayUntilMs;

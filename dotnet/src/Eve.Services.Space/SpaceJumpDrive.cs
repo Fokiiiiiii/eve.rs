@@ -165,26 +165,23 @@ public sealed class SpaceJumpDrive(
         var now = nowUnixMs();
         var fatigueMultiplier = numbers.Get(shipId, JumpDriveRules.FatigueMultiplierAttribute);
         var multiplier = fatigueMultiplier > 0 ? fatigueMultiplier : 1.0;
-        var (fatigueMs, cooldownMs) = JumpDriveRules.AfterJump(Math.Max(0, state.FatigueUntilMs - now), lightYears * multiplier);
-        var next = new JumpFatigueState(now + fatigueMs, now + cooldownMs, now);
         var pending = new JumpSpool(character, shipId, targetId, targetSolarSystemId, now + (long)spool, fuelId, quantity, state);
 
         if (targetTypeId == StructureBeaconTravel.PharoluxCynoBeaconType)
             await space.RestoreJumpDestinationAsync(targetSolarSystemId, cancellationToken);
 
-        // Reserve the fuel and fatigue before asking the simulation. A refusal rolls this same durable spool back.
-        if (!await ships.DebitJumpAsync(fatigue, spools, pending, next, cancellationToken))
+        // Reserve fuel before departure. The timers start when the ship arrives.
+        var fuelChanges = new List<ItemChanged>();
+        if (!await ships.DebitJumpAsync(fatigue, spools, pending, next: null, cancellationToken, fuelChanges))
         {
             throw Notify("Your ship does not have enough fuel for that jump.");
         }
         var accepted = false;
         try
         {
-            var answer = await space.CynoJumpAsync(session, shipId, targetId, targetSolarSystemId, (long)spool,
-                capacitorShare, boundObjectId, cancellationToken, (spools, pending), () => accepted = true);
-            // the jumping pilot's client replaces its cached jump timers with the fatigue just written, once the simulation has taken the jump
-            SpaceBridges.SendJumpTimers(session, next, now);
-            return answer;
+            return await space.CynoJumpAsync(session, shipId, targetId, targetSolarSystemId, (long)spool,
+                capacitorShare, boundObjectId, cancellationToken, (spools, pending), () => accepted = true,
+                (fatigue, lightYears * multiplier), () => SpaceBridges.SendFuelChanges(session, fuelChanges, statics, log));
         }
         catch when (!accepted)
         {
@@ -312,13 +309,19 @@ public sealed class SpaceJumpDrive(
 
     private async Task CancelAsync(JumpSpool spool, string why, CancellationToken cancellationToken, bool notify = true)
     {
-        var changes = spool.BridgeOwnerId > 0 ? new List<ItemChanged>() : null;
+        var changes = new List<ItemChanged>();
         if (await ships.CancelJumpAsync(fatigue, spools, spool, cancellationToken, changes) is { } restored)
         {
-            if (changes is { Count: > 0 }) space.Bridges?.SendFuelChanges(spool.FuelOwnerId, changes);
-            space.CancelCynoTetherArrival(spool.CharacterId);
+            if (spool.BridgeOwnerId > 0 && changes.Count > 0)
+                space.Bridges?.SendFuelChanges(spool.FuelOwnerId, changes);
+            space.CancelCynoTetherArrival(spool, notify);
             if (notify && sessionOf?.Invoke(spool.CharacterId) is { } session)
-                SpaceBridges.SendJumpTimers(session, restored, nowUnixMs());
+            {
+                if (spool.BridgeOwnerId > 0)
+                    SpaceBridges.SendJumpTimers(session, restored, nowUnixMs());
+                else
+                    SpaceBridges.SendFuelChanges(session, changes, statics, log);
+            }
             log?.Invoke($"the jump spool of character {spool.CharacterId} to system {spool.DestinationSystem} was cancelled ({why}): its fuel is refunded");
         }
     }

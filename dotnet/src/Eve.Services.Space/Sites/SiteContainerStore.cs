@@ -10,6 +10,8 @@ public sealed record SiteContainerRecord(
 {
     /// <summary>The template of the container's site (null: a container of before the loot of a site was its own).</summary>
     public string? Template { get; init; }
+    public long MissionOwnerId { get; init; }
+    public int? RewardTypeId { get; init; }
 }
 
 public sealed record SiteContainerHackAttempt(Guid ReservationId, long ContainerId, long CharacterId, string State, IReadOnlyList<HackingLootItem> Contents);
@@ -20,7 +22,7 @@ public sealed class SiteContainerStore
     public const string DefaultSchema = "sites";
 
     private const string Columns =
-        "container_id, site_id, solar_system_id, role, relic, type_id, group_id, x, y, z, radius, difficulty, failures, state, expires_at_ms, template";
+        "container_id, site_id, solar_system_id, role, relic, type_id, group_id, x, y, z, radius, difficulty, failures, state, expires_at_ms, template, mission_owner_id, reward_type_id";
 
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
@@ -78,12 +80,13 @@ public sealed class SiteContainerStore
         foreach (var record in records)
         {
             await using var command = new NpgsqlCommand(
-                $"INSERT INTO {_schema}.site_containers ({Columns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (container_id) DO NOTHING",
+                $"INSERT INTO {_schema}.site_containers ({Columns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (container_id) DO NOTHING",
                 connection, transaction);
             foreach (var value in new object[]
             {
                 record.ContainerId, record.SiteId, record.SolarSystemId, record.Role, record.Relic, record.TypeId, record.GroupId,
                 record.Position[0], record.Position[1], record.Position[2], record.Radius, record.Difficulty, record.Failures, record.State, record.ExpiresAtMs, (object?)record.Template ?? DBNull.Value,
+                record.MissionOwnerId, (object?)record.RewardTypeId ?? DBNull.Value,
             })
             {
                 command.Parameters.Add(new NpgsqlParameter { Value = value });
@@ -126,6 +129,7 @@ public sealed class SiteContainerStore
             SELECT $1, container_id, $3, $4, 'active', '[]'::jsonb, $5
             FROM {_schema}.site_containers
             WHERE container_id = $2 AND state = 'secure' AND expires_at_ms > $5
+                AND (mission_owner_id = 0 OR mission_owner_id = $3)
             FOR UPDATE
             ON CONFLICT (container_id) WHERE status = 'active' DO NOTHING
             RETURNING reservation_id
@@ -209,6 +213,17 @@ public sealed class SiteContainerStore
         return await ReadAllAsync(command, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<SiteContainerRecord>> RetireMissionContainersAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, long siteId, long ownerId, CancellationToken token)
+    {
+        await using var command = Sql.Command(connection, transaction, $"""
+            UPDATE {_schema}.site_containers SET state = 'destroyed'
+            WHERE site_id = $1 AND mission_owner_id = $2 AND mission_owner_id > 0 AND state <> 'cleared'
+            RETURNING {Columns}
+            """, siteId, ownerId);
+        return await ReadAllAsync(command, token);
+    }
+
     internal async Task<bool> HasSecureResearchCacheAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long siteId)
     {
         await using var command = new NpgsqlCommand($"""
@@ -270,6 +285,8 @@ public sealed class SiteContainerStore
         [r.GetDouble(7), r.GetDouble(8), r.GetDouble(9)], r.GetDouble(10), r.GetInt32(11), r.GetInt32(12), r.GetString(13), r.GetInt64(14))
     {
         Template = r.IsDBNull(15) ? null : r.GetString(15),
+        MissionOwnerId = r.GetInt64(16),
+        RewardTypeId = r.IsDBNull(17) ? null : r.GetInt32(17),
     };
 
     private static async Task<IReadOnlyList<SiteContainerRecord>> ReadAllAsync(NpgsqlCommand command, CancellationToken cancellationToken)

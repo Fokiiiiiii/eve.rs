@@ -1,6 +1,7 @@
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Space;
+using Eve.Ships;
 
 namespace Eve.Services.Space;
 
@@ -307,10 +308,15 @@ public sealed partial class SpaceSessions
         pilot.TetherRepairing = false;
     }
 
-    public void CancelCynoTetherArrival(long characterId)
+    internal void CancelCynoTetherArrival(JumpSpool spool, bool notify)
     {
-        foreach (var pilot in _pilots.Values.Where(p => p.CharacterId == characterId))
+        foreach (var pilot in _pilots.Values.Where(p => p.CharacterId == spool.CharacterId && p.DriveJump?.Spool == spool))
+        {
             pilot.CynoJumpPending = false;
+            var fuelChange = Interlocked.Exchange(ref pilot.DriveFuelChange, null);
+            if (notify)
+                fuelChange?.Invoke();
+        }
     }
 
     private void BroadcastTetherFx(Pilot pilot, long structureId, TetherGeometry? geometry, bool active, bool repairing)

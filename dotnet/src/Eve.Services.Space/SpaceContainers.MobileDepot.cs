@@ -36,7 +36,8 @@ public sealed partial class SpaceContainers
         Item ship, long? requestedId, CancellationToken ct)
     {
         if (_deployed is null || _space.SessionOfShip(ship.Id) is not { } session ||
-            session.CharacterId != ship.OwnerId || _space.SolarSystemOf(session) is not { } system || system != ship.LocationId)
+            session.CharacterId != ship.OwnerId || _space.SolarSystemOf(session) is not { } system || system != ship.LocationId
+            || _space.IsCloaked(session))
             return null;
         foreach (var candidate in await _deployed.InSystemAsync(connection, transaction, system, ct))
         {

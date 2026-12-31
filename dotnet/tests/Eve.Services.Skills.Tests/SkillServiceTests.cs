@@ -878,6 +878,32 @@ public class SkillHandlerTests
     }
 
     [PgFact]
+    public async Task In_space_extraction_does_not_remove_trained_skills()
+    {
+        await using var rig = await Rig.CreateAsync(useCurrentSdeCatalog: true);
+        const int system = 30_000_001;
+        var character = rig.CharacterId;
+        var capsuleType = rig.CatalogForTest.ItemTypeId("Capsule")!.Value;
+        var extractorType = rig.CatalogForTest.ItemTypeId("Skill Extractor")!.Value;
+        var capsule = await rig.CreateItemAsync(new Eve.Inventory.NewItem(capsuleType, character, system, Eve.Ships.CharacterShips.InSpaceFlag, 1, true));
+        var extractor = await rig.CreateItemAsync(new Eve.Inventory.NewItem(extractorType, character, capsule, Eve.Ships.CharacterShips.CargoFlag, 1, true));
+        var session = Rig.Session(character).Session;
+        session.Set("stationid", PyNone.Instance);
+        session.Set("solarsystemid", new PyInt(system));
+        session.Set("shipid", new PyLong(capsule));
+        var before = (await rig.Store.ForCharacterAsync(character)).ToArray();
+
+        var denied = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+            await Rig.CallAsync(rig.Handler, session, "ExtractSkills", new PyLong(extractor), new PyDict([])));
+
+        var error = Assert.IsType<PyObjectEx>(denied.Error.Payload);
+        var arguments = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(error.Header).Items[1]);
+        Assert.Equal("SkillExtractorNotDockedInStation", Assert.IsType<PyStr>(arguments.Items[0]).Value);
+        Assert.NotNull(await rig.ItemStore.GetAsync(extractor));
+        Assert.Equal(before, (await rig.Store.ForCharacterAsync(character)).ToArray());
+    }
+
+    [PgFact]
     public async Task Alpha_clones_can_extract_only_omega_restricted_skills()
     {
         long? seenAlphaAccount = null;

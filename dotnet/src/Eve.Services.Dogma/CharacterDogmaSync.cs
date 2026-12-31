@@ -23,6 +23,8 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
     /// <summary>Refreshes the in-space ship spec after skill or expert-system grants change its attributes.</summary>
     public Func<ClientSession, CancellationToken, Task>? RefreshSpaceShip { get; set; }
 
+    public Func<ClientSession, ShipSnapshot, CancellationToken, ValueTask<ShipSnapshot?>>? PrepareSpaceDogma { get; set; }
+
     /// <summary>The next version of a character's brain.</summary>
     public int NextBrainVersion(long characterId) => _brainVersions.AddOrUpdate(characterId, 1, (_, version) => version + 1);
 
@@ -75,6 +77,8 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
         if (await ships.LoadAsync(characterId, cancellationToken) is not { } snapshot ||
             snapshot.Ship.Id != pendingShip.Value)
             return;
+        if (activeSpaceShipInventoryList && PrepareSpaceDogma is { } prepare)
+            snapshot = await prepare(session, snapshot, cancellationToken) ?? snapshot;
 
         var fileTime = Py.FileTimeFromUnixMs(nowUnixMs());
         var changes = Info.ShipAttributes(snapshot)
@@ -132,6 +136,8 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
     public async Task ShipAttributesChangedAsync(ClientSession session, long characterId, CancellationToken cancellationToken = default)
     {
         if (await ships.LoadAsync(characterId, cancellationToken) is not { } snapshot) return;
+        if (PrepareSpaceDogma is { } prepare)
+            snapshot = await prepare(session, snapshot, cancellationToken) ?? snapshot;
         var fileTime = Py.FileTimeFromUnixMs(nowUnixMs());
         var changes = Info.ShipAttributes(snapshot)
             .Where(attribute => attribute.Key != DogmaInfo.Quantity)
@@ -150,11 +156,14 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
         CancellationToken cancellationToken = default, bool trainingAlreadySettled = false) =>
         SendSkillChangesAsync(session, characterId, before, null, cancellationToken, trainingAlreadySettled);
 
+    public Task CloneGradeLapsedAsync(ClientSession session, long characterId, IReadOnlyList<CharacterSkill> before) =>
+        SendSkillChangesAsync(session, characterId, before, null, CancellationToken.None, false, previousWasOmega: true);
+
     private async Task SendSkillChangesAsync(ClientSession session, long characterId, IReadOnlyList<CharacterSkill> before,
-        IReadOnlyDictionary<int, int>? grantsBefore, CancellationToken cancellationToken, bool trainingAlreadySettled)
+        IReadOnlyDictionary<int, int>? grantsBefore, CancellationToken cancellationToken, bool trainingAlreadySettled, bool previousWasOmega = false)
     {
         var (snapshot, changes, cloneJumpCooldownChanged, levelsChanged) =
-            await ships.LoadSkillChangesAsync(characterId, before, grantsBefore, cancellationToken, trainingAlreadySettled);
+            await ships.LoadSkillChangesAsync(characterId, before, grantsBefore, cancellationToken, trainingAlreadySettled, previousWasOmega);
         if (snapshot is null)
         {
             return;
@@ -164,9 +173,15 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
             await refresh(session, cancellationToken);
         if (changes.Count > 0)
         {
-            session.SendNotification(
-                "OnModuleAttributeChanges", "clientID",
-                new PyList([.. changes.Select(c => ShipNotifications.AttributeChange(characterId, c.ItemId, c.AttributeId, fileTime, c.Old, c.New))]));
+            var projected = session.GetInt("solarsystemid") is > 0 && PrepareSpaceDogma is { } prepare
+                ? await prepare(session, snapshot, cancellationToken) : null;
+            var events = changes.GroupBy(change => change.ItemId).SelectMany(group =>
+            {
+                var values = projected is null ? null : Info.InspectionAttributes(projected, group.Key);
+                return group.Select(change => ShipNotifications.AttributeChange(characterId, change.ItemId, change.AttributeId,
+                    fileTime, values is null ? change.Old : null, values?.GetValueOrDefault(change.AttributeId, change.New) ?? change.New));
+            });
+            session.SendNotification("OnModuleAttributeChanges", "clientID", new PyList([.. events]));
         }
         SendCharacter(session, snapshot, fileTime, NextBrainVersion(characterId), cloneJumpCooldownChanged: cloneJumpCooldownChanged);
         if (cloneJumpCooldownChanged)

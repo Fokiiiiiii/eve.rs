@@ -336,11 +336,31 @@ public sealed partial class CharacterShips
     private static bool SameReloadBank(ShipSnapshot snapshot, ReloadPlan plan) =>
         BankOf(snapshot, plan.ModuleId).SequenceEqual(plan.BankModuleIds.Count == 0 ? [plan.ModuleId] : plan.BankModuleIds);
 
+    private (long[] Members, long Capacity) SharedLoadTarget(ShipSnapshot snapshot,
+        IEnumerable<(long ModuleId, long[] Bank)> groups, int typeId)
+    {
+        if (typeId <= 0 || statics.Type(typeId) is not { } charge)
+            return ([], 0);
+
+        var requested = groups.Select(group => group.ModuleId).ToHashSet();
+        var fits = snapshot.Fitted.Where(module => requested.Contains(module.Id))
+            .Select(module => (module.Id, Capacity: statics.Type(module.TypeId) is { } type
+                ? AmmoRules.Capacity(statics, type, charge) : 0))
+            .Where(module => module.Capacity > 0).ToArray();
+        return fits.Length > 1 ? ([.. fits.Select(module => module.Id)], fits.Min(module => module.Capacity)) : ([], 0);
+    }
+
+    private static long HeldRounds(Item? charge, int typeId) => charge?.TypeId == typeId ? charge.Quantity : 0;
+
+    private static bool BankNeedsRounds(ShipSnapshot snapshot, IReadOnlyDictionary<int, Item> charges,
+        IReadOnlyList<long> members, int typeId, long target) =>
+        snapshot.Fitted.Any(module => members.Contains(module.Id) && HeldRounds(charges.GetValueOrDefault(module.Flag), typeId) < target);
+
     private static long BankLoadLevel(ShipSnapshot snapshot, IReadOnlyDictionary<int, Item> charges,
         IReadOnlyList<long> members, int typeId, long capacity, long available)
     {
-        var held = snapshot.Fitted.Where(module => members.Contains(module.Id)).Select(module =>
-            charges.TryGetValue(module.Flag, out var charge) && charge.TypeId == typeId ? charge.Quantity : 0).ToArray();
+        var held = snapshot.Fitted.Where(module => members.Contains(module.Id))
+            .Select(module => HeldRounds(charges.GetValueOrDefault(module.Flag), typeId)).ToArray();
 
         // Find the highest common level the source can fund without unloading members already above it.
         long level = 0;
@@ -463,6 +483,9 @@ public sealed partial class CharacterShips
         var kinds = requested.Select(i => i.TypeId).Concat(inModules.Select(c => c.TypeId)).ToHashSet();
         await work.LockAsync(work.Stacks.Values.Where(s => s.Flag == place.Flag && kinds.Contains(s.TypeId)).Concat(inModules));
 
+        var explicitType = requested.FirstOrDefault(item => item.OwnerId == work.SourceOwnerId)?.TypeId ?? 0;
+        var shared = SharedLoadTarget(work.Snapshot, groups, explicitType);
+        var bankTargets = new Dictionary<(long Master, int ChargeType), long>();
         foreach (var (moduleId, bank) in groups)
         {
             if (work.Snapshot.Fitted.FirstOrDefault(m => m.Id == moduleId) is not { } module || statics.Type(module.TypeId) is not { } moduleType)
@@ -474,18 +497,32 @@ public sealed partial class CharacterShips
             var moduleBefore = work.World.Attributes(module.Id);
             try
             {
-                var typeId = requested.FirstOrDefault(i => i.OwnerId == work.SourceOwnerId) is { } first ? first.TypeId : charge?.TypeId ?? 0;
+                var typeId = explicitType > 0 ? explicitType : charge?.TypeId ?? 0;
                 if (typeId <= 0 || statics.Type(typeId) is not { } chargeType || AmmoRules.Capacity(statics, moduleType, chargeType) is not (> 0 and var capacity)
                     || !MeetsChargeSkills(work.Snapshot, chargeType))
                 {
                     continue;
                 }
+                var sharedLoad = shared.Members.Contains(moduleId);
+                var members = sharedLoad ? shared.Members : bank;
+                var maximum = sharedLoad ? shared.Capacity : capacity;
                 var damageable = CrystalDamageState.IsDamageable(statics, typeId);
-                var sources = SelectAmmoSources(work, place, typeId, requested, named, damageable, requireNamed: bank.Length > 1);
-                var target = bank.Length == 1 ? capacity
-                    : BankLoadLevel(work.Snapshot, work.Charges, bank, typeId, capacity, sources.Sum(s => s.Quantity));
-                if (bank.Length > 1 && target <= (charge?.TypeId == typeId ? charge.Quantity : 0))
-                    continue;
+                var sources = SelectAmmoSources(work, place, typeId, requested, named, damageable, requireNamed: members.Length > 1);
+                var target = capacity;
+                if (members.Length > 1)
+                {
+                    var key = (members[0], typeId);
+                    if (!bankTargets.TryGetValue(key, out target))
+                    {
+                        target = BankLoadLevel(work.Snapshot, work.Charges, members, typeId, maximum, sources.Sum(s => s.Quantity));
+                        if (sources.Count > 0 && BankNeedsRounds(work.Snapshot, work.Charges, members, typeId, maximum)
+                            && !BankNeedsRounds(work.Snapshot, work.Charges, members, typeId, target))
+                            return new ShipRefused(ShipRefusal.NotEnoughBankCharges);
+                        bankTargets.Add(key, target);
+                    }
+                    if (target <= HeldRounds(charge, typeId))
+                        continue;
+                }
                 if (damageable && named.Count > 0 && sources.Count == 0)
                     continue;
                 var reload = ReloadMs(work.World, module.Id);
@@ -837,12 +874,22 @@ public sealed partial class CharacterShips
     /// </summary>
     public async Task<IReadOnlyList<ReloadPlan>> PlanReloadsAsync(
         long characterId, long shipId, IReadOnlyList<long> moduleIds, IReadOnlyList<long> chargeItemIds, long ammoLocationId, CancellationToken cancellationToken = default,
-        int chargeTypeId = 0, long? sourceOwnerId = null)
+        int chargeTypeId = 0, long? sourceOwnerId = null) =>
+        (await PlanReloadsCoreAsync(characterId, shipId, moduleIds, chargeItemIds, ammoLocationId, cancellationToken, chargeTypeId, sourceOwnerId)).Plans;
+
+    public Task<(IReadOnlyList<ReloadPlan> Plans, bool NotEnoughBankCharges)> PlanManualReloadsAsync(
+        long characterId, long shipId, IReadOnlyList<long> moduleIds, IReadOnlyList<long> chargeItemIds, long ammoLocationId,
+        CancellationToken cancellationToken, long? sourceOwnerId) =>
+        PlanReloadsCoreAsync(characterId, shipId, moduleIds, chargeItemIds, ammoLocationId, cancellationToken, 0, sourceOwnerId);
+
+    private async Task<(IReadOnlyList<ReloadPlan> Plans, bool NotEnoughBankCharges)> PlanReloadsCoreAsync(
+        long characterId, long shipId, IReadOnlyList<long> moduleIds, IReadOnlyList<long> chargeItemIds, long ammoLocationId,
+        CancellationToken cancellationToken, int chargeTypeId, long? sourceOwnerId)
     {
         var containerSource = ammoLocationId != shipId;
         if (containerSource && sourceOwnerId is null)
         {
-            return [];
+            return ([], false);
         }
         var named = chargeItemIds.ToHashSet();
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -850,7 +897,7 @@ public sealed partial class CharacterShips
         if (await BeginAmmoAsync(connection, transaction, characterId, shipId, ammoLocationId, AmmoWhere.Space, cancellationToken,
                 sourceOwnerId: sourceOwnerId, containerSource: containerSource, namedSourceIds: named, includeAmmoBay: true) is not { } work)
         {
-            return [];
+            return ([], false);
         }
         var place = PlaceOf(work.Snapshot, ammoLocationId) ?? (ammoLocationId, ContainerFlag);
         if (place.Location == shipId && chargeItemIds.Select(id => work.Stacks.GetValueOrDefault(id)).OfType<Item>().FirstOrDefault() is { } namedStack)
@@ -865,8 +912,11 @@ public sealed partial class CharacterShips
         }
         await statics.EnsureTypesAsync(requested.Select(i => i.TypeId), cancellationToken);
         var charges = work.Charges;
-        var groups = ReloadGroups(work.Snapshot, moduleIds);
+        var groups = ReloadGroups(work.Snapshot, moduleIds).ToArray();
+        var explicitType = requested.FirstOrDefault(item => item.OwnerId == work.SourceOwnerId)?.TypeId ?? 0;
+        var shared = SharedLoadTarget(work.Snapshot, groups, chargeTypeId == 0 ? explicitType : 0);
         var plans = new List<ReloadPlan>();
+        var bankTargets = new Dictionary<(long Master, int ChargeType), long>();
         foreach (var (moduleId, bank) in groups)
         {
             if (work.Snapshot.Fitted.FirstOrDefault(m => m.Id == moduleId) is not { } module || statics.Type(module.TypeId) is not { } moduleType)
@@ -875,22 +925,38 @@ public sealed partial class CharacterShips
             }
             charges.TryGetValue(module.Flag, out var charge);
             // the kind asked for: the one named, else the one given, else the kind of the charge the module has (a reloading gun whose slot is empty names its kind)
-            var typeId = requested.FirstOrDefault(i => i.OwnerId == work.SourceOwnerId) is { } first ? first.TypeId : chargeTypeId > 0 ? chargeTypeId : charge?.TypeId ?? 0;
+            var typeId = explicitType > 0 ? explicitType : chargeTypeId > 0 ? chargeTypeId : charge?.TypeId ?? 0;
             if (typeId <= 0 || statics.Type(typeId) is not { } chargeType || AmmoRules.Capacity(statics, moduleType, chargeType) is not (> 0 and var capacity)
                 || !MeetsChargeSkills(work.Snapshot, chargeType))
             {
                 continue;
             }
+            var sharedLoad = shared.Members.Contains(moduleId);
+            var members = sharedLoad ? shared.Members : bank;
+            var maximum = sharedLoad ? shared.Capacity : capacity;
             var damageable = CrystalDamageState.IsDamageable(statics, typeId);
-            var sources = SelectAmmoSources(work, place, typeId, requested, named, damageable, requireNamed: bank.Length > 1);
+            var sources = SelectAmmoSources(work, place, typeId, requested, named, damageable, requireNamed: members.Length > 1);
             var sameKind = charge is not null && charge.TypeId == typeId;
             var reload = ReloadMs(work.World, module.Id);
-            if ((bank.Length == 1 && sameKind && charge!.Quantity >= capacity)
-                || (bank.Length > 1 && chargeTypeId == 0 && bank.All(id => work.Snapshot.Fitted
-                    .FirstOrDefault(member => member.Id == id) is { } member
-                    && charges.GetValueOrDefault(member.Flag) is { } loaded && loaded.TypeId == typeId && loaded.Quantity >= capacity)))
+            long? bankTarget = null;
+            if (members.Length > 1 && chargeTypeId == 0)
             {
-                continue; // it is full
+                var key = (members[0], typeId);
+                if (!bankTargets.TryGetValue(key, out var target))
+                {
+                    target = BankLoadLevel(work.Snapshot, charges, members, typeId, maximum, sources.Sum(stack => stack.Quantity));
+                    if (sources.Count > 0 && BankNeedsRounds(work.Snapshot, charges, members, typeId, maximum)
+                        && !BankNeedsRounds(work.Snapshot, charges, members, typeId, target))
+                        return ([], true);
+                    bankTargets.Add(key, target);
+                }
+                if (target <= HeldRounds(charge, typeId))
+                    continue;
+                bankTarget = target;
+            }
+            else if (bank.Length == 1 && sameKind && charge!.Quantity >= capacity)
+            {
+                continue;
             }
             if (sources.Count == 0 && !(bank.Length > 1 && chargeTypeId > 0)
                 && ((damageable && named.Count > 0) || !(reload > 0 && sameKind)))
@@ -901,10 +967,12 @@ public sealed partial class CharacterShips
                 ammoLocationId, work.SourceOwnerId, place.Flag)
             {
                 BankModuleIds = bank.Length > 1 ? bank : [],
+                BankTargetQuantity = bankTarget,
+                SharedLoadModuleIds = sharedLoad ? shared.Members : [],
             });
         }
         await transaction.CommitAsync(cancellationToken);
-        return plans;
+        return (plans, false);
     }
 
     /// <summary>
@@ -943,9 +1011,10 @@ public sealed partial class CharacterShips
                 && (named.Count == 0 || named.Contains(i.Id))).Sum(i => i.Quantity);
         if (damageable && named.Count > 0 && available == 0)
             return null;
-        var level = plan.BankModuleIds.Count == 0 ? capacity
-            : BankLoadLevel(snapshot, snapshot.Charges.ToDictionary(charge => charge.Flag), plan.BankModuleIds, plan.ChargeTypeId, capacity, available);
-        return (level, available);
+        var members = plan.SharedLoadModuleIds.Count > 0 ? plan.SharedLoadModuleIds : plan.BankModuleIds;
+        var level = members.Count == 0 ? capacity
+            : BankLoadLevel(snapshot, snapshot.Charges.ToDictionary(charge => charge.Flag), members, plan.ChargeTypeId, capacity, available);
+        return (Math.Min(level, plan.BankTargetQuantity ?? level), available);
     }
 
     /// <summary>The SDE volatility rule and persisted wear of the crystal selected for a reload, when it is damageable.</summary>
@@ -1011,17 +1080,18 @@ public sealed partial class CharacterShips
         var sources = work.Stacks.Values.Where(s => s.LocationId == place.Location && s.Flag == place.Flag
                 && IsAmmoSource(s, plan.ChargeTypeId, damageable, named) && (named.Count == 0 || named.Contains(s.Id)))
             .OrderBy(s => s.Id).ToList();
-        IEnumerable<Item> loaded = plan.BankModuleIds.Count == 0
+        var members = plan.SharedLoadModuleIds.Count > 0 ? plan.SharedLoadModuleIds : plan.BankModuleIds;
+        IEnumerable<Item> loaded = members.Count == 0
             ? charge is null ? [] : [charge]
-            : work.Snapshot.Fitted.Where(member => plan.BankModuleIds.Contains(member.Id))
+            : work.Snapshot.Fitted.Where(member => members.Contains(member.Id))
                 .Select(member => work.Charges.GetValueOrDefault(member.Flag)).OfType<Item>();
         await work.LockAsync(sources.Concat(loaded).Concat(work.Stacks.Values.Where(s => charge is not null && s.TypeId == charge.TypeId)));
 
-        var level = plan.BankModuleIds.Count == 0 ? capacity
-            : BankLoadLevel(work.Snapshot, work.Charges, plan.BankModuleIds, plan.ChargeTypeId, capacity, sources.Sum(s => s.Quantity));
+        var level = members.Count == 0 ? capacity
+            : BankLoadLevel(work.Snapshot, work.Charges, members, plan.ChargeTypeId, capacity, sources.Sum(s => s.Quantity));
         var wanted = gun.Running ? Math.Max(0, gun.After - gun.Before) : 0;
         var held = charge?.TypeId == plan.ChargeTypeId ? charge.Quantity : 0;
-        var room = Math.Max(0, level - held);
+        var room = Math.Max(0, Math.Min(level, plan.BankTargetQuantity ?? level) - held);
         var before = StateOf(charge);
         var moduleBefore = work.World.Attributes(module.Id);
         var shortfall = wanted;
@@ -1032,7 +1102,7 @@ public sealed partial class CharacterShips
                 return new NothingHappened(); // a gun that runs keeps firing what it began the cycle with: the other kind is not put in it
             }
             if (charge is not null && charge.TypeId != plan.ChargeTypeId && (!damageable || sources.Count > 0)
-                && (plan.BankModuleIds.Count == 0 || room > 0))
+                && (members.Count == 0 || room > 0))
             {
                 await UnloadAsync(work, module, charge, place.Location, place.Flag, null);
                 charge = null;
@@ -1040,7 +1110,7 @@ public sealed partial class CharacterShips
             // a gun that runs is given what the simulation added to its rounds; one that does not, what it lacks
             var needed = room;
             if (gun.Running)
-                needed = plan.BankModuleIds.Count == 0 ? wanted : Math.Min(wanted, room);
+                needed = members.Count == 0 ? wanted : Math.Min(wanted, room);
             if (needed > 0 && sources.Count > 0)
             {
                 long missing;

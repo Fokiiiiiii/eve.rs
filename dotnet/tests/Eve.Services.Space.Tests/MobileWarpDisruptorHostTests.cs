@@ -402,6 +402,66 @@ public class MobileWarpDisruptorHostTests
     }
 
     [PgFact]
+    public async Task A_ship_maintenance_bay_allows_cargo_unfit_but_keeps_rigs_that_require_destruction()
+    {
+        const int orca = 28606, afterburner = 439, cargoRig = 31117;
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await DroneHostTests.FlyingWithADroneAsync(rig, shipTypeId: orca);
+        var ship = pilot.Session.GetInt("shipid")!.Value;
+        long module;
+        long fittedRig;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            module = await rig.Items.CreateAsync(connection, transaction,
+                new Eve.Inventory.NewItem(afterburner, pilot.Character, ship, Eve.Inventory.ItemFlags.MedSlot0, 1, true));
+            fittedRig = await rig.Items.CreateAsync(connection, transaction,
+                new Eve.Inventory.NewItem(cargoRig, pilot.Character, ship, 92, 1, true));
+            await transaction.CommitAsync();
+        }
+
+        var inventory = await rig.BindInventoryShipInSpaceAsync(pilot.Session);
+        var cargo = Py.Dict(("flag", new PyInt(CharacterShips.CargoFlag)));
+        await rig.InventoryCallAsync(pilot.Session, "Add", inventory, [new PyLong(module), new PyLong(ship)], cargo);
+        Assert.Equal(CharacterShips.CargoFlag, (await rig.Items.GetAsync(module))!.Flag);
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.InventoryCallAsync(pilot.Session, "Add", inventory,
+            [new PyLong(fittedRig), new PyLong(ship)], cargo).AsTask());
+        Assert.Equal(92, (await rig.Items.GetAsync(fittedRig))!.Flag);
+    }
+
+    [PgFact]
+    public async Task A_rig_can_be_destroyed_at_an_active_depot_but_not_outside_its_range()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var depotType = (await rig.Statics.TypesInGroupsAsync(["Mobile Depot"])).Single(row => row.Name == "Mobile Depot");
+        var (session, depot) = await PilotWithDisruptorAsync(rig, typeId: depotType.TypeId);
+        session.Set("solarsystemid2", new PyInt(rig.Space.SolarSystemOf(session)!.Value));
+        await rig.Containers.LaunchFromShipAsync(session, depot, CancellationToken.None);
+        rig.Now += 60_000;
+        await rig.Scheduler.RunDueAsync();
+        var shipId = session.GetInt("shipid")!.Value;
+        long fittedRig;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            fittedRig = await rig.Items.CreateAsync(connection, transaction,
+                new Eve.Inventory.NewItem(31790, session.CharacterId!.Value, shipId, 92, 1, true));
+            await transaction.CommitAsync();
+        }
+
+        var inventory = await rig.BindInventoryShipInSpaceAsync(session);
+        rig.Sim.MeasureAnswer = 3001;
+        await rig.InventoryCallAsync(session, "DestroyFitting", inventory, [new PyLong(fittedRig)]);
+        Assert.NotNull(await rig.Items.GetAsync(fittedRig));
+
+        rig.Sim.MeasureAnswer = 3000;
+        Events.Of(session);
+        await rig.InventoryCallAsync(session, "DestroyFitting", inventory, [new PyLong(fittedRig)]);
+        Assert.Null(await rig.Items.GetAsync(fittedRig));
+        Assert.Contains(Events.Of(session), notification => notification.Name == "OnItemChange");
+    }
+
+    [PgFact]
     public async Task A_depot_reload_checks_the_source_again_before_consuming_rounds()
     {
         await using var rig = await Rig.CreateAsync();

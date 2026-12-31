@@ -342,6 +342,53 @@ public class ReloadServiceTests
         LoadBankAsync(docked: false, first: 15, second: 0, loadedBefore: false, expected: 7, remaining: 1);
 
     [PgFact]
+    public async Task Reload_all_splits_named_cargo_between_banks_and_does_not_start_an_unfunded_load()
+    {
+        await using var flight = await InSpaceAsync(inHold: 1);
+        var owner = flight.Character.CharacterId;
+        var ship = flight.Character.ShipId;
+        var slave = await PutAsync(flight.Rig, owner, ship, 29, RailgunI, 1, singleton: true);
+        var otherMaster = await PutAsync(flight.Rig, owner, ship, 30, RailgunI, 1, singleton: true);
+        var otherSlave = await PutAsync(flight.Rig, owner, ship, 31, RailgunI, 1, singleton: true);
+        await flight.Rig.Ships.UpdateWeaponBanksAsync(ship, _ =>
+            new Dictionary<long, IReadOnlyList<long>> { [flight.Gun] = [slave], [otherMaster] = [otherSlave] });
+        Task<PyValue> ReloadAll(long stack) => flight.Rig.CallAsync(flight.Session, "LoadAmmo", flight.Oid,
+            new PyLong(ship), new PyList([new PyLong(flight.Gun), new PyLong(otherMaster)]), new PyList([new PyLong(stack)]), new PyLong(ship));
+        Events.Of(flight.Session);
+
+        var denied = await Assert.ThrowsAsync<MachoWrappedException>(() => ReloadAll(flight.Stack));
+
+        var error = Assert.IsType<PyObjectEx>(denied.Error.Payload);
+        var arguments = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(error.Header).Items[1]);
+        Assert.Equal("CannotLoadNotEnoughCharges", Assert.IsType<PyStr>(arguments.Items[0]).Value);
+        Assert.Empty(flight.Rig.Delay.Asked);
+        Assert.DoesNotContain(Events.Of(flight.Session), notice => notice.Name == "OnChargeBeingLoadedToModule");
+        Assert.Null(await InGunAsync(flight));
+        Assert.Equal(1, await HoldAsync(flight));
+
+        var sharedStack = await PutAsync(flight.Rig, owner, ship, Cargo, Antimatter, 15);
+        Assert.Same(PyNone.Instance, await ReloadAll(sharedStack));
+        var started = await UntilAsync(flight.Session, 8);
+        var loading = started.Where(notice => notice.Name == "OnChargeBeingLoadedToModule").ToArray();
+        Assert.Equal(4, loading.Length);
+        Assert.All(loading, notice => Assert.Equal(5000, Events.Number(notice.Args[2])));
+        Assert.Null(await InGunAsync(flight));
+        Assert.Equal(16, await HoldAsync(flight));
+
+        flight.Rig.Delay.Release();
+        var completed = new List<Events.Event>();
+        await WaitForAsync(() =>
+        {
+            completed.AddRange(Events.Of(flight.Session));
+            return ReadyMembers(completed).Count() == 4;
+        });
+        var inventory = await flight.Rig.Items.InLocationAsync(ship, owner);
+        Assert.All(new[] { Slot, 29, 30, 31 }, flag =>
+            Assert.Equal(3, Assert.Single(inventory, item => item.Flag == flag && item.TypeId == Antimatter).Quantity));
+        Assert.Equal(4, await HoldAsync(flight));
+    }
+
+    [PgFact]
     public Task A_weapon_bank_shares_rounds_across_both_named_stacks() =>
         LoadBankAsync(docked: false, first: 3, second: 14, loadedBefore: false, expected: 8, remaining: 1);
 

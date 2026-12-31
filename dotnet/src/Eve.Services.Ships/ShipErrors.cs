@@ -12,6 +12,7 @@ public static class ShipErrors
     /// <summary>The client's UserError kinds for a type and a group (eveexceptions/const.py).</summary>
     private const int UeTypeId = 4;
     private const int UeGroupId = 7;
+    private const int UeTypeIdList = 29;
 
     /// <summary>The error that answers a refusal (the static data names the skills and groups a message speaks of).</summary>
     public static MachoWrappedException Of(ShipRefused refused, DogmaStatic statics)
@@ -33,6 +34,10 @@ public static class ShipErrors
 
         switch (refused.Reason)
         {
+            case ShipRefusal.NotEnoughBankCharges:
+                return MachoErrors.ThrowUserError("CannotLoadNotEnoughCharges");
+            case ShipRefusal.CannotUnfitItem:
+                return MachoErrors.ThrowUserError("CannotUnfitItem", ("itemList", Py.Tuple(new PyInt(UeTypeIdList), new PyList([new PyInt(refused.ModuleTypeId)]))));
             case ShipRefusal.NotFitted:
                 return MachoErrors.ThrowUserError("DeniedShipChanged");
             case ShipRefusal.ModuleTooDamagedToBeOnlined:

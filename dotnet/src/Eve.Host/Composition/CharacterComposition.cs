@@ -479,6 +479,12 @@ internal sealed partial class CharacterServicesComposition
         foundations.Scheduler.Register(reconnectSweep, (_, token) => fleetLifecycle.SweepExpiredReconnectsAsync(token));
         await foundations.Scheduler.EnsureRecurringAsync(reconnectSweep, "sweep", TimeSpan.FromSeconds(5));
         characterEntryHooks.Add(dogmaSync);
+        characterEntryHooks.Add(new SubscriptionExpiry(omega, foundations.LocalTimers, async (session, characterId) =>
+        {
+            var before = await skills.ForCharacterAsync(characterId);
+            if (!session.IsClosed && session.CharacterId == characterId)
+                await dogmaSync.CloneGradeLapsedAsync(session, characterId, before);
+        }));
         var guests = new Eve.Services.Station.GuestLoginHook(characterSessions, stationGuestLedger);
         jumpCloneSpace.DockedLocationChanged = guests.OnLocationChanged;
         characterEntryHooks.Add(guests);

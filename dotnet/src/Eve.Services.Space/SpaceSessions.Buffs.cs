@@ -114,12 +114,15 @@ public sealed partial class SpaceSessions
     }
 
     /// <summary>A ship that enters a grid is told the buffs it carries (the simulation tells its pilot the state, OnDbuffUpdated). Nothing is sent without a buff.</summary>
-    internal void TellEnteredBuffs(ulong sessionId, long shipId, double nowMs)
+    internal void TellEnteredBuffs(ulong sessionId, long shipId, double nowMs) =>
+        TellBuffState(sessionId, shipId, nowMs, includeEmpty: false);
+
+    internal void TellBuffState(ulong sessionId, long shipId, double nowMs, bool includeEmpty)
     {
         var entries = Buffs.StateOf(shipId, nowMs)
             .Select(state => new SimBuffEntry(state.CollectionId, state.Value, Math.Max(0d, state.ExpiresAtMs - nowMs)))
             .ToArray();
-        if (entries.Length > 0)
+        if (includeEmpty || entries.Length > 0)
         {
             _sim.BuffState(sessionId, shipId, entries);
         }

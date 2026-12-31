@@ -65,10 +65,14 @@ public sealed partial class DogmaIMService
                 throw MachoErrors.ThrowUserError("GenericTooFarAway");
             var containerOutcome = await ships.LoadAmmoFromContainerAsync(
                 character, shipId, [.. IdsOf(call.Arg(1))], [.. IdsOf(call.Arg(2))], location, ownerId, call.Cancellation);
+            if (containerOutcome is ShipRefused refused)
+                throw ShipErrors.Of(refused, statics);
             TellAmmo(call.Session, character, containerOutcome);
             return None;
         }
         var outcome = await ships.LoadAmmoAsync(character, shipId, [.. IdsOf(call.Arg(1))], [.. IdsOf(call.Arg(2))], location, call.Cancellation);
+        if (outcome is ShipRefused refusedAmmo)
+            throw ShipErrors.Of(refusedAmmo, statics);
         TellAmmo(call.Session, character, outcome);
         return None;
     }

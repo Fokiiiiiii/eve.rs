@@ -715,6 +715,20 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         return _pilots.Values.Where(pilot => IsCloaked(pilot, now)).Select(pilot => pilot.ShipId).ToHashSet();
     }
 
+    internal IEnumerable<long> MaintenanceBayShipsInScene(ClientSession session, int capacityAttribute)
+    {
+        if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
+            yield break;
+
+        var scene = pilot.SimulationScene;
+        foreach (var candidate in _pilots.Values)
+        {
+            if (candidate.SimulationScene == scene && _statics.Type(candidate.TypeId) is { CategoryId: 6 } type
+                && type.Attributes.GetValueOrDefault(capacityAttribute) > 0)
+                yield return candidate.ShipId;
+        }
+    }
+
     private static bool IsCloaked(Pilot pilot, long now) =>
         (!pilot.ProtectionEnded && pilot.JumpCloak && pilot.InvulnerableUntil > now) ||
         pilot.RunningModules.Values.Any(module => Effects.CloakingEffect.IsCloakingEffect(module.EffectName));

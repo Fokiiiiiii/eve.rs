@@ -117,11 +117,13 @@ public sealed partial class SpaceContainers
         }
         foreach (var target in reached)
         {
-            await TellBuffsAsync(pilots[target], target, now);
+            await _space.KeepBuffsAsync(target, now);
+            await _space.BuffedAsync(pilots[target], CancellationToken.None);
         }
         return new WorkOutcome(true, "", ClientNotification: (
             "OnFleetBoosted",
-            [new Eve.Marshal.PyInt(checked((int)module.TypeId)), new Eve.Marshal.PyInt(reached.Count)]));
+            [new Eve.Marshal.PyInt(checked((int)module.TypeId)), new Eve.Marshal.PyInt(reached.Count)]),
+            BurstAudience: [.. reached.Select(target => ((ulong)pilots[target].SessionId, target))]);
     }
 
     private async Task<IReadOnlyList<(double[] Position, double Radius)>> OnlineControlTowerShieldsAsync(
@@ -306,10 +308,6 @@ public sealed partial class SpaceContainers
     {
         await _space.KeepBuffsAsync(shipId, now);
         await _space.BuffedAsync(pilot, CancellationToken.None);
-        var entries = _space.Buffs.StateOf(shipId, now)
-            .Select(state => new SimBuffEntry(state.CollectionId, state.Value, Math.Max(0d, state.ExpiresAtMs - now)))
-            .ToArray();
-        _log?.Invoke($"command burst buff state sent: session {pilot.SessionId}; ship {shipId}; entries [{string.Join(",", entries.Select(entry => $"{entry.CollectionId}:{entry.Value}:{entry.RemainingMs:F0}"))}]");
-        _sim.BuffState((ulong)pilot.SessionId, shipId, entries);
+        _space.TellBuffState((ulong)pilot.SessionId, shipId, now, includeEmpty: true);
     }
 }

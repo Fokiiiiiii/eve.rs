@@ -99,6 +99,7 @@ public sealed partial class SubscriptionMgrService(OmegaLicenses licenses)
 
     /// <summary>The session attribute holding the clone grade last told to the session. The client never reads it.</summary>
     public const string AnnouncedCloneGradeKey = "subscriptionCloneGrade";
+    public const string AnnouncedSubscriptionEndKey = "subscriptionEnd";
 
     /// <summary>The clone grade of an account (0 Alpha, 1 Omega), as the clone-grade answers report it.</summary>
     public long CloneGradeOf(PyValue? userId) => licenses.CloneGradeOf(userId);
@@ -130,6 +131,7 @@ public sealed partial class SubscriptionMgrService(OmegaLicenses licenses)
         session.Set(AnnouncedCloneGradeKey, new PyInt(cloneGrade));
         session.SendNotification("OnSubscriptionTimeUpdateServer", "clientID", endTime is { } end ? new PyLong(end) : PyNone.Instance);
         session.SendNotification("OnSubscriptionChangedServer", "clientID", new PyInt(cloneGrade));
+        session.ChangeLocally((AnnouncedSubscriptionEndKey, EndTime(endTime)));
     }
 
     /// <summary>Tells a session its current Omega end time without changing or reannouncing its clone grade.</summary>
@@ -143,11 +145,12 @@ public sealed partial class SubscriptionMgrService(OmegaLicenses licenses)
     public static void AnnouncePurchasedSubscription(ClientSession session, long previousGrade, long currentGrade, long endTime)
     {
         session.SendNotification("OnSubscriptionTimeUpdateServer", "clientID", new PyLong(endTime));
-        if (previousGrade == currentGrade)
-            return;
-
-        session.Set(AnnouncedCloneGradeKey, new PyInt(currentGrade));
-        session.SendNotification("OnSubscriptionChangedServer", "clientID", new PyInt(currentGrade));
+        if (previousGrade != currentGrade)
+        {
+            session.Set(AnnouncedCloneGradeKey, new PyInt(currentGrade));
+            session.SendNotification("OnSubscriptionChangedServer", "clientID", new PyInt(currentGrade));
+        }
+        session.ChangeLocally((AnnouncedSubscriptionEndKey, EndTime(endTime)));
     }
 
     /// <summary>

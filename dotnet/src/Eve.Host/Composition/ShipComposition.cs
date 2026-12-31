@@ -42,6 +42,10 @@ internal sealed partial class CharacterServicesComposition
     {
         ships = new CharacterShips(source, dogma, characters, items, skills, modules, training, expertSystems, spaceSchema)
         {
+            CloneSkillLimits = (character, levels) =>
+                training.Settings.HasOmega(character.AccountId) || !skillCatalog.HasAlphaCloneGrade(character.RaceId)
+                    ? levels
+                    : levels.Select(skill => skill with { Level = Math.Min(skill.Level, skillCatalog.AlphaMaxLevel(character.RaceId, skill.TypeId)) }).ToArray(),
             DeliverProjectItemsAsync = async (connection, transaction, actor, owner, station, item, quantity, ct) =>
             {
                 var office = await corporationOfficeStore.GetAsync(connection, transaction, owner, station, true, ct)

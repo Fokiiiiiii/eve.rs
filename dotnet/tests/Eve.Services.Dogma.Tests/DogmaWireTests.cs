@@ -11,6 +11,45 @@ namespace Eve.Services.Dogma.Tests;
 
 public class DogmaWireTests
 {
+    [Fact]
+    public void Incursion_resonance_and_weapon_attributes_follow_the_client_projection()
+    {
+        const long characterId = 101, shipId = 102;
+        var character = new Character(characterId, 1, "", 0, 1, 1, 1, 1, 1373, 1, null, null,
+            600_001, 600_001, 30_000_001, 20_000_001, 10_000_001, shipId, DateTimeOffset.UnixEpoch, null, null);
+        var ship = new Item(shipId, 601, characterId, 30_000_001, CharacterShips.InSpaceFlag, 1, true, null);
+        var gun = new Item(103, 602, characterId, shipId, 27, 1, true, null);
+        var bomb = new Item(104, 603, characterId, shipId, 28, 1, true, null);
+        var missile = new Item(105, 604, characterId, shipId, 29, 2, false, null);
+        var launcher = new Item(106, 605, characterId, shipId, 29, 1, true, null);
+        var statics = new DogmaStatic([], [new EffectDef(1, "turretFitted", EffectDef.Passive, []),
+            new EffectDef(2, "missileLaunching", EffectDef.Passive, []), new EffectDef(3, "useMissiles", EffectDef.Passive, [])],
+            [new TypeDef(601, 1, 6, new Dictionary<int, double> { [267] = .4, [271] = .6, [113] = .5 }, []),
+                new TypeDef(602, 1, 7, new Dictionary<int, double> { [64] = 4 }, [1]),
+                new TypeDef(603, 72, 7, new Dictionary<int, double> { [114] = 100 }, []),
+                new TypeDef(604, 1, 8, new Dictionary<int, double> { [117] = 80 }, [2]),
+                new TypeDef(605, 1, 7, new Dictionary<int, double>(), [3])]);
+        var world = new DogmaWorld(statics, characterId, shipId) { ClientIncursionPenalty = .25 };
+        foreach (var item in new[] { ship, gun, bomb, launcher, missile })
+            world.Add(new DogmaItem(item.Id, item.TypeId, characterId, item.LocationId, item.Flag, ItemState.Online));
+        var snapshot = new ShipSnapshot { Character = character, Ship = ship, Fitted = [gun, bomb, launcher],
+            Charges = [missile], Skills = [], World = world };
+        var info = new DogmaInfo(statics);
+
+        Assert.Equal(.5, info.ShipAttributes(snapshot)[267], 6);
+        Assert.Equal(.75, info.ShipAttributes(snapshot)[271], 6);
+        Assert.Equal(.5, info.ShipAttributes(snapshot)[113], 6);
+        Assert.Equal(3, info.ModuleAttributes(snapshot, gun.Id)[64]);
+        Assert.Equal(75, info.ModuleAttributes(snapshot, bomb.Id)[114]);
+        Assert.Equal(60, info.ChargeAttributes(snapshot, missile)[117]);
+        Assert.Equal(4, world.Get(gun.Id, 64));
+
+        world.ClientIncursionPenalty = 0;
+        Assert.Equal(.4, info.ShipAttributes(snapshot)[267], 6);
+        Assert.Equal(4, info.ModuleAttributes(snapshot, gun.Id)[64]);
+        Assert.Equal(80, info.ChargeAttributes(snapshot, missile)[117]);
+    }
+
     [Theory]
     [InlineData(24)]
     [InlineData(23)]

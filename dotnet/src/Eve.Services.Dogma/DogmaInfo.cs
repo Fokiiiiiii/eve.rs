@@ -33,6 +33,10 @@ public sealed class DogmaInfo(DogmaStatic statics)
     public const int Quantity = 805;
     private const int CloneJumpCooldown = 1921;
     private const int PilotSecurityStatus = 2610;
+    private const int DamageMultiplier = 64;
+    private const int SmartbombGroup = 72;
+    private static readonly int[] DamageAttributes = [114, 116, 117, 118];
+    private static readonly int[] ShieldArmorResonances = [267, 268, 269, 270, 271, 272, 273, 274];
 
     /// <summary>Every item is told about these, with these values when its type has none of its own.</summary>
     private static readonly (int Attribute, double Default)[] Intrinsic = [(Mass, 0), (Capacity, 0), (Volume, 0), (Radius, 1)];
@@ -88,6 +92,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
         attributes[ShieldCharge] = Round6(s.World.Get(s.Ship.Id, ShieldCapacity) * s.Condition.ShieldCharge);
         attributes[ArmorDamage] = Round6(s.World.Get(s.Ship.Id, ArmorHitPoints) * s.Condition.ArmorDamage);
         attributes[PilotSecurityStatus] = SecurityStatus;
+        ScaleAttributes(attributes, ShieldArmorResonances, 1 + s.World.ClientIncursionPenalty);
         return attributes;
     }
 
@@ -102,7 +107,27 @@ public sealed class DogmaInfo(DogmaStatic statics)
         attributes[ShieldCharge] = condition.ShieldCharge;
         attributes[ArmorDamage] = condition.ArmorDamage;
         attributes[Quantity] = 1;
+        if (s.World.ClientIncursionPenalty > 0 && s.World.Item(moduleId) is { } item)
+        {
+            var scale = 1 - s.World.ClientIncursionPenalty;
+            if (statics.Type(item.TypeId)?.GroupId == SmartbombGroup)
+                ScaleAttributes(attributes, DamageAttributes, scale);
+            else if (HasEffect(item.TypeId, "turretFitted", "lightningWeapon"))
+                attributes[DamageMultiplier] = attributes.GetValueOrDefault(DamageMultiplier, 1) * scale;
+        }
         return attributes;
+    }
+
+    private bool HasEffect(int typeId, params string[] names) =>
+        statics.Type(typeId)?.EffectIds.Select(statics.Effect)
+            .Any(effect => effect is not null && names.Contains(effect.Name.Trim(), StringComparer.OrdinalIgnoreCase)) == true;
+
+    private static void ScaleAttributes(Dictionary<int, double> attributes, IEnumerable<int> ids, double scale)
+    {
+        if (scale == 1) return;
+        foreach (var id in ids)
+            if (attributes.TryGetValue(id, out var value))
+                attributes[id] = value * scale;
     }
 
     /// <summary>The character's attributes with the ship's changes to them (its fitting and the rookie ship's bonus among them).</summary>
@@ -168,7 +193,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
     }
 
     /// <summary>The key the client knows a charge in a slot by: the ship, the slot's flag and the type of the charge.</summary>
-    private static PyValue ChargeKey(ShipSnapshot s, Eve.Inventory.Item charge) => Py.Tuple(InventoryWire.Id(s.Ship.Id), new PyInt(charge.Flag), new PyInt(charge.TypeId));
+    public static PyValue ChargeKey(ShipSnapshot s, Eve.Inventory.Item charge) => Py.Tuple(InventoryWire.Id(s.Ship.Id), new PyInt(charge.Flag), new PyInt(charge.TypeId));
 
     /// <summary>
     /// What the client is told about a charge in a slot: its attributes, with the rounds it holds (805) and, besides, the capacitor need and the range, which are nothing
@@ -176,14 +201,18 @@ public sealed class DogmaInfo(DogmaStatic statics)
     /// </summary>
     private PyValue ChargeInfo(ShipSnapshot s, Eve.Inventory.Item charge, PyValue key, PyValue invItem, long now)
     {
-        return DogmaWire.ItemInfo(0, invItem, new PyDict([]), DogmaWire.Attributes(ChargeAttributes(s, charge.Id)), now, key);
+        return DogmaWire.ItemInfo(0, invItem, new PyDict([]), DogmaWire.Attributes(ChargeAttributes(s, charge)), now, key);
     }
 
-    private Dictionary<int, double> ChargeAttributes(ShipSnapshot s, long chargeId)
+    public IReadOnlyDictionary<int, double> ChargeAttributes(ShipSnapshot s, Eve.Inventory.Item charge)
     {
-        var attributes = WithIntrinsics(s, chargeId);
+        var attributes = WithIntrinsics(s, charge.Id);
         attributes.TryAdd(6, 0);
         attributes.TryAdd(54, 0);
+        if (s.World.ClientIncursionPenalty > 0
+            && HasEffect(charge.TypeId, "missileLaunching", "torpedoLaunching", "fofMissileLaunching")
+            && s.Fitted.Any(module => module.Flag == charge.Flag && HasEffect(module.TypeId, "useMissiles")))
+            ScaleAttributes(attributes, DamageAttributes, 1 - s.World.ClientIncursionPenalty);
         return attributes;
     }
 
@@ -193,8 +222,8 @@ public sealed class DogmaInfo(DogmaStatic statics)
             return ShipAttributes(snapshot);
         if (snapshot.Fitted.Any(module => module.Id == itemId))
             return ModuleAttributes(snapshot, itemId);
-        if (snapshot.Charges.Any(charge => charge.Id == itemId))
-            return ChargeAttributes(snapshot, itemId);
+        if (snapshot.Charges.FirstOrDefault(charge => charge.Id == itemId) is { } charge)
+            return ChargeAttributes(snapshot, charge);
         return snapshot.World.Attributes(itemId);
     }
 

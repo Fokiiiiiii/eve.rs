@@ -423,7 +423,10 @@ public sealed partial class SpaceSessions
             await AnnounceSpaceRelocationAsync(session, moved.Ship, previousSystemId, place);
             SystemEntered?.Invoke(solarSystemId);
             if (previousSystemId != solarSystemId)
+            {
+                await NotifyPilotEnteredSystemAsync(characterId, sessionId, solarSystemId, previousSystemId);
                 await ReplayProbesAsync(session);
+            }
             return null;
         }
 
@@ -525,6 +528,7 @@ public sealed partial class SpaceSessions
         // the objects bound to the old place let go, as a jump's arrival lets them go (the client binds the new ballpark)
         await CompleteBoundObjectReleasesAsync(entryReleases, cancellationToken);
         SystemEntered?.Invoke(solarSystemId);
+        await NotifyPilotEnteredSystemAsync(characterId, sessionId, solarSystemId);
         await ReplayProbesAsync(session);
         _transitions.StartSessionChange(sessionId);
         await RefreshTetherPolicyAsync(session, cancellationToken);
@@ -583,6 +587,7 @@ public sealed partial class SpaceSessions
         var releases = AnnounceDockedRelocation(session, pending.Moved!, place, pending.PreviousStationId, pending.PreviousStructureId);
         await CompleteBoundObjectReleasesAsync(releases, CancellationToken.None);
         SystemEntered?.Invoke(solarSystemId);
+        await NotifyPilotEnteredSystemAsync(pending.CharacterId, id, solarSystemId);
         await ReplayProbesAsync(session);
         _transitions.StartSessionChange(id);
         await RefreshTetherPolicyAsync(session, cancellationToken);

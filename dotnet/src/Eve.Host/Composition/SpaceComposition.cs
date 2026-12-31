@@ -306,6 +306,7 @@ internal sealed partial class CharacterServicesComposition
             if (shipLogos is { } logos)
                 spaceSessions.ReadShipLogos = logos.FittingsAsync;
             dogmaSync.RefreshSpaceShip = (session, token) => spaceSessions.RefreshShipAsync(session, token);
+            dogmaSync.PrepareSpaceDogma = spaceSessions.PrepareSpaceDogmaAsync;
             spaceSessions.TimedActions = foundations.Scheduler;
             spaceSessions.RegisterEmanationExpiry(foundations.Scheduler);
             foundations.Scheduler.Register(Eve.Services.Space.SpaceSessions.ShipSelfDestructJobKind, spaceSessions.CompleteShipSelfDestructAsync);
@@ -854,17 +855,36 @@ internal sealed partial class CharacterServicesComposition
             await incursions.AttachAsync();
             incursionDirector = incursions;
             var incursionNotices = new IncursionNotices(characterSessions, incursions.ReadActiveAsync,
-                message => Console.Error.WriteLine($"eve-host: {message}"));
+                message => Console.Error.WriteLine($"eve-host: {message}"),
+                session => session.GetInt("solarsystemid") is > 0 && spaceSessions.IsInSpace(session));
             characterEntryHooks.Add(incursionNotices);
+            spaceSessions.NotifyIncursionEntryAsync = incursionNotices.RefreshEntryAsync;
+            bool PublishIncursionPenalty(int system, double penalty)
+            {
+                sim.SetIncursionPenalty(system, penalty);
+                return spaceSessions.SetIncursionPenalty(system, penalty);
+            }
+            async Task RefreshIncursionPenaltiesAsync(IEnumerable<int> systems, CancellationToken token)
+            {
+                var changed = new HashSet<int>();
+                await incursions.ApplyPenaltiesAsync(systems, (system, penalty) =>
+                {
+                    if (PublishIncursionPenalty(system, penalty))
+                        changed.Add(system);
+                }, token);
+                foreach (var (sessionId, shipId) in spaceSessions.PilotsForSystemEnvironment(changed))
+                    await spaceSessions.RefreshSystemEnvironmentAsync(sessionId, shipId, token);
+            }
             incursions.NotifyChangedAsync = async (systems, ended, token) =>
             {
-                await incursions.ApplyPenaltiesAsync(systems, sim.SetIncursionPenalty, token);
                 await incursionNotices.OnChangedAsync(systems, ended, token);
+                await RefreshIncursionPenaltiesAsync(systems, token);
             };
-            spaceSessions.RefreshIncursionAsync = (system, token) => incursions.ApplyPenaltiesAsync([system], sim.SetIncursionPenalty, token);
+            spaceSessions.RefreshIncursionAsync = (system, token) =>
+                incursions.ApplyPenaltiesAsync([system], (id, penalty) => PublishIncursionPenalty(id, penalty), token);
             const string refreshPenalties = "incursion.combat";
             foundations.Scheduler.Register(refreshPenalties, (_, token) =>
-                incursions.ApplyPenaltiesAsync(spaceSessions.OccupiedSystems(), sim.SetIncursionPenalty, token));
+                RefreshIncursionPenaltiesAsync(spaceSessions.OccupiedSystems(), token));
             await foundations.Scheduler.EnsureRecurringAsync(refreshPenalties, "decay", TimeSpan.FromMinutes(1));
             spaceContainers.SiteBeaconsChangedAsync = (systems, token) => incursionNotices.OnChangedAsync(systems, null, token, influenceChanged: false);
             spaceSessions.ReadIncursionBountyMultiplierAsync = incursions.BountyMultiplierAsync;

@@ -105,6 +105,9 @@ public sealed class DogmaWorld
     /// <summary>The structure the modules and skills of a structure act on, as the ship is for a ship (0 when the world has no structure).</summary>
     public long StructureId { get; private set; }
 
+    /// <summary>The incursion combat penalty projected on client attributes. The simulation applies it separately.</summary>
+    public double ClientIncursionPenalty { get; set; }
+
     public IEnumerable<DogmaItem> Items => _items.Values;
 
     public DogmaItem? Item(long id) => _items.GetValueOrDefault(id);

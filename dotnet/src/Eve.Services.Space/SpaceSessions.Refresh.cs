@@ -104,6 +104,12 @@ public sealed partial class SpaceSessions
                 .Where(attribute => attribute.Key != Eve.Services.Dogma.DogmaInfo.Quantity)
                 .Select(attribute => Eve.Services.Ships.ShipNotifications.AttributeChange(
                     snapshot.Character.Id, module.Id, attribute.Key, fileTime, null, attribute.Value))))
+            .Concat(snapshot.Charges.SelectMany(charge => info.ChargeAttributes(snapshot, charge)
+                .Where(attribute => attribute.Key is ModuleAttributes.EmDamage or ModuleAttributes.ExplosiveDamage
+                    or ModuleAttributes.KineticDamage or ModuleAttributes.ThermalDamage)
+                .Select(attribute => ShipNotifications.AttributeChange(
+                    snapshot.Character.Id, Eve.Services.Dogma.DogmaInfo.ChargeKey(snapshot, charge),
+                    attribute.Key, fileTime, null, attribute.Value))))
             .ToArray();
         if (changes.Length > 0)
         {
@@ -116,6 +122,11 @@ public sealed partial class SpaceSessions
         if (pilot.RunningModules.IsEmpty) return;
         foreach (var (moduleId, running) in pilot.RunningModules.ToArray())
         {
+            if (snapshot.World.Item(moduleId) is null)
+            {
+                await OfflineAsync(pilot.Session, moduleId, cancellationToken);
+                continue;
+            }
             var made = ModulePackages.Of(snapshot, _statics, moduleId, running.EffectName, running.TargetId, running.Repeat, running.Aim, running.AimEnd, AutoReloadsOf(pilot));
             if (made.Effect is not { } effect || (running.Stopping && effect.Off is null))
             {

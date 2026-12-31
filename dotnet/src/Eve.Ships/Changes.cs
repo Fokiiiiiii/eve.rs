@@ -72,6 +72,10 @@ public enum ShipRefusal
     ModuleTooDamagedToBeOnlined,
 
     NotEnoughFighterBaySpace,
+
+    CannotUnfitItem,
+
+    NotEnoughBankCharges,
 }
 
 public abstract record ShipOutcome;

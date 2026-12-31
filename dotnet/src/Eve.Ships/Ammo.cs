@@ -58,6 +58,8 @@ public sealed record ReloadPlan(
     int? SourceFlag = null)
 {
     public IReadOnlyList<long> BankModuleIds { get; init; } = [];
+    public long? BankTargetQuantity { get; init; }
+    public IReadOnlyList<long> SharedLoadModuleIds { get; init; } = [];
 }
 
 /// <summary>

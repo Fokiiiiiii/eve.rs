@@ -92,18 +92,23 @@ public sealed partial class InvBrokerService
             || IdOf(call.Arg(0)) is not { } itemId || itemId <= 0)
             return None;
 
+        var inSpace = context.Kind == Kind.Ship && call.Session.GetInt("shipid") == context.ItemId
+            && space?.IsInSpace(call.Session) == true;
         var outcome = context.Kind switch
         {
             Kind.Structure when DestroyControlledRigAsync is { } destroy =>
                 await destroy(call.Session, context.ItemId, itemId, call.Cancellation),
             Kind.Ship when StationOf(call.Session) is { } station =>
                 await ships.DestroyRigAsync(character, context.ItemId, itemId, station, call.Cancellation),
+            Kind.Ship when inSpace => await ships.DestroyRigAsync(character, context.ItemId, itemId, null, call.Cancellation),
             _ => new NothingHappened(),
         };
         switch (outcome)
         {
             case ShipChanged changed:
                 await SendDockedMoveAsync(call.Session, character, changed, null);
+                if (inSpace)
+                    await space!.RefreshShipNameAsync(call.Session, context.ItemId, CancellationToken.None);
                 break;
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, statics);

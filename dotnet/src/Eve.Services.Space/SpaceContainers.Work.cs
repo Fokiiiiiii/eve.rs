@@ -20,7 +20,7 @@ public sealed partial class SpaceContainers
     private readonly record struct WorkOutcome(
         bool Accepted, string Reason, long Remaining = 0, long Delivered = 0, bool Complete = true, (string Topic, object Payload, string Key)? Fact = null,
         PyValue[]? Notice = null, (string Name, PyValue[] Args)? Scan = null, (string Name, PyValue[] Args)? ClientNotification = null,
-        long DepletedUnits = 0)
+        long DepletedUnits = 0, IReadOnlyList<(ulong SessionId, long ShipId)>? BurstAudience = null)
     {
         public static WorkOutcome Refuse(string reason) => new(false, reason);
     }
@@ -146,6 +146,12 @@ public sealed partial class SpaceContainers
         if (outcome.ClientNotification is { } notification && _space.ClientSessionOf(cycle.SessionId) is { } recipient)
         {
             recipient.SendNotification(notification.Name, "clientID", notification.Args);
+        }
+        // The client receives the source's confirmation before the HUD state in Destiny history.
+        if (outcome.BurstAudience is { } audience)
+        {
+            foreach (var (sessionId, shipId) in audience)
+                _space.TellBuffState(sessionId, shipId, _nowUnixMs(), includeEmpty: true);
         }
     }
 

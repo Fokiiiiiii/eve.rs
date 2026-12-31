@@ -750,9 +750,6 @@ public sealed partial class SpaceSessions
                         EmanationLockChanged?.Invoke(pilot.CharacterId, activated, true);
                     await ReplayProbesAsync(session);
                     Background(() => RefreshTetherPolicyAsync(session));
-                    // a system with an environment (a wormhole's effects) changes what the ship flies with: the simulation is given it again
-                    if (SystemEnvironment is { } environmentOf && (environmentOf(jumped.ToSystem).Count > 0 || environmentOf(pilot.SolarSystemId).Count > 0))
-                        Background(() => RefreshEnvironmentAsync(session, pilot.CharacterId, pilot.ShipId));
                     return true;
                 },
                 null,
@@ -768,8 +765,8 @@ public sealed partial class SpaceSessions
             }
             else
             {
-                        await ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None);
-                        await NotifyPilotEnteredSystemAsync(pilot.CharacterId, (ulong)session.SessionId, jumped.ToSystem);
+                await ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None);
+                await NotifyPilotEnteredSystemAsync(pilot.CharacterId, (ulong)session.SessionId, jumped.ToSystem, jumped.FromSystem);
                 if (inspectContraband)
                     await ApplyContrabandAsync(session, pilot.CharacterId, pilot.ShipId, jumped.ToSystem, CancellationToken.None);
                 TellEnteredBuffs((ulong)session.SessionId, pilot.ShipId, _nowUnixMs());

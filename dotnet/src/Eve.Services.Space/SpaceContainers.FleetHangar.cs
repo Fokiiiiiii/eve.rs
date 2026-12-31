@@ -7,6 +7,32 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceContainers
 {
+    private async Task<bool> LockMaintenanceBayFittingAsync(Npgsql.NpgsqlConnection connection,
+        Npgsql.NpgsqlTransaction transaction, Item ship, CancellationToken cancellationToken)
+    {
+        if (_space.SessionOfShip(ship.Id) is not { } session || session.CharacterId != ship.OwnerId
+            || _space.SolarSystemOf(session) is not { } system || ship.LocationId != system
+            || _space.IsCloaked(session)
+            || _statics.AttributeId("shipMaintenanceBayCapacity") is not { } capacity)
+            return false;
+
+        foreach (var provider in _space.MaintenanceBayShipsInScene(session, capacity))
+        {
+            if (provider != ship.Id)
+            {
+                var reply = await _sim.CommandAsync((ulong)session.SessionId, Eve.Space.SimCommands.Measure, [provider], cancellationToken);
+                if (!reply.Accepted || reply.Distance is not (>= 0 and <= MaintenanceBayUseRange))
+                    continue;
+            }
+            var hull = provider == ship.Id ? ship : await _items.GetAsync(provider, cancellationToken);
+            if (hull is { Flag: CharacterShips.InSpaceFlag } && hull.LocationId == system
+                && _statics.Type(hull.TypeId) is { CategoryId: 6 } type && type.Attributes.GetValueOrDefault(capacity) > 0
+                && await MayUseMaintenanceBayAsync(ship.OwnerId, hull, cancellationToken, connection, transaction))
+                return true;
+        }
+        return false;
+    }
+
     private async Task<Item?> OpenFleetHangarAsync(ClientSession session, long shipId, CancellationToken token) =>
         (await OpenSharedShipBaysAsync(session, shipId, token, CharacterShips.FleetHangarFlag))?.Ship;
 

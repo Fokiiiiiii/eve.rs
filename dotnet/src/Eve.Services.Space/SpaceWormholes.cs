@@ -27,6 +27,60 @@ public sealed partial class SpaceSessions
 
     public Func<int, IReadOnlyList<Eve.Dogma.EffectDef>>? SystemEnvironment { get; set; }
 
+    private readonly ConcurrentDictionary<int, double> _incursionPenalties = new();
+
+    public bool SetIncursionPenalty(int system, double penalty)
+    {
+        var previous = _incursionPenalties.GetValueOrDefault(system);
+        if (penalty > 0)
+            _incursionPenalties[system] = penalty;
+        else
+            _incursionPenalties.TryRemove(system, out _);
+        return previous != penalty;
+    }
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ClientSession, AdvertisedEnvironment> _advertisedEnvironments = new();
+
+    private sealed class AdvertisedEnvironment
+    {
+        public long CharacterId { get; set; }
+        public (int Effect, long Source, int Type)[] Effects { get; set; } = [];
+    }
+
+    private void TellSystemEnvironment(Pilot pilot, IEnumerable<int> beaconTypes, bool start = true)
+    {
+        var system = pilot.SimulationScene.LocationId;
+        var next = beaconTypes.Distinct().Order().SelectMany(typeId =>
+            (_statics.Type(typeId)?.EffectIds ?? []).Distinct().Order().Select(effectId =>
+                (Effect: effectId, Source: ((long)system << 32) | (uint)typeId, Type: typeId))).ToArray();
+        var advertised = _advertisedEnvironments.GetValue(pilot.Session, static _ => new AdvertisedEnvironment());
+        lock (advertised)
+        {
+            if (_pilots.GetValueOrDefault((ulong)pilot.Session.SessionId) != pilot || pilot.SimulationScene.LocationId != system)
+                return;
+            if (advertised.CharacterId != pilot.CharacterId)
+            {
+                advertised.CharacterId = pilot.CharacterId;
+                advertised.Effects = [];
+            }
+            foreach (var old in advertised.Effects.Except(next))
+                Send("OnSystemWideEffectStop", old);
+            if (start)
+            {
+                foreach (var effect in next.Except(advertised.Effects))
+                    Send("OnSystemWideEffectStart", effect);
+                advertised.Effects = next;
+            }
+            else
+            {
+                advertised.Effects = advertised.Effects.Intersect(next).ToArray();
+            }
+        }
+
+        void Send(string name, (int Effect, long Source, int Type) effect) =>
+            pilot.Session.SendNotification(name, "charid", new PyInt(effect.Effect), InventoryWire.Id(effect.Source), new PyInt(effect.Type));
+    }
+
     /// <summary>The environment effects of the system the ship is in, from the pilot that flies it (no pilot, no environment).</summary>
     private IReadOnlyList<Eve.Dogma.EffectDef> EnvironmentOf(long shipId)
     {
@@ -51,14 +105,32 @@ public sealed partial class SpaceSessions
     /// The ship is given to the simulation again after it changes system: its buffs are synced to the system it is in now (the environment of its
     /// wormhole), and the simulation flies it with the ship's attributes from then on (its spec is kept from when it entered).
     /// </summary>
-    private async Task RefreshEnvironmentAsync(ClientSession session, long characterId, long shipId)
+    private async Task RefreshEnvironmentAsync(ClientSession session, long characterId, long shipId, int? previousSystem = null, bool force = true)
     {
         try
         {
-            if (await _ships.LoadAsync(characterId, CancellationToken.None) is not { } flown || flown.Ship.Id != shipId)
-                return;
-            await SyncBuffsAsync(flown.World, shipId, CancellationToken.None);
-            _sim.ShipChanged((ulong)session.SessionId, await PilotShipSpecAsync(flown, CancellationToken.None));
+            var sessionId = (ulong)session.SessionId;
+            if (_pilots.TryGetValue(sessionId, out var pilot) && pilot.CharacterId == characterId && pilot.ShipId == shipId)
+            {
+                var scene = pilot.SimulationScene;
+                if (scene.InstanceId == 0 && RefreshIncursionAsync is { } refresh)
+                {
+                    try { await refresh(scene.LocationId, CancellationToken.None); }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        _log?.Invoke($"incursion effects for system {scene.LocationId} will retry on the next refresh: {error.Message}");
+                    }
+                }
+                if (_pilots.GetValueOrDefault(sessionId) != pilot || pilot.SimulationScene != scene) return;
+
+                var advertised = _advertisedEnvironments.TryGetValue(session, out var known)
+                    && known.CharacterId == characterId && known.Effects.Length > 0;
+                if (force || advertised || EnvironmentOf(shipId).Count > 0 || _incursionPenalties.ContainsKey(scene.LocationId)
+                    || previousSystem is { } origin && _incursionPenalties.ContainsKey(origin))
+                    await RefreshDogmaAsync(sessionId, pilot, CancellationToken.None, RefreshKind.Buffs, systemArrival: true);
+                else if (NotifyIncursionEntryAsync is { } notify)
+                    await notify(session, characterId, CancellationToken.None);
+            }
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {

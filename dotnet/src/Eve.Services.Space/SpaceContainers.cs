@@ -117,6 +117,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         (_deployed, _scheduler, _source) = (deployed, scheduler, source);
         _scheduler?.Register(ContainerAnchorJob, FinishContainerAnchorAsync);
         _ships.LockFittingDepotAsync = LockFittingDepotAsync;
+        _ships.LockMaintenanceBayFittingAsync = LockMaintenanceBayFittingAsync;
         _startedAtMs = _nowUnixMs();
         _shipConfigurations = source is null ? null : new PgShipConfigurationStore(source, spaceItems.Schema);
         _deployedExpiry = new() { [MobileDepotKind] = ExpireUtilityAsync, [TractorKind] = ExpireUtilityAsync, [JumpUnitKind] = ExpireUtilityAsync, [ScanInhibitorKind] = ExpireUtilityAsync, [CynoFieldKind] = ExpireCynoFieldAsync, [DisruptorKind] = ExpireDisruptorAsync, [InhibitorKind] = ExpireDisruptorAsync, [BeaconKind] = ExpireBeaconAsync, [ObservatoryKind] = ExpireDisruptorAsync };
@@ -142,6 +143,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     {
         _sim.Received -= OnReceived;
         if (_ships.LockFittingDepotAsync == LockFittingDepotAsync) _ships.LockFittingDepotAsync = null;
+        if (_ships.LockMaintenanceBayFittingAsync == LockMaintenanceBayFittingAsync) _ships.LockMaintenanceBayFittingAsync = null;
         _sim.Lost -= Forgotten;
         _space.SystemEntered -= SystemEntered;
         _space.WreckPlaced -= WreckPlaced;

@@ -378,7 +378,14 @@ internal sealed class FakeSim : ISimulation
     /// <summary>The buff states the host sent, in order (a command burst's, protocol 43).</summary>
     public List<SimBuffState> BuffStates { get; } = [];
 
-    public void BuffState(ulong sessionId, long shipId, IReadOnlyList<SimBuffEntry> entries) => BuffStates.Add(new SimBuffState(sessionId, shipId, entries));
+    public Action<SimBuffState>? OnBuffState { get; set; }
+
+    public void BuffState(ulong sessionId, long shipId, IReadOnlyList<SimBuffEntry> entries)
+    {
+        var state = new SimBuffState(sessionId, shipId, entries);
+        BuffStates.Add(state);
+        OnBuffState?.Invoke(state);
+    }
 
     /// <summary>What a can that is placed is answered with: where it lies (the test's own place when none is set), or why not.</summary>
     public CommandReply? PlaceContainerAnswer { get; set; }

@@ -162,6 +162,48 @@ public class CommandBurstHostTests
     }
 
     [PgFact]
+    public async Task A_stronger_burst_outlives_its_departing_source_then_yields_to_the_later_weaker_burst()
+    {
+        const int shieldCommandBurstII = 43555;
+        await using var rig = await Rig.CreateAsync();
+        var strong = await FlyingWithAsync(rig, shieldCommandBurstII, sessionId: 1);
+        var weak = await FlyingWithAsync(rig, ShieldCommandBurstI, characterName: Guid.NewGuid().ToString("N")[..8], sessionId: 2);
+        var receiver = await DroneHostTests.FlyingWithADroneAsync(rig, characterName: Guid.NewGuid().ToString("N")[..8], sessionId: 3);
+        rig.Space.FleetMatesAmongAsync = AllFleetMates;
+        await LoadChargeAsync(rig, strong, ShieldHarmonizing);
+        await LoadChargeAsync(rig, weak, ShieldHarmonizing);
+        rig.Space.StartModuleForTest((ulong)strong.Session.SessionId, strong.Module);
+        rig.Space.StartModuleForTest((ulong)weak.Session.SessionId, weak.Module);
+
+        Events.Of(strong.Session);
+        var confirmationWasSentBeforeHud = false;
+        rig.Sim.OnBuffState = state =>
+        {
+            if (state.ShipId == ShipIdOf(receiver))
+                confirmationWasSentBeforeHud = Events.Of(strong.Session, clear: false).Any(notice => notice.Name == "OnFleetBoosted");
+        };
+        var start = rig.Now;
+        Assert.True((await ModuleFuelHostTests.SettleAsync(rig, BurstCycle(strong, 1, ShipIdOf(receiver)))).Accepted);
+        Assert.True(confirmationWasSentBeforeHud);
+        rig.Sim.OnBuffState = null;
+        rig.Now += 1_000;
+        Assert.True((await ModuleFuelHostTests.SettleAsync(rig, BurstCycle(weak, 2, ShipIdOf(receiver)))).Accepted);
+        strong.Session.Close();
+        await Rig.UntilAsync(() => !rig.Space.IsInSpace(strong.Session));
+
+        BuffState Current() => Assert.Single(rig.Space.Buffs.StateOf(ShipIdOf(receiver), rig.Now));
+        Assert.Equal(-10, Current().Value);
+        Assert.Equal(start + BuffMs + 1_000, Current().ExpiresAtMs);
+        rig.Now = start + BuffMs + 1;
+        await rig.Containers.SweepAsync();
+        Assert.Equal(-8, Current().Value);
+        Assert.Equal(-8, Assert.Single(rig.Sim.BuffStates.Last(state => state.ShipId == ShipIdOf(receiver)).Entries).Value);
+        rig.Now = start + BuffMs + 1_001;
+        await rig.Containers.SweepAsync();
+        Assert.Empty(rig.Space.Buffs.StateOf(ShipIdOf(receiver), rig.Now));
+    }
+
+    [PgFact]
     public async Task A_successful_burst_reads_fleet_membership_once_and_counts_only_boosted_ships()
     {
         await using var rig = await Rig.CreateAsync();

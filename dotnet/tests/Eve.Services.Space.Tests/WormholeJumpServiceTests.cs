@@ -669,12 +669,22 @@ public sealed class WormholeJumpServiceTests
     {
         await using var rig = await Rig.CreateAsync();
         await using var world = await JWorld.CreateAsync(rig, Type(1001, 1e9, 1e8));
-        var (session, _, oid) = await PilotInJSpaceAsync(rig);
-        var end = Assert.Single(await world.World.EndsInSystemAsync(JSystem));
-        // the destination's beacon raises the ship's maximum velocity by 30 percent (the attribute of the dogma layer)
-        var environment = new EffectDef(1, "systemMaxVelocity", EffectDef.System,
+        const int beaconType = 30844;
+        await rig.Statics.EnsureTypesAsync([beaconType]);
+        var environment = new EffectDef(beaconType, "systemMaxVelocity", EffectDef.System,
             [new Modifier(ModifierFunc.Item, "shipID", Operation.PostMul, 37, 1470, Literal: 1.3)]);
-        rig.Space.SystemEnvironment = id => id == KSystem ? [environment] : [];
+        var origin = new EffectDef(beaconType, "originMaxVelocity", EffectDef.System,
+            [new Modifier(ModifierFunc.Item, "shipID", Operation.PostMul, 37, 1470, Literal: 1.1)]);
+        rig.Space.SystemEnvironment = id => id == KSystem ? [environment] : id == JSystem ? [origin] : [];
+        var (session, _, oid) = await PilotInJSpaceAsync(rig);
+        Assert.Contains(Events.Of(session), notice => notice.Name == "OnSystemWideEffectStart");
+        string[]? noticesBeforeTale = null;
+        rig.Space.NotifyIncursionEntryAsync = (pilot, _, _) =>
+        {
+            noticesBeforeTale = [.. Events.Of(pilot, clear: false).Select(notice => notice.Name)];
+            return Task.CompletedTask;
+        };
+        var end = Assert.Single(await world.World.EndsInSystemAsync(JSystem));
         var inspections = new List<int>();
         rig.Space.ApplyContrabandPenaltyAsync = (_, _, systemId, _) =>
         {
@@ -686,14 +696,27 @@ public sealed class WormholeJumpServiceTests
 
         rig.Sim.Say(new SimJumped((ulong)session.SessionId, JSystem, end.BodyId, KSystem, end.BodyId + 1));
         await Rig.UntilAsync(() => session.GetInt("solarsystemid") == KSystem);
-        await Rig.UntilAsync(() => rig.Sim.Heard.Any(message => message is SimShipChanged));
+        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(notice => notice.Name == "OnSystemWideEffectStart"));
         Assert.Empty(inspections);
+        Assert.NotNull(noticesBeforeTale);
+        Assert.Contains("OnSystemWideEffectStop", noticesBeforeTale);
+        Assert.DoesNotContain("OnSystemWideEffectStart", noticesBeforeTale);
 
         // the ship's maximum velocity as the simulation was given it on entering the J-system, and as it is given now
         var entered = rig.Sim.Heard.OfType<SimEnter>().Single().Ship.MaxVelocity;
         var changed = rig.Sim.Heard.OfType<SimShipChanged>().Last();
         Assert.Equal((ulong)session.SessionId, changed.SessionId);
-        Assert.Equal(entered * 1.3, changed.Ship.MaxVelocity, 6);
+        Assert.Equal(entered / 1.1 * 1.3, changed.Ship.MaxVelocity, 6);
+        var notices = Events.Of(session).Where(notice => notice.Name is "OnSystemWideEffectStop" or "OnSystemWideEffectStart").ToArray();
+        Assert.NotEmpty(notices);
+        var stopCount = notices.TakeWhile(notice => notice.Name == "OnSystemWideEffectStop").Count();
+        Assert.InRange(stopCount, 1, notices.Length - 1);
+        Assert.All(notices.Take(stopCount), notice => Assert.Equal(((long)JSystem << 32) | beaconType, Events.Number(notice.Args[1])));
+        Assert.All(notices.Skip(stopCount), notice =>
+        {
+            Assert.Equal("OnSystemWideEffectStart", notice.Name);
+            Assert.Equal(((long)KSystem << 32) | beaconType, Events.Number(notice.Args[1]));
+        });
     }
 
     [PgFact]

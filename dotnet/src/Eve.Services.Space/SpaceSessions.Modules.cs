@@ -830,18 +830,15 @@ public sealed partial class SpaceSessions
 
     public Func<int, CancellationToken, Task>? RefreshIncursionAsync { get; set; }
 
+    public Func<ClientSession, long, CancellationToken, Task>? NotifyIncursionEntryAsync { get; set; }
+
     public IEnumerable<int> OccupiedSystems() => _pilots.Values.Select(p => p.SolarSystemId).Distinct();
 
-    private async Task NotifyPilotEnteredSystemAsync(long characterId, ulong sessionId, long solarSystemId)
+    private async Task NotifyPilotEnteredSystemAsync(long characterId, ulong sessionId, long solarSystemId, int? previousSystem = null)
     {
-        if (RefreshIncursionAsync is { } refresh)
-        {
-            try { await refresh((int)solarSystemId, CancellationToken.None); }
-            catch (Exception error) when (error is not OperationCanceledException)
-            {
-                _log?.Invoke($"incursion effects for system {solarSystemId} will retry on the next refresh: {error.Message}");
-            }
-        }
+        if (_pilots.TryGetValue(sessionId, out var pilot) && pilot.SimulationScene.LocationId == solarSystemId)
+            await RefreshEnvironmentAsync(pilot.Session, characterId, pilot.ShipId, previousSystem, force: false);
+
         if (solarSystemId > 0 && solarSystemId <= int.MaxValue &&
             _systems.Get((int)solarSystemId) is { } system && PilotEnteredSystem is { } entered)
         {
@@ -1219,6 +1216,8 @@ public sealed partial class SpaceSessions
         }
         // the ship carries the buffs of the command bursts that reach it (track C6), so its numbers are the buffed ones
         await SyncBuffsAsync(snapshot.World, pilot.ShipId, cancellationToken);
+        snapshot.World.ClientIncursionPenalty = pilot.SimulationScene.InstanceId == 0
+            ? _incursionPenalties.GetValueOrDefault(pilot.SimulationScene.LocationId) : 0;
     }
 
     /// <summary>The overheat the pilot asked for, kept until it is asked off (FP-C4a); a module that goes offline is not Overloaded to dogma.</summary>
@@ -1241,14 +1240,22 @@ public sealed partial class SpaceSessions
 
     // Serialize snapshot reads and sends so a background effect end cannot overwrite a later committed fit.
     private async Task RefreshDogmaAsync(ulong sessionId, Pilot pilot, CancellationToken cancellationToken,
-        RefreshKind kind = RefreshKind.Ship, ShipSnapshot? before = null, double? chargeGJ = null, long? endedModule = null)
+        RefreshKind kind = RefreshKind.Ship, ShipSnapshot? before = null, double? chargeGJ = null, long? endedModule = null,
+        bool systemArrival = false)
     {
         if (!_sim.IsConnected || kind == RefreshKind.Heat && pilot.RunningModules.IsEmpty) return;
         await pilot.DogmaRefresh.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var scene = pilot.SimulationScene;
             if (await ModuleShipAsync(pilot, cancellationToken) is not { } snapshot
-                || _pilots.GetValueOrDefault(sessionId) != pilot) return;
+                || _pilots.GetValueOrDefault(sessionId) != pilot || pilot.SimulationScene != scene) return;
+            if (systemArrival && NotifyIncursionEntryAsync is { } notify)
+            {
+                TellSystemEnvironment(pilot, snapshot.World.SystemBeaconTypeIds(pilot.ShipId), start: false);
+                await notify(pilot.Session, pilot.CharacterId, cancellationToken);
+                if (_pilots.GetValueOrDefault(sessionId) != pilot || pilot.SimulationScene != scene) return;
+            }
             if (endedModule is { } stopped) AnnounceModeChange(pilot, snapshot, stopped, started: false);
             if (kind != RefreshKind.Heat)
             {
@@ -1261,7 +1268,11 @@ public sealed partial class SpaceSessions
                     var faction = structure ? 0 : await ShipWarFactionAsync(snapshot, cancellationToken);
                     var ship = SimShips.Of(snapshot, _statics, status, facilities, faction);
                     _sim.ShipChanged(sessionId, ship, chargeGJ, _drones?.WeaponsOf(sessionId, snapshot));
-                    if (kind == RefreshKind.Buffs) TellBuffedDogmaAttributes(pilot.Session, snapshot, ship);
+                    if (kind == RefreshKind.Buffs)
+                    {
+                        TellSystemEnvironment(pilot, snapshot.World.SystemBeaconTypeIds(pilot.ShipId));
+                        TellBuffedDogmaAttributes(pilot.Session, snapshot, ship);
+                    }
                 }
             }
             await RefreshRunningAsync(pilot, sessionId, snapshot, cancellationToken).ConfigureAwait(false);

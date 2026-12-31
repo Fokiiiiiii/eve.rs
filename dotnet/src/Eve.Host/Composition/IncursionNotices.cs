@@ -10,7 +10,8 @@ namespace Eve.Host;
 internal sealed class IncursionNotices(
     CharacterSessions sessions,
     Func<int?, CancellationToken, Task<IReadOnlyList<JsonObject>>> readActive,
-    Action<string> log) : ICharacterEntryHook
+    Action<string> log,
+    Func<ClientSession, bool>? spaceOwnsEntry = null) : ICharacterEntryHook
 {
     private sealed record Tale(int System, long Id, bool HasFinalEncounter, double Influence);
 
@@ -110,11 +111,12 @@ internal sealed class IncursionNotices(
 
     private void OnAttributesChanged(ClientSession session, IReadOnlyList<string> changed)
     {
-        if (changed.Contains("solarsystemid2", StringComparer.Ordinal) && session.CharacterId is { } characterId)
+        if (changed.Contains("solarsystemid2", StringComparer.Ordinal) && session.CharacterId is { } characterId
+            && spaceOwnsEntry?.Invoke(session) != true)
             _ = RefreshEntryAsync(session, characterId, CancellationToken.None);
     }
 
-    private async Task RefreshEntryAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
+    public async Task RefreshEntryAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
     {
         var system = SystemOf(session);
         if (system == 0)

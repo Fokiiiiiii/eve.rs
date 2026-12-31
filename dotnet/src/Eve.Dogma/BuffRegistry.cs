@@ -47,7 +47,8 @@ public sealed class BuffRegistry
     /// latest expiry of its active inputs. A collection with no active input is absent.
     /// </summary>
     public IReadOnlyList<BuffState> StateOf(long itemId, double nowMs) =>
-        [.. Current(itemId, nowMs).Select(entry => new BuffState(entry.Collection.Id, entry.Value, entry.Expiry))];
+        [.. Current(itemId, nowMs).OrderBy(entry => entry.Collection.Id)
+            .Select(entry => new BuffState(entry.Collection.Id, entry.Value, entry.Expiry))];
 
     /// <summary>
     /// The inputs the item carries at <paramref name="nowMs"/>: each active input with its collection, value and expiry. The host keeps them, so a restart can

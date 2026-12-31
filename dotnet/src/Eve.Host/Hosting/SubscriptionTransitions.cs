@@ -1,5 +1,6 @@
 using Eve.Identity;
 using Eve.Marshal;
+using Eve.Scheduler;
 using Eve.Services;
 using Eve.Services.Core;
 
@@ -38,6 +39,66 @@ public static class SubscriptionTransitions
             {
                 SubscriptionMgrService.AnnounceCloneGrade(session, omega ? 1L : 0L, omega ? endFileTime : null);
             }
+        }
+    }
+}
+
+internal sealed class SubscriptionExpiry(OmegaLicenses licenses, LocalTimers timers, Func<ClientSession, long, Task> refreshDogma)
+    : ICharacterEntryHook
+{
+    public ValueTask OnCharacterEnteredAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
+    {
+        session.AttributesChanged += EndChanged;
+        if (licenses.Resolve(session.Get("userid")).ExpiryFileTime is { } end)
+            Schedule(session, characterId, end);
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask OnCharacterLeavingAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
+    {
+        session.AttributesChanged -= EndChanged;
+        timers.Cancel(Key(session, characterId));
+        return ValueTask.CompletedTask;
+    }
+
+    private static string Key(ClientSession session, long characterId) => $"subscription.expiry:{session.SessionId}:{characterId}";
+
+    private void EndChanged(ClientSession session, IReadOnlyList<string> changes)
+    {
+        if (!changes.Contains(SubscriptionMgrService.AnnouncedSubscriptionEndKey) || session.CharacterId is not { } characterId)
+            return;
+        if (session.GetInt(SubscriptionMgrService.AnnouncedSubscriptionEndKey) is { } end)
+            Schedule(session, characterId, end);
+        else if (timers.IsSet(Key(session, characterId)))
+            Schedule(session, characterId, licenses.NowFileTime);
+    }
+
+    private void Schedule(ClientSession session, long characterId, long end)
+    {
+        var delay = Math.Clamp((end - licenses.NowFileTime + 9_999) / 10_000, 0, int.MaxValue - 1);
+        timers.Set(Key(session, characterId), TimeSpan.FromMilliseconds(delay), () => ExpireAsync(session, characterId));
+    }
+
+    private async Task ExpireAsync(ClientSession session, long characterId)
+    {
+        if (session.IsClosed || session.CharacterId != characterId) return;
+        try
+        {
+            if (licenses.Resolve(session.Get("userid")).ExpiryFileTime is { } end)
+            {
+                Schedule(session, characterId, end);
+                return;
+            }
+            if (session.GetInt(SubscriptionMgrService.AnnouncedCloneGradeKey) != 0)
+                SubscriptionMgrService.AnnounceCloneGrade(session, 0, null);
+            await refreshDogma(session, characterId);
+        }
+        catch
+        {
+            var key = Key(session, characterId);
+            if (!session.IsClosed && session.CharacterId == characterId && !timers.IsSet(key))
+                timers.Set(key, TimeSpan.FromSeconds(5), () => ExpireAsync(session, characterId));
+            throw;
         }
     }
 }

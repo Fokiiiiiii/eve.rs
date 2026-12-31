@@ -611,6 +611,32 @@ public class ShipEventTests
     }
 
     [PgFact]
+    public async Task A_lost_skill_refreshes_fitted_module_attributes_without_replaying_online_effects()
+    {
+        const int rapidFiring = 3310, rateOfFire = 51;
+        var (rig, character, session, _, _) = await ReadyAsync();
+        await using var owned = rig;
+        var current = (await rig.Ships.LoadAsync(character.CharacterId))!;
+        var turret = character.ShipId + 2;
+        var currentLevel = current.Skills.FirstOrDefault(skill => skill.TypeId == rapidFiring)?.Level ?? 0;
+        var before = current.Skills.Where(skill => skill.TypeId != rapidFiring)
+            .Append(new Eve.Skills.CharacterSkill(rapidFiring, currentLevel + 1, 10_000)).ToArray();
+        var currentRate = current.World.Get(turret, rateOfFire);
+        Events.Of(session);
+        var sync = new CharacterDogmaSync(rig.Statics, rig.Ships, () => Rig.ClockMs);
+
+        await sync.SkillsChangedAsync(session, character.CharacterId, before);
+
+        var notices = Events.Of(session);
+        var update = Assert.Single(notices.Where(notice => notice.Name == "OnModuleAttributeChanges")
+            .SelectMany(notice => Assert.IsType<PyList>(Assert.Single(notice.Args)).Items.Cast<PyTuple>()),
+            row => Events.Number(row.Items[2]) == turret && Events.Number(row.Items[3]) == rateOfFire);
+        Assert.Equal(currentRate, JsSemantics.NumberValue(update.Items[5]), 8);
+        Assert.DoesNotContain(notices, notice => notice.Name == "OnGodmaShipEffect");
+        Assert.Equal(current.World.Item(turret)!.State, (await rig.Ships.LoadAsync(character.CharacterId))!.World.Item(turret)!.State);
+    }
+
+    [PgFact]
     public async Task Training_infomorph_synchronizing_updates_the_cooldown_before_refreshing_the_clone_panel()
     {
         const int synchronizing = 33399, cooldown = 1921;

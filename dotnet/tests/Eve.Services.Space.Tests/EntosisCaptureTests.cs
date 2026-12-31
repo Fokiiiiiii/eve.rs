@@ -33,13 +33,53 @@ public sealed class EntosisCaptureTests
     }
 
     [Fact]
+    public void Competing_alliances_pause_neutral_capture_and_links_from_one_alliance_do_not_stack()
+    {
+        var start = State();
+        var attack = Link(1, EntosisSide.Attacker, Start);
+        var sameAlliance = Link(2, EntosisSide.Attacker, Start);
+        var challenger = Link(3, EntosisSide.Attacker, Start, alliance: 6);
+
+        Assert.Equal(0, EntosisRules.Advance(start, [attack, challenger], Start + 119_000).Progress);
+        Assert.Equal(0.2, EntosisRules.Advance(start, [attack, sameAlliance], Start + 119_000).Progress, 9);
+        Assert.Null(EntosisRules.CompletionAt(start, [attack, challenger], Start));
+
+        challenger = challenger with { DurationMs = 120_000 };
+        Assert.Equal(0.2, EntosisRules.Advance(start, [attack, challenger], Start + 239_000).Progress, 9);
+    }
+
+    [Fact]
+    public void A_neutral_capture_without_a_scoring_link_holds_its_progress()
+    {
+        var attacker = Link(1, EntosisSide.Attacker, Start) with { DurationMs = 120_000 };
+        var moved = EntosisRules.Advance(State(), [attacker], Start + 200_000);
+        var unlinked = EntosisRules.Advance(moved, [], Start + 900_000);
+
+        Assert.Equal(120_000 / 595_000.0, moved.Progress, 9);
+        Assert.Equal(moved.Progress, unlinked.Progress);
+    }
+
+    [Fact]
+    public void A_neutral_challenger_erases_the_previous_alliances_progress_before_building_its_own()
+    {
+        var first = EntosisRules.Advance(State(), [Link(1, EntosisSide.Attacker, Start)], Start + 119_000);
+        var challenger = Link(2, EntosisSide.Attacker, first.CheckpointMs, alliance: 6);
+        var elapsed = Start + 119_000 + 178_500;
+
+        var advanced = EntosisRules.Advance(first, [challenger], elapsed);
+
+        Assert.Equal(0.1, advanced.Progress, 9);
+        Assert.Equal(Start + 119_000 + 714_000, EntosisRules.CompletionAt(first, [challenger], first.CheckpointMs));
+    }
+
+    [Fact]
     public void The_activity_multiplier_scales_the_capture_time_and_more_links_do_not_speed_it_up()
     {
         var one = new[] { Link(1, EntosisSide.Attacker, Start + EntosisRules.CycleMs) };
         var two = one.Append(Link(2, EntosisSide.Attacker, Start + EntosisRules.CycleMs, alliance: 6)).ToArray();
 
-        Assert.Equal(0.5, EntosisRules.Advance(State(adm: 2), one, Start + 595_000).Progress, 9);
-        Assert.Equal(EntosisRules.Advance(State(adm: 2), one, Start + 595_000).Progress, EntosisRules.Advance(State(adm: 2), two, Start + 595_000).Progress, 12);
+        Assert.Equal(0.5, EntosisRules.Advance(State(adm: 2, owner: 7), one, Start + 595_000).Progress, 9);
+        Assert.Equal(EntosisRules.Advance(State(adm: 2, owner: 7), one, Start + 595_000).Progress, EntosisRules.Advance(State(adm: 2, owner: 7), two, Start + 595_000).Progress, 12);
     }
 
     [Fact]
@@ -74,9 +114,45 @@ public sealed class EntosisCaptureTests
         var stale = new[] { Link(1, EntosisSide.Attacker, Start) };
         var checkpoint = Start + 2 * EntosisRules.CycleMs + 1;
 
-        var moved = EntosisRules.Advance(State(progress: 0.5, checkpoint: checkpoint), stale, checkpoint + 100_000);
+        var moved = EntosisRules.Advance(State(progress: 0.5, owner: 7, checkpoint: checkpoint), stale, checkpoint + 100_000);
 
         Assert.True(moved.Progress < 0.5, "a stale attacker does not score; the hub regenerates");
+    }
+
+    [Theory]
+    [InlineData(300_000)]
+    [InlineData(120_000)]
+    public void A_missing_cycle_stops_scoring_at_the_running_modules_deadline(long durationMs)
+    {
+        var link = Link(1, EntosisSide.Attacker, Start) with { DurationMs = durationMs };
+        var moved = EntosisRules.Advance(State(progress: 0.1, owner: 7), [link], Start + durationMs + 60_000);
+
+        Assert.Equal(0.1 + durationMs / 595_000.0 - 0.02, moved.Progress, 9);
+        Assert.False(EntosisRules.IsActive(link, Start + 2 * durationMs));
+    }
+
+    [Fact]
+    public void An_elapsed_cycle_only_regenerates_after_the_checkpoint()
+    {
+        var links = new[] { Link(1, EntosisSide.Attacker, Start) };
+        var checkpoint = Start + 400_000;
+
+        var moved = EntosisRules.Advance(State(progress: 0.5, owner: 7, checkpoint: checkpoint), links, checkpoint + 60_000);
+
+        Assert.Equal(0.48, moved.Progress, 9);
+    }
+
+    [Fact]
+    public void A_capture_that_completed_before_the_link_expired_survives_a_late_timer()
+    {
+        var links = new[] { Link(1, EntosisSide.Attacker, Start) };
+
+        var moved = EntosisRules.Advance(State(progress: 0.75, owner: 7), links, Start + 1_500_000);
+
+        Assert.Equal(1.0, moved.Progress);
+        Assert.Equal(EntosisPhase.Captured, moved.Phase);
+        Assert.Equal(Start + 148_750, moved.CheckpointMs);
+        Assert.Equal(moved, EntosisRules.Advance(moved, links, Start + 1_600_000));
     }
 
     [Fact]
@@ -84,10 +160,10 @@ public sealed class EntosisCaptureTests
     {
         var attacker = new[] { Link(1, EntosisSide.Attacker, Start) };
         Assert.Equal(Start + 595_000, EntosisRules.CompletionAt(State(), attacker, Start));
-        Assert.Equal(Start + 595_000, EntosisRules.CompletionAt(State(progress: 0.5, adm: 2), attacker, Start));
+        Assert.Equal(Start + 595_000, EntosisRules.CompletionAt(State(progress: 0.5, adm: 2, owner: 7), attacker, Start));
 
         var defended = attacker.Append(Link(2, EntosisSide.Defender, Start, alliance: 7)).ToArray();
-        Assert.Null(EntosisRules.CompletionAt(State(), defended, Start));
+        Assert.Null(EntosisRules.CompletionAt(State(owner: 7), defended, Start));
         Assert.Null(EntosisRules.CompletionAt(State(progress: 1), attacker, Start));
     }
 

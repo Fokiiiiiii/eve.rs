@@ -201,7 +201,7 @@ public sealed partial class EntosisCaptureService
 
     /// <summary>A link on a command node settled a cycle (the simulation checked the lock and the reach). Refused by name when the stage is not active.</summary>
     private async Task<SettleResult?> SettleNodeCycleAsync(
-        long moduleId, long characterId, long corporationId, long allianceId, long nodeId, CancellationToken cancellationToken)
+        long moduleId, long characterId, long corporationId, long allianceId, long nodeId, long durationMs, CancellationToken cancellationToken)
     {
         var now = _now();
         await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
@@ -224,7 +224,7 @@ public sealed partial class EntosisCaptureService
             var side = allianceId == campaign.DefenderAllianceId ? EntosisSide.Defender : EntosisSide.Attacker;
             var links = await LoadLinksAsync(connection, transaction, nodeId, cancellationToken);
             var progress = CommandNodeRules.Advance(node.Progress, node.CheckpointMs, now, links, campaign.ActivityDefenseMultiplier);
-            await UpsertLinkAsync(connection, transaction, nodeId, new EntosisLink(moduleId, characterId, corporationId, allianceId, side, now, now), cancellationToken);
+            await UpsertLinkAsync(connection, transaction, nodeId, new EntosisLink(moduleId, characterId, corporationId, allianceId, side, now, now, durationMs), cancellationToken);
             await DeleteStaleLinksAsync(connection, transaction, nodeId, now, cancellationToken);
             if (Math.Abs(progress) >= 1)
             {

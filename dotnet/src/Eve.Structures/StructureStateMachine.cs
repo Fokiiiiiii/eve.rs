@@ -77,8 +77,8 @@ public static class StructureStateMachine
         return due;
     }
 
-    /// <summary>Finds the next configured reinforcement time after the base duration, then applies the exit jitter.</summary>
-    public static long ExitTime(long baseMs, int weekday, int hour, long jitterMs, double roll)
+    /// <summary>Finds the next occurrence of the configured hour after the base duration, then applies exit jitter.</summary>
+    public static long ExitTime(long baseMs, int hour, long jitterMs, double roll)
     {
         var day = baseMs / StructureTimes.Day;
         var timeOfDay = Math.Clamp(hour, 0, 23) * StructureTimes.Hour;
@@ -86,17 +86,10 @@ public static class StructureStateMachine
         {
             day++;
         }
-        if (weekday is >= 0 and <= 6)
-        {
-            day += (weekday - WeekdayOf(day) + 7) % 7;
-        }
         var jitterSeconds = jitterMs / StructureTimes.Second;
         var jitter = (long)(Math.Clamp(roll, 0, Math.BitDecrement(1d)) * (2 * jitterSeconds + 1)) - jitterSeconds;
         return day * StructureTimes.Day + timeOfDay + jitter * StructureTimes.Second;
     }
-
-    /// <summary>Monday is 0 (the client's <c>DAY_MONDAY</c>); 1 January 1970 was a Thursday.</summary>
-    public static int WeekdayOf(long dayIndex) => (int)((dayIndex + 3) % 7);
 
     // ---- events ---------------------------------------------------------------------------------------------------------------------------------
 
@@ -127,15 +120,14 @@ public static class StructureStateMachine
                 if (rules.CanArmorReinforce(n.Upkeep))
                 {
                     var fighting = n with { FightWeekday = n.ReinforceWeekday, FightHour = n.ReinforceHour };
-                    return Moved(s, Enter(fighting, StructureState.ArmorReinforce, now, ArmorReinforceEnd(rules, fighting, now, roll)));
+                    return Moved(s, Enter(fighting, StructureState.ArmorReinforce, now, ExitTime(now + rules.ArmorReinforceMs, fighting.FightHour, rules.ExitJitterMs, roll)));
                 }
                 return Moved(s, Enter(n, StructureState.ArmorVulnerable, now, Repairs(rules, StructureState.ArmorVulnerable) ? now + StructureTimes.RepairMs : 0));
             case StructureLayer.Armor when n.State == StructureState.ArmorVulnerable:
                 if (rules.CanHullReinforce(n.Upkeep))
                 {
-                    var weekday = n.FightWeekday >= 0 ? n.FightWeekday : n.ReinforceWeekday;
                     var hour = n.FightHour >= 0 ? n.FightHour : n.ReinforceHour;
-                    return Moved(s, Enter(n, StructureState.HullReinforce, now, ExitTime(now + rules.HullReinforceMs, weekday, hour, rules.ExitJitterMs, roll)));
+                    return Moved(s, Enter(n, StructureState.HullReinforce, now, ExitTime(now + rules.HullReinforceMs, hour, rules.ExitJitterMs, roll)));
                 }
                 return Moved(s, Enter(n, StructureState.HullVulnerable, now, Repairs(rules, StructureState.HullVulnerable) ? now + StructureTimes.HullRepairMs : 0));
             case StructureLayer.Hull when n.State is StructureState.AnchorVulnerable or StructureState.DeployVulnerable or StructureState.OnliningVulnerable
@@ -293,9 +285,6 @@ public static class StructureStateMachine
 
     /// <summary>Whether a stage has a repair countdown. A FOB has none after its shield: its reinforcement is the only chance, and it does not heal.</summary>
     private static bool Repairs(StructureRules rules, int state) => rules.Size != StructureSize.Fob || state == StructureState.ShieldVulnerable;
-
-    private static long ArmorReinforceEnd(StructureRules rules, StructureSnapshot n, long now, double roll) =>
-        ExitTime(now + rules.ArmorReinforceMs, n.FightWeekday, n.FightHour, rules.ExitJitterMs, roll);
 
     private static long RepairTime(int state) => state == StructureState.HullVulnerable ? StructureTimes.HullRepairMs : StructureTimes.RepairMs;
 

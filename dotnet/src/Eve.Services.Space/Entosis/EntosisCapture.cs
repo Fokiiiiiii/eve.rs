@@ -21,13 +21,14 @@ public enum EntosisPhase : byte
 /// A link of a hub: a module that has settled a cycle for it. The first cycle ends the warm-up (the link is recorded then), so only the cycles after it count.
 /// A link is active at a time when its last settled cycle is within two cycles of that time.
 /// </summary>
-public sealed record EntosisLink(long ModuleId, long CharacterId, long CorporationId, long AllianceId, EntosisSide Side, long LinkedMs, long LastCycleMs);
+public sealed record EntosisLink(long ModuleId, long CharacterId, long CorporationId, long AllianceId, EntosisSide Side, long LinkedMs, long LastCycleMs, long DurationMs = EntosisRules.CycleMs);
 
 /// <summary>
 /// A hub's capture at a checkpoint: the attacker's progress (0 to 1), the time it was checked, the activity multiplier that scales the capture time (fixed when
 /// </summary>
 public sealed record EntosisCaptureState(
-    long HubId, int SolarSystemId, double Progress, long CheckpointMs, double ActivityDefenseMultiplier, long? DefenderAllianceId, EntosisPhase Phase, int PrimeHour = 0);
+    long HubId, int SolarSystemId, double Progress, long CheckpointMs, double ActivityDefenseMultiplier, long? DefenderAllianceId,
+    EntosisPhase Phase, int PrimeHour = 0, long? NeutralControllingAllianceId = null);
 
 public sealed record EntosisWindowSetting(int CentreHour, int LengthHours)
 {
@@ -46,7 +47,7 @@ public static class EntosisRules
     public const double RegenMs = 3_000_000;
 
     /// <summary>Whether a link counts at a time: its last settled cycle is within two cycles before it (a link that stopped without a word stops counting).</summary>
-    public static bool IsActive(EntosisLink link, long at) => link.LastCycleMs > at - 2 * CycleMs;
+    public static bool IsActive(EntosisLink link, long at) => link.LastCycleMs > at - 2 * link.DurationMs;
 
     public static double CaptureMs(double activityDefenseMultiplier) => BaseCaptureMs * activityDefenseMultiplier;
 
@@ -71,11 +72,15 @@ public static class EntosisRules
     {
         if (nowMs <= state.CheckpointMs || IsDone(state.Phase))
         {
-            return nowMs > state.CheckpointMs ? state with { CheckpointMs = nowMs } : state;
+            return state;
+        }
+        if (state.DefenderAllianceId is null)
+        {
+            return AdvanceNeutral(state, links, nowMs);
         }
         var elapsed = nowMs - state.CheckpointMs;
         var attackUntil = ActiveUntil(links, EntosisSide.Attacker, state.CheckpointMs);
-        var defending = links.Any(link => link.Side == EntosisSide.Defender && IsActive(link, state.CheckpointMs));
+        var defending = ActiveUntil(links, EntosisSide.Defender, state.CheckpointMs) is not null;
         var progress = state.Progress;
         if (attackUntil is { } until)
         {
@@ -84,6 +89,11 @@ public static class EntosisRules
                 // a link scores to the end of its in-progress cycle; a module that stopped without its end report scores no further
                 var scoredMs = Math.Min(elapsed, until - state.CheckpointMs);
                 progress += scoredMs / CaptureMs(state.ActivityDefenseMultiplier);
+                if (progress >= 1 - 1e-9)
+                {
+                    var completedAt = state.CheckpointMs + Math.Min(scoredMs, RemainingCaptureMs(state));
+                    return state with { Progress = 1, CheckpointMs = completedAt, Phase = EntosisPhase.Captured };
+                }
                 progress -= (elapsed - scoredMs) / RegenMs;
             }
         }
@@ -97,15 +107,61 @@ public static class EntosisRules
         return state with { Progress = progress, CheckpointMs = nowMs, Phase = phase };
     }
 
-    /// <summary>The end of the scoring of the attacker links active at <paramref name="at"/>: the end of their in-progress cycle (null when none is active).</summary>
+    private static EntosisCaptureState AdvanceNeutral(EntosisCaptureState state, IReadOnlyList<EntosisLink> links, long nowMs)
+    {
+        var alliances = NeutralLinks(links, state.CheckpointMs);
+        if (alliances.Length == 0)
+            return state with { CheckpointMs = nowMs };
+
+        var lead = alliances[0];
+        // Between checkpoints links can expire, so the last alliance can score after the other alliances stop.
+        var start = alliances.Length == 1 ? state.CheckpointMs : alliances[1].EndsMs;
+        var elapsed = Math.Min(nowMs, lead.EndsMs) - start;
+        if (elapsed <= 0)
+            return state with { CheckpointMs = nowMs };
+
+        var controls = lead.AllianceId == state.NeutralControllingAllianceId;
+        var clearMs = controls ? 0 : state.Progress * BaseCaptureMs;
+        if (elapsed < clearMs)
+            return state with { Progress = (clearMs - elapsed) / BaseCaptureMs, CheckpointMs = nowMs };
+
+        var initialProgress = controls ? state.Progress : 0;
+        var progress = initialProgress + (elapsed - clearMs) / BaseCaptureMs;
+        if (progress >= 1 - 1e-9)
+        {
+            var completionMs = clearMs + (1 - initialProgress) * BaseCaptureMs;
+            return state with
+            {
+                Progress = 1,
+                CheckpointMs = start + Math.Min(elapsed, (long)Math.Ceiling(completionMs - 1e-6)),
+                Phase = EntosisPhase.Captured,
+                NeutralControllingAllianceId = lead.AllianceId,
+            };
+        }
+        return state with
+        {
+            Progress = progress,
+            CheckpointMs = nowMs,
+            Phase = progress > 0 ? EntosisPhase.Capturing : EntosisPhase.Idle,
+            NeutralControllingAllianceId = lead.AllianceId,
+        };
+    }
+
+    private static (long AllianceId, long EndsMs)[] NeutralLinks(IReadOnlyList<EntosisLink> links, long checkpointMs) =>
+        [.. links.Where(link => link.Side == EntosisSide.Attacker && link.LastCycleMs + link.DurationMs > checkpointMs)
+            .GroupBy(link => link.AllianceId)
+            .Select(alliance => (AllianceId: alliance.Key, EndsMs: alliance.Max(link => link.LastCycleMs + link.DurationMs)))
+            .OrderByDescending(alliance => alliance.EndsMs).Take(2)];
+
+    /// <summary>The latest end of an in-progress cycle of the given side, or null when no such cycle remains at <paramref name="at"/>.</summary>
     internal static long? ActiveUntil(IReadOnlyList<EntosisLink> links, EntosisSide side, long at)
     {
         long? until = null;
         foreach (var link in links)
         {
-            if (link.Side == side && IsActive(link, at))
+            var end = link.LastCycleMs + link.DurationMs;
+            if (link.Side == side && end > at)
             {
-                var end = link.LastCycleMs + CycleMs;
                 until = until is { } known ? Math.Max(known, end) : end;
             }
         }
@@ -122,14 +178,25 @@ public static class EntosisRules
         {
             return null;
         }
-        var attacking = links.Any(link => link.Side == EntosisSide.Attacker && IsActive(link, nowMs));
-        var defending = links.Any(link => link.Side == EntosisSide.Defender && IsActive(link, nowMs));
+        if (state.DefenderAllianceId is null)
+        {
+            var alliances = NeutralLinks(links, nowMs);
+            if (alliances.Length != 1)
+                return null;
+            var progress = alliances[0].AllianceId == state.NeutralControllingAllianceId ? state.Progress : -state.Progress;
+            return nowMs + (long)Math.Ceiling((1 - progress) * BaseCaptureMs - 1e-6);
+        }
+        var attacking = ActiveUntil(links, EntosisSide.Attacker, nowMs) is not null;
+        var defending = ActiveUntil(links, EntosisSide.Defender, nowMs) is not null;
         if (!attacking || defending)
         {
             return null;
         }
-        return nowMs + (long)Math.Ceiling((1 - state.Progress) * CaptureMs(state.ActivityDefenseMultiplier));
+        return nowMs + RemainingCaptureMs(state);
     }
+
+    private static long RemainingCaptureMs(EntosisCaptureState state) =>
+        (long)Math.Ceiling((1 - state.Progress) * CaptureMs(state.ActivityDefenseMultiplier));
 }
 
 /// <summary>

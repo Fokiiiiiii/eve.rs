@@ -140,13 +140,13 @@ public class StateMachineTests
     }
 
     [Theory]
-    [InlineData(StructureSize.Medium, SecurityBand.Wormhole, 216_000)]
-    [InlineData(StructureSize.Medium, SecurityBand.NullSec, 302_400)]
-    [InlineData(StructureSize.Medium, SecurityBand.LowSec, 302_400)]
-    [InlineData(StructureSize.Medium, SecurityBand.HighSec, 388_800)]
-    [InlineData(StructureSize.Large, SecurityBand.HighSec, 86_400)]
-    [InlineData(StructureSize.ExtraLarge, SecurityBand.NullSec, 86_400)]
-    public void Armor_reinforcement_lasts_by_size_and_space_with_the_exit_inside_the_jitter(StructureSize size, SecurityBand band, long seconds)
+    [InlineData(StructureSize.Medium, SecurityBand.Wormhole, 2)]
+    [InlineData(StructureSize.Medium, SecurityBand.NullSec, 3)]
+    [InlineData(StructureSize.Medium, SecurityBand.LowSec, 3)]
+    [InlineData(StructureSize.Medium, SecurityBand.HighSec, 4)]
+    [InlineData(StructureSize.Large, SecurityBand.HighSec, 1)]
+    [InlineData(StructureSize.ExtraLarge, SecurityBand.NullSec, 1)]
+    public void Armor_reinforcement_lasts_by_size_and_space_with_the_exit_inside_the_jitter(StructureSize size, SecurityBand band, int exitDay)
     {
         var rules = StructureRules.Of(size, band);
         var jitter = rules.ExitJitterMs;
@@ -154,13 +154,8 @@ public class StateMachineTests
         {
             var s = Do(Working(), rules, new Damaged(StructureLayer.Shield, true, false), T0, roll);
             Assert.Equal(StructureState.ArmorReinforce, s.State);
-            var baseMs = T0 + seconds * Second;
-            Assert.True(s.StateEndsMs >= baseMs, "an exit never comes before the duration has run");
-            var day = Math.DivRem(s.StateEndsMs, Day, out var inDay);
-            // the owner's hour 18, kept inside its UTC day
-            var center = 18 * Hour;
-            Assert.InRange(inDay, Math.Max(0, center - jitter), Math.Min(Day - 1, center + jitter));
-            Assert.Equal(5, StructureStateMachine.WeekdayOf(day)); // the default reinforcement day is Saturday
+            var center = T0 + exitDay * Day + 18 * Hour;
+            Assert.InRange(s.StateEndsMs, center - jitter, center + jitter);
         }
     }
 
@@ -168,20 +163,22 @@ public class StateMachineTests
     public void The_exit_uses_the_next_configured_time_before_applying_jitter()
     {
         Assert.Equal(T0 + Day + 15 * Hour,
-            StructureStateMachine.ExitTime(T0 + 19 * Hour, NoReinforceWeekday, 18, 3 * Hour, 0));
+            StructureStateMachine.ExitTime(T0 + 19 * Hour, 18, 3 * Hour, 0));
         Assert.Equal(T0 + Day + 18 * Hour,
-            StructureStateMachine.ExitTime(T0 + 18 * Hour, NoReinforceWeekday, 18, 3 * Hour, 0.5));
+            StructureStateMachine.ExitTime(T0 + 18 * Hour, 18, 3 * Hour, 0.5));
         Assert.Equal(T0 + Day + 2 * Hour,
-            StructureStateMachine.ExitTime(T0, NoReinforceWeekday, 23, 3 * Hour, 0.999999));
+            StructureStateMachine.ExitTime(T0, 23, 3 * Hour, 0.999999));
 
         for (var weekday = 0; weekday < 7; weekday++)
         {
-            var at = StructureStateMachine.ExitTime(T0 + 3 * Hour, weekday, 6, Hour, 0.5);
-            Assert.Equal(weekday, StructureStateMachine.WeekdayOf(at / Day));
-            Assert.True(at >= T0 + 3 * Hour && at < T0 + 3 * Hour + 8 * Day);
+            var working = Working() with { ReinforceWeekday = weekday, ReinforceHour = 6 };
+            var armor = Do(working, Large, new Damaged(StructureLayer.Shield, true, false), T0);
+            Assert.Equal(T0 + Day + 6 * Hour, armor.StateEndsMs);
+
+            var hull = Do(working with { State = StructureState.ArmorVulnerable, FightWeekday = weekday, FightHour = 6 },
+                Large, new Damaged(StructureLayer.Armor, true, false), T0);
+            Assert.Equal(T0 + 3 * Day + 6 * Hour, hull.StateEndsMs);
         }
-        // the day of T0 is a Wednesday (2)
-        Assert.Equal(2, StructureStateMachine.WeekdayOf(T0 / Day));
     }
 
     [Fact]
@@ -499,7 +496,7 @@ public class StateMachineTests
     private static readonly StructureRules Fob = StructureRules.Of(StructureSize.Fob, SecurityBand.LowSec, canBeAbandoned: false);
 
     [Fact]
-    public void A_fob_is_invulnerable_until_exposed_then_reinforces_for_one_day_on_its_normal_exit_schedule()
+    public void A_fob_is_invulnerable_until_exposed_then_uses_its_armor_reinforcement_window()
     {
         var s = Do(Fresh() with { ReinforceWeekday = NoReinforceWeekday, ReinforceHour = 2 }, Fob, new FobDeployed(), T0);
         Assert.Equal(StructureState.FobInvulnerable, s.State);
@@ -511,9 +508,10 @@ public class StateMachineTests
 
         var earliest = StructureStateMachine.Apply(s, Fob, new Damaged(StructureLayer.Shield, true, false), T0 + 2 * Hour, roll: 0).Next;
         Assert.Equal(StructureState.ArmorReinforce, earliest.State);
-        Assert.Equal(T0 + 2 * Day - Hour, earliest.StateEndsMs);
+        // Depleted at 02:00. The three-hour base passes that day's exit hour.
+        Assert.Equal(T0 + Day + Hour, earliest.StateEndsMs);
         var latest = StructureStateMachine.Apply(s, Fob, new Damaged(StructureLayer.Shield, true, false), T0 + 2 * Hour, roll: 0.999999).Next;
-        Assert.Equal(T0 + 2 * Day + 5 * Hour, latest.StateEndsMs);
+        Assert.Equal(T0 + Day + 3 * Hour, latest.StateEndsMs);
 
         var armored = Do(earliest, Fob, new TimerDue(), earliest.StateEndsMs);
         Assert.Equal(StructureState.ArmorVulnerable, armored.State);

@@ -79,14 +79,16 @@ public sealed class EntosisWindowTests
         Assert.Equal(exit, EntosisWindow.ReinforcementExit(22, 1, completed, Hub, setting));
     }
 
-    [Fact]
-    public void A_link_without_an_end_report_scores_only_to_the_end_of_its_in_progress_cycle()
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData(7L, 180_000)]
+    public void A_link_without_an_end_report_scores_only_to_the_end_of_its_in_progress_cycle(long? defender, long regenerationMs)
     {
-        // the warm-up at Start is the link's last cycle; the next event is 8 minutes later: 5 minutes score, then the hub regenerates for 3 minutes
+        // Five minutes of scoring are followed by three unlinked minutes. Only an owned hub regenerates during them.
         var links = new[] { new EntosisLink(1, 9001, 7001, 5, EntosisSide.Attacker, Start, Start) };
-        var state = new EntosisCaptureState(Hub, System, 0, Start, 1, null, EntosisPhase.Idle);
+        var state = new EntosisCaptureState(Hub, System, 0, Start, 1, defender, EntosisPhase.Idle);
         var moved = EntosisRules.Advance(state, links, Start + 480_000);
-        var expected = 300_000.0 / EntosisRules.BaseCaptureMs - 180_000.0 / EntosisRules.RegenMs;
+        var expected = 300_000.0 / EntosisRules.BaseCaptureMs - regenerationMs / EntosisRules.RegenMs;
         Assert.Equal(expected, moved.Progress, 9);
     }
 }

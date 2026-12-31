@@ -130,7 +130,7 @@ public class StructureTimersTests
     }
 
     [PgFact]
-    public async Task A_fob_armor_timer_uses_the_24_hour_base_and_normal_exit_schedule()
+    public async Task A_fob_persists_its_armor_reinforcement_window_and_schedules_the_exit()
     {
         const long first = 1101, second = 1102;
         const int fobType = 90_001;
@@ -151,7 +151,8 @@ public class StructureTimersTests
         await rig.Apply(first, new Damaged(StructureLayer.Shield, Depleted: true, PausesRepair: false));
         await rig.Tick();
         var earliest = (await rig.Snapshot(first)).StateEndsMs;
-        Assert.Equal(start + Day, earliest);
+        // The three-hour base lands exactly on the configured hour, so the exit is the next day.
+        Assert.Equal(start + Day + 2 * Hour, earliest);
         Assert.Equal(earliest, (await rig.Job(first))!.RunAtMs);
         Assert.Equal(earliest, rig.Changes[^1].Timer.EndsMs);
 
@@ -159,7 +160,7 @@ public class StructureTimersTests
         await rig.Apply(second, new Damaged(StructureLayer.Shield, Depleted: true, PausesRepair: false));
         await rig.Tick();
         var latest = (await rig.Snapshot(second)).StateEndsMs;
-        Assert.InRange(latest, start + Day, start + Day + 6 * Hour);
+        Assert.Equal(start + Day + 4 * Hour, latest);
         Assert.Equal(latest, (await rig.Job(second))!.RunAtMs);
         Assert.Equal(latest, rig.Changes[^1].Timer.EndsMs);
     }

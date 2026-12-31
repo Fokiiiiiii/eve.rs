@@ -99,7 +99,7 @@ public sealed class EntosisCaptureServiceTests
     private static EntosisHubReading Owned(long alliance = 7) => new(Hub, System, alliance, 1, 22);
 
     private static Task<EntosisCaptureService.SettleResult> SettleAsync(Harness harness, long module, long alliance, long hub = Hub) =>
-        harness.Service.SettleCycleAsync(module, Character, Corporation, alliance, hub, System, CancellationToken.None);
+        harness.Service.SettleCycleAsync(module, Character, Corporation, alliance, hub, System, EntosisRules.CycleMs, CancellationToken.None);
 
     [PgFact]
     public async Task A_link_warms_up_on_its_first_cycle_and_then_scores_and_completes_as_a_durable_job()
@@ -114,6 +114,7 @@ public sealed class EntosisCaptureServiceTests
         var moved = await harness.Service.ReadAsync(Hub, CancellationToken.None);
         Assert.Equal(EntosisRules.CycleMs / EntosisRules.BaseCaptureMs, moved!.Progress, 9);
         Assert.Equal(EntosisPhase.Capturing, moved.Phase);
+        Assert.Equal(5L, moved.NeutralControllingAllianceId);
 
         // Recreate both the service and scheduler over PostgreSQL to model a process restart.
         await using var restartedScheduler = new DurableScheduler(harness.Source, () => harness.Clock.Now, null, harness.SchedulerSchema);
@@ -138,6 +139,25 @@ public sealed class EntosisCaptureServiceTests
         var refused = await SettleAsync(harness, 1, 5);
         Assert.False(refused.Accepted);
         Assert.Equal("ENTOSIS_CAPTURE_COMPLETE", refused.Reason);
+    }
+
+    [PgFact]
+    public async Task A_new_links_warmup_does_not_take_a_completed_neutral_capture_from_its_attacker()
+    {
+        EntosisCapturedHub? claimed = null;
+        await using var harness = await CreateAsync(Neutral(), handover: (capture, _) =>
+        {
+            claimed = capture;
+            return Task.FromResult(EntosisHandover.Claimed);
+        });
+
+        Assert.True((await SettleAsync(harness, 1, 5)).Accepted);
+        harness.Clock.Now = Start + 300_000;
+        Assert.True((await SettleAsync(harness, 1, 5)).Accepted);
+        harness.Clock.Now = Start + 595_000;
+
+        Assert.True((await SettleAsync(harness, 2, 6)).Accepted);
+        Assert.Equal(5L, Assert.IsType<EntosisCapturedHub>(claimed).AllianceId);
     }
 
     [PgFact]
@@ -430,7 +450,7 @@ public sealed class EntosisCaptureServiceTests
         long.Parse((await ScalarTextAsync(harness, "SELECT node_id FROM {schema}.nodes ORDER BY node_id LIMIT 1"))!, global::System.Globalization.CultureInfo.InvariantCulture);
 
     private static Task<EntosisCaptureService.SettleResult> NodeSettleAsync(Harness harness, long node, long module, long alliance) =>
-        harness.Service.SettleCycleAsync(module, Character, Corporation, alliance, node, System, CancellationToken.None);
+        harness.Service.SettleCycleAsync(module, Character, Corporation, alliance, node, System, EntosisRules.CycleMs, CancellationToken.None);
 
     /// <summary>A node is captured by one side in two cycles: the warm-up, then a cycle of 5 minutes (the base time is 4 minutes at ADM 1).</summary>
     private static async Task CaptureNodeAsync(Harness harness, long node, long alliance)
@@ -499,6 +519,32 @@ public sealed class EntosisCaptureServiceTests
         // the stage is over: a node's cycle is refused, and the hub is refused by name
         var settled = await NodeSettleAsync(harness, 1, 1, 5);
         Assert.False(settled.Accepted);
+    }
+
+    [PgFact]
+    public async Task A_defender_capture_offsets_one_attacker_capture_before_the_hub_is_lost()
+    {
+        await using var harness = await CreateAsync(Owned(), constellation: Constellation);
+        await InsertReinforcedHubAsync(harness, Start);
+        await harness.Service.CampaignStartAsync(Hub, CancellationToken.None);
+
+        await CaptureNodeAsync(harness, await AnyNodeAsync(harness), alliance: 7);
+        for (var capture = 1; capture <= 9; capture++)
+        {
+            harness.Clock.Now = Start + 3_600_000L * capture;
+            await CaptureNodeAsync(harness, await AnyNodeAsync(harness), alliance: 5);
+        }
+
+        Assert.Equal("active", await ScalarTextAsync(harness, "SELECT phase FROM {schema}.campaigns"));
+        Assert.Equal("reinforced", await ScalarTextAsync(harness, "SELECT phase FROM {schema}.hubs"));
+        Assert.Equal("4", await ScalarTextAsync(harness, "SELECT COUNT(*) FROM {schema}.nodes"));
+
+        harness.Clock.Now = Start + 10 * EntosisWindow.HourMs;
+        await CaptureNodeAsync(harness, await AnyNodeAsync(harness), alliance: 5);
+
+        Assert.Equal("destroyed", await ScalarTextAsync(harness, "SELECT phase FROM {schema}.campaigns"));
+        Assert.Equal("destroyed", await ScalarTextAsync(harness, "SELECT phase FROM {schema}.hubs"));
+        Assert.Equal("0", await ScalarTextAsync(harness, "SELECT COUNT(*) FROM {schema}.nodes"));
     }
 
     [PgFact]

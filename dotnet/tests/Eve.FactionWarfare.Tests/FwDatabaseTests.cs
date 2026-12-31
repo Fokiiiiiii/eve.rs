@@ -329,6 +329,33 @@ public sealed class FwDatabaseTests
     }
 
     [PgFact]
+    public async Task Donation_accepts_the_client_rounding_after_a_tax_change()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        var warzone = FwWarzones.AmarrMinmatar;
+        var systems = FwWarzones.SystemsOf(warzone);
+        var system = systems[0];
+        var issuer = FwFactions.MilitiaCorporationOf(Amarr);
+        await rig.CreditAsync(Character, issuer, 100);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Store.SeedSystemsAsync(connection, transaction, systems.Take(48)
+                .Select(id => new FwSystem(id, warzone, Amarr, 0, 0, 0)));
+            await transaction.CommitAsync();
+        }
+
+        // Holding 48 of 103 systems yields 34%. The client's confirmation computes
+        // int(50 * (1 - 34 / 100.0)), which truncates 32.99999999999999 to 32.
+        Assert.Equal(new DonateResult(DonateOutcome.TaxChanged, 0, 34),
+            await rig.Service.DonateAsync(system, Character, Corporation, Amarr, 50, 50, rig.Now));
+        Assert.Equal(new DonateResult(DonateOutcome.Accepted, 32, 0),
+            await rig.Service.DonateAsync(system, Character, Corporation, Amarr, 50, 32, rig.Now));
+        Assert.Equal(50, await rig.BalanceAsync(Character, issuer));
+        Assert.Equal(32, await rig.Service.SolarSystemLpsAsync(system));
+    }
+
+    [PgFact]
     public async Task Donation_refusals_leave_the_pool_and_the_balance_unchanged()
     {
         await using var rig = await FwRig.CreateAsync();

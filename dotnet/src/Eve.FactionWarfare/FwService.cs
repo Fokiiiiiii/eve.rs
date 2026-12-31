@@ -113,7 +113,9 @@ public sealed class FwService
             return new DonateResult(DonateOutcome.NotOccupied, 0, 0);
         var taxRate = await DonationTaxAsync(connection, transaction, donorFactionId, cancellationToken);
         var expectedHubLp = (long)(donatedLp - donatedLp * taxRate);
-        if (hubLp != expectedHubLp)
+        // Confirming a changed tax uses multiplication by the remaining share in the client.
+        var confirmedHubLp = (long)(donatedLp * (1 - taxRate));
+        if (hubLp != expectedHubLp && hubLp != confirmedHubLp)
             return new DonateResult(DonateOutcome.TaxChanged, system.LpPool, (long)Math.Round(taxRate * 100, MidpointRounding.AwayFromZero));
         if (system.LpPool + hubLp > FwRules.MaxLpPool)
             return new DonateResult(DonateOutcome.PoolOverloaded, system.LpPool, FwRules.MaxLpPool - system.LpPool);

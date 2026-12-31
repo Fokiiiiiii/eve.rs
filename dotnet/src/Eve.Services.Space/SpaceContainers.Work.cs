@@ -241,8 +241,11 @@ public sealed partial class SpaceContainers
         {
             return WorkOutcome.Refuse("NO_PILOT");
         }
+        // A refusal ends the module. Without an answer it would stay parked.
+        if (_space.EntosisCycleDurationMs(cycle.SessionId, cycle.ShipId, cycle.OwnerId) is not { } durationMs)
+            return WorkOutcome.Refuse("MODULE_NOT_RUNNING");
         var settled = await EntosisCaptures.SettleCycleAsync(
-            cycle.OwnerId, cycle.CharacterId, corporationId, allianceId, cycle.TargetId, cycle.SolarSystemId, CancellationToken.None);
+            cycle.OwnerId, cycle.CharacterId, corporationId, allianceId, cycle.TargetId, cycle.SolarSystemId, durationMs, CancellationToken.None);
         return settled.Accepted ? new WorkOutcome(true, "") : WorkOutcome.Refuse(settled.Reason);
     }
 

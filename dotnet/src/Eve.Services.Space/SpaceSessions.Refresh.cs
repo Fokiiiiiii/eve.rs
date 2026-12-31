@@ -27,7 +27,7 @@ public sealed partial class SpaceSessions
     /// </summary>
     private sealed record RunningModule(
         string EffectName, long TargetId, int Repeat, IReadOnlyList<double>? Aim, IReadOnlyList<double>? AimEnd, byte[] Key, bool Reloads, long PerCycle, int ChargeTypeId,
-        Guid Generation, bool Stopping = false, bool Confirmed = false)
+        Guid Generation, double DurationMs, bool Stopping = false, bool Confirmed = false)
     {
         // Shared by refreshes of this activation; reloads update it on the ordered charge lane.
         public sealed class LoadedCrystal(long itemId) { public long ItemId { get; set; } = itemId; }
@@ -41,7 +41,7 @@ public sealed partial class SpaceSessions
                 effectName, targetId, repeat, aim, aimEnd, SimCodec.Encode(UpdateOf(0, effect.ModuleId, effect)),
                 turretCharge?.Reloads == true,
                 turretCharge?.PerCycle ?? actionCharge?.ChargePerCycle ?? 0,
-                turretCharge?.TypeId ?? actionCharge?.ChargeTypeId ?? 0, Guid.NewGuid());
+                turretCharge?.TypeId ?? actionCharge?.ChargeTypeId ?? 0, Guid.NewGuid(), effect.DurationMs);
         }
     }
 
@@ -132,6 +132,7 @@ public sealed partial class SpaceSessions
             var refreshed = running with
             {
                 Key = key,
+                DurationMs = effect.DurationMs,
                 Reloads = turretCharge?.Reloads == true,
                 PerCycle = turretCharge?.PerCycle ?? actionCharge?.ChargePerCycle ?? 0,
                 ChargeTypeId = turretCharge?.TypeId ?? actionCharge?.ChargeTypeId ?? 0

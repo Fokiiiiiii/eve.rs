@@ -17,6 +17,16 @@ public sealed class EntosisCommandNodeTests
         Assert.Equal(CommandNodeOutcome.DefendersWon, CommandNodeRules.Outcome(0, 6));
     }
 
+    [Theory]
+    [InlineData(9, 1, CommandNodeOutcome.Open)]
+    [InlineData(10, 1, CommandNodeOutcome.AttackersWon)]
+    [InlineData(1, 6, CommandNodeOutcome.Open)]
+    [InlineData(1, 7, CommandNodeOutcome.DefendersWon)]
+    public void Captures_by_both_sides_move_the_same_score(int attackers, int defenders, CommandNodeOutcome outcome)
+    {
+        Assert.Equal(outcome, CommandNodeRules.Outcome(attackers, defenders));
+    }
+
     [Fact]
     public void An_attacker_alone_moves_a_node_toward_capture_at_the_adm_scaled_time()
     {

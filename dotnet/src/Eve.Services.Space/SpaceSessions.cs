@@ -718,6 +718,13 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     public bool IsModuleActive(ClientSession session, long moduleId) =>
         moduleId > 0 && _pilots.TryGetValue((ulong)session.SessionId, out var pilot) && pilot.ActiveModules.ContainsKey(moduleId);
 
+    internal long? EntosisCycleDurationMs(ulong sessionId, long shipId, long moduleId) =>
+        _pilots.TryGetValue(sessionId, out var pilot) && pilot.ShipId == shipId
+        && pilot.RunningModules.TryGetValue(moduleId, out var running)
+        && running.EffectName == Effects.EntosisLinkEffect.Name && running.DurationMs > 0
+            ? checked((long)Math.Ceiling(running.DurationMs))
+            : null;
+
     public ClientSession? ClientSessionOf(ulong sessionId) =>
         _pilots.TryGetValue(sessionId, out var pilot) ? pilot.Session : null;
 

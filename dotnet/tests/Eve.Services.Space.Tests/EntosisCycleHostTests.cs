@@ -12,21 +12,25 @@ public class EntosisCycleHostTests
     private const byte Entosis = SimModuleWorkCommands.Entosis;
     private const long Hub = 1_040_000_000_903;
     private const long Alliance = 5;
-    private const long CycleMs = EntosisRules.CycleMs;
     private const long Corporation = 98_000_010;
 
     private static SimModuleWorkCycle LinkCycle(DroneHostTests.Flying flying, ulong cycleId) => new(
         (ulong)flying.Session.SessionId, flying.Character, flying.Session.GetInt("shipid")!.Value, flying.System, flying.Module, Hub, cycleId, Entosis,
         0, 0, 0, 0, 0, 0, 0, 0, 0);
 
-    [PgFact]
-    public async Task A_link_cycle_moves_the_capture_of_its_hub_and_the_module_end_stops_it()
+    [PgTheory]
+    [InlineData(34_593, 300_000)]
+    [InlineData(34_595, 120_000)]
+    public async Task A_link_scores_using_its_packaged_cycle_and_stops_when_the_module_ends(int typeId, long durationMs)
     {
         await using var rig = await Rig.CreateAsync();
-        var flying = await DroneHostTests.FlyingWithADroneAsync(rig, minerTypeId: 34_593);
+        var flying = await DroneHostTests.FlyingWithADroneAsync(rig, minerTypeId: typeId);
         flying.Session.Set("allianceid", new PyInt(Alliance));
         flying.Session.Set("corpid", new PyInt(Corporation));
-        WorkCycleHostTests.StartModule(rig, flying);
+        var ship = Assert.IsType<Eve.Ships.ShipSnapshot>(await rig.Ships.LoadAsync(flying.Character));
+        var effect = Assert.IsType<SimEffect>(Eve.Services.Space.ModulePackages.Of(ship, rig.Statics, flying.Module, "entosisLink", Hub, 1).Effect);
+        Assert.Equal((double)durationMs, effect.DurationMs);
+        rig.Space.StartStructureDamageModuleForTest((ulong)flying.Session.SessionId, flying.Module, "entosisLink", effect);
         var schema = $"ent_{Guid.NewGuid():N}"[..20];
         await EntosisCaptureService.MigrateAsync(rig.Source, schema);
         try
@@ -39,12 +43,12 @@ public class EntosisCycleHostTests
             Assert.True(warmUp.Accepted, warmUp.Reason);
             Assert.Equal(0, (await captures.ReadAsync(Hub, CancellationToken.None))!.Progress);
 
-            rig.Now += CycleMs;
+            rig.Now += durationMs;
             var second = await WorkCycleHostTests.SettleAsync(rig, LinkCycle(flying, 2));
             Assert.True(second.Accepted, second.Reason);
             var moved = await captures.ReadAsync(Hub, CancellationToken.None);
-            Assert.Equal(CycleMs / EntosisRules.BaseCaptureMs, moved!.Progress, 9);
-            Assert.Single(await captures.LinksAsync(Hub, CancellationToken.None));
+            Assert.Equal(durationMs / EntosisRules.BaseCaptureMs, moved!.Progress, 9);
+            Assert.Equal(durationMs, Assert.Single(await captures.LinksAsync(Hub, CancellationToken.None)).DurationMs);
 
             // the module ends (the simulation's end report): the link stops, and the capture is moved to the end
             rig.Now += 100_000;
@@ -55,7 +59,7 @@ public class EntosisCycleHostTests
                 await Task.Delay(10);
             }
             var ended = await captures.ReadAsync(Hub, CancellationToken.None);
-            Assert.Equal((CycleMs + 100_000) / EntosisRules.BaseCaptureMs, ended!.Progress, 9);
+            Assert.Equal((durationMs + 100_000) / EntosisRules.BaseCaptureMs, ended!.Progress, 9);
         }
         finally
         {

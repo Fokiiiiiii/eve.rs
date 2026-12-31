@@ -12,8 +12,7 @@ public enum CommandNodeOutcome : byte
 }
 
 /// <summary>
-/// (captured by the attackers), and the stage's bar starts at 60% and moves 7% for each node captured. Nine attacker captures take the bar to 0 (the attackers
-/// win); six defender captures take it to 100% (the defenders win).
+/// The stage starts at 60% defender control. A defender capture adds seven percentage points to that score, and an attacker capture subtracts seven.
 /// </summary>
 public static class CommandNodeRules
 {
@@ -31,14 +30,15 @@ public static class CommandNodeRules
     /// <summary>The spawn of a further node: about 30 minutes, with a jitter of half that either way (EVE.js EXTRA_COMMAND_NODE_SPAWN_JITTER).</summary>
     public const long ExtraSpawnIntervalMs = 30 * 60_000;
 
-    /// <summary>The stage's outcome from the captures so far (counted, so no rounding decides it).</summary>
+    /// <summary>The stage ends when the shared defender control reaches either boundary.</summary>
     public static CommandNodeOutcome Outcome(int attackerCaptures, int defenderCaptures)
     {
-        if (InitialScore - ScoreStep * attackerCaptures <= 1e-9)
+        var defenderScore = InitialScore + ScoreStep * ((long)defenderCaptures - attackerCaptures);
+        if (defenderScore <= 1e-9)
         {
             return CommandNodeOutcome.AttackersWon;
         }
-        return InitialScore + ScoreStep * defenderCaptures >= 1 - 1e-9 ? CommandNodeOutcome.DefendersWon : CommandNodeOutcome.Open;
+        return defenderScore >= 1 - 1e-9 ? CommandNodeOutcome.DefendersWon : CommandNodeOutcome.Open;
     }
 
     /// <summary>
@@ -78,8 +78,8 @@ public static class CommandNodeRules
     /// </summary>
     public static long? CompletionAt(double progress, long nowMs, IReadOnlyList<EntosisLink> links, double activityDefenseMultiplier)
     {
-        var attacking = links.Any(link => link.Side == EntosisSide.Attacker && EntosisRules.IsActive(link, nowMs));
-        var defending = links.Any(link => link.Side == EntosisSide.Defender && EntosisRules.IsActive(link, nowMs));
+        var attacking = EntosisRules.ActiveUntil(links, EntosisSide.Attacker, nowMs) is not null;
+        var defending = EntosisRules.ActiveUntil(links, EntosisSide.Defender, nowMs) is not null;
         if (attacking == defending || Math.Abs(progress) >= 1)
         {
             return null;

@@ -116,13 +116,13 @@ public sealed partial class EntosisCaptureService
     /// one moves the capture to now. Refused by name when the system's hub is not the target, or the capture is complete.
     /// </summary>
     public async Task<SettleResult> SettleCycleAsync(
-        long moduleId, long characterId, long corporationId, long allianceId, long hubId, int solarSystemId, CancellationToken cancellationToken)
+        long moduleId, long characterId, long corporationId, long allianceId, long hubId, int solarSystemId, long durationMs, CancellationToken cancellationToken)
     {
         var reading = await _readHub(solarSystemId, cancellationToken);
         if (reading is null || reading.HubId != hubId)
         {
 
-            return await SettleNodeCycleAsync(moduleId, characterId, corporationId, allianceId, hubId, cancellationToken)
+            return await SettleNodeCycleAsync(moduleId, characterId, corporationId, allianceId, hubId, durationMs, cancellationToken)
                 ?? new SettleResult(false, "ENTOSIS_TARGET_NOT_SOV_HUB");
         }
         var now = _now();
@@ -167,11 +167,6 @@ public sealed partial class EntosisCaptureService
             {
                 return new SettleResult(false, "SOVEREIGNTY_TARGET_NOT_VULNERABLE");
             }
-            // only an accepted cycle keeps what the evaluation took: a due change becomes the active setting, and the window lengths are locked
-            if (window.Promotes(now))
-            {
-                await WriteWindowAsync(connection, transaction, hubId, window.At(now), null, null, cancellationToken);
-            }
             await SaveLocksAsync(connection, transaction, hubId, newLocks, now, cancellationToken);
             var links = await LoadLinksAsync(connection, transaction, hubId, cancellationToken);
 
@@ -182,11 +177,16 @@ public sealed partial class EntosisCaptureService
             var advanced = EntosisRules.Advance(state with { DefenderAllianceId = reading.DefenderAllianceId }, links, now);
             if (!await SaveStateAsync(connection, transaction, advanced, cancellationToken))
                 return new SettleResult(false, "SOVEREIGNTY_HUB_DESTROYED");
-            var settling = new EntosisLink(moduleId, characterId, corporationId, allianceId, side, now, now);
+            var settling = new EntosisLink(moduleId, characterId, corporationId, allianceId, side, now, now, durationMs);
             await UpsertLinkAsync(connection, transaction, hubId, settling, cancellationToken);
             await DeleteStaleLinksAsync(connection, transaction, hubId, now, cancellationToken);
             var after = await LoadLinksAsync(connection, transaction, hubId, cancellationToken);
-            completed = await CompleteAsync(connection, transaction, state, advanced, side == EntosisSide.Attacker ? settling : null, now, cancellationToken);
+            completed = await CompleteAsync(connection, transaction, state, advanced, links, cancellationToken);
+            // A completion at an earlier checkpoint can still belong to the old setting.
+            if (window.Promotes(now))
+            {
+                await WriteWindowAsync(connection, transaction, hubId, window.At(now), null, null, cancellationToken);
+            }
             await ReconcileJobAsync(connection, transaction, advanced, after, now, cancellationToken);
             if (starts && _events is not null)
             {
@@ -230,7 +230,7 @@ public sealed partial class EntosisCaptureService
                 await SaveStateAsync(connection, transaction, advanced, cancellationToken);
                 await DeleteLinkAsync(connection, transaction, moduleId, cancellationToken);
                 var after = await LoadLinksAsync(connection, transaction, id, cancellationToken);
-                completed = await CompleteAsync(connection, transaction, state, advanced, MostRecentAttacker(links), now, cancellationToken);
+                completed = await CompleteAsync(connection, transaction, state, advanced, links, cancellationToken);
                 await ReconcileJobAsync(connection, transaction, advanced, after, now, cancellationToken);
             }
             await transaction.CommitAsync(cancellationToken);
@@ -258,7 +258,7 @@ public sealed partial class EntosisCaptureService
                 await SaveStateAsync(connection, transaction, advanced, cancellationToken);
                 await DeleteStaleLinksAsync(connection, transaction, hubId, now, cancellationToken);
                 var after = await LoadLinksAsync(connection, transaction, hubId, cancellationToken);
-                completed = await CompleteAsync(connection, transaction, state, advanced, MostRecentAttacker(links), now, cancellationToken);
+                completed = await CompleteAsync(connection, transaction, state, advanced, links, cancellationToken);
                 await ReconcileJobAsync(connection, transaction, advanced, after, now, cancellationToken);
             }
             await transaction.CommitAsync(cancellationToken);
@@ -295,16 +295,12 @@ public sealed partial class EntosisCaptureService
         return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 
-    /// <summary>The attacker link that moved the capture last: the one that completes it.</summary>
-    private static EntosisLink? MostRecentAttacker(IReadOnlyList<EntosisLink> links) =>
-        links.Where(link => link.Side == EntosisSide.Attacker).OrderByDescending(link => link.LastCycleMs).FirstOrDefault();
-
     /// <summary>
     /// The completion of a capture, in its transaction. A neutral hub becomes captured: it records who captured it, and its handover is pending to the capturer
     /// is told; the command nodes that follow are not built. Returns whether it completed.
     /// </summary>
     private async Task<bool> CompleteAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, EntosisCaptureState before, EntosisCaptureState after, EntosisLink? capturer, long now,
+        NpgsqlConnection connection, NpgsqlTransaction transaction, EntosisCaptureState before, EntosisCaptureState after, IReadOnlyList<EntosisLink> links,
         CancellationToken cancellationToken)
     {
         if (EntosisRules.IsDone(before.Phase) || after.Phase != EntosisPhase.Captured)
@@ -313,8 +309,9 @@ public sealed partial class EntosisCaptureService
         }
         if (after.DefenderAllianceId is { } owner)
         {
-            var setting = (await LoadWindowAsync(connection, transaction, after.HubId, forUpdate: false, cancellationToken)).At(now);
-            var exitMs = EntosisWindow.ReinforcementExit(after.PrimeHour, after.ActivityDefenseMultiplier, now, after.HubId, setting);
+            var completedAt = after.CheckpointMs;
+            var setting = (await LoadWindowAsync(connection, transaction, after.HubId, forUpdate: false, cancellationToken)).At(completedAt);
+            var exitMs = EntosisWindow.ReinforcementExit(after.PrimeHour, after.ActivityDefenseMultiplier, completedAt, after.HubId, setting);
             await using var reinforce = Command(
                 "UPDATE {schema}.hubs SET phase = 'reinforced', handover = 'owned', reinforcement_exit_ms = $2 WHERE hub_id = $1",
                 connection, transaction, after.HubId, exitMs);
@@ -326,11 +323,13 @@ public sealed partial class EntosisCaptureService
             if (_events is not null)
             {
                 await _events.PublishAsync(connection, transaction, ReinforcedTopic,
-                    new EntosisHubReinforced(after.HubId, after.SolarSystemId, owner, exitMs, now), after.HubId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    new EntosisHubReinforced(after.HubId, after.SolarSystemId, owner, exitMs, completedAt), after.HubId.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     cancellationToken);
             }
             return true;
         }
+        var capturer = links.Where(link => link.Side == EntosisSide.Attacker && link.AllianceId == after.NeutralControllingAllianceId)
+            .OrderByDescending(link => link.LastCycleMs).FirstOrDefault();
         var handover = capturer is null ? "superseded" : "pending";
         await using var command = Command(
             "UPDATE {schema}.hubs SET handover = $2, captured_by_corporation_id = $3, captured_by_alliance_id = $4 WHERE hub_id = $1",
@@ -388,7 +387,7 @@ public sealed partial class EntosisCaptureService
         await using var writer = await _source.OpenConnectionAsync(cancellationToken);
         await using var writerTransaction = await writer.BeginTransactionAsync(cancellationToken);
         await using var update = Command(
-            "UPDATE {schema}.hubs SET handover = $2, phase = 'idle', progress = 0 WHERE hub_id = $1 AND handover = 'pending'", writer, writerTransaction,
+            "UPDATE {schema}.hubs SET handover = $2, phase = 'idle', progress = 0, neutral_controlling_alliance_id = NULL WHERE hub_id = $1 AND handover = 'pending'", writer, writerTransaction,
             hubId, answer == EntosisHandover.Claimed ? "claimed" : "superseded");
         if (await update.ExecuteNonQueryAsync(cancellationToken) == 1)
         {
@@ -557,7 +556,7 @@ public sealed partial class EntosisCaptureService
         NpgsqlConnection connection, NpgsqlTransaction? transaction, long hubId, bool forUpdate, CancellationToken cancellationToken)
     {
         await using var command = Command(
-            "SELECT hub_id, solar_system_id, progress, checkpoint_ms, activity_defense_multiplier, defender_alliance_id, phase, prime_hour FROM {schema}.hubs WHERE hub_id = $1"
+            "SELECT hub_id, solar_system_id, progress, checkpoint_ms, activity_defense_multiplier, defender_alliance_id, phase, prime_hour, neutral_controlling_alliance_id FROM {schema}.hubs WHERE hub_id = $1"
             + (forUpdate ? " FOR UPDATE" : ""), connection, transaction, hubId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -575,7 +574,7 @@ public sealed partial class EntosisCaptureService
         };
         return new EntosisCaptureState(
             reader.GetInt64(0), reader.GetInt32(1), reader.GetDouble(2), reader.GetInt64(3), reader.GetDouble(4),
-            reader.IsDBNull(5) ? null : reader.GetInt64(5), phase, reader.GetInt16(7));
+            reader.IsDBNull(5) ? null : reader.GetInt64(5), phase, reader.GetInt16(7), reader.IsDBNull(8) ? null : reader.GetInt64(8));
     }
 
     private async Task<bool> SaveStateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, EntosisCaptureState state, CancellationToken cancellationToken)
@@ -589,11 +588,12 @@ public sealed partial class EntosisCaptureService
             _ => "captured",
         };
         await using var command = Command(
-            "INSERT INTO {schema}.hubs AS current_hub (hub_id, solar_system_id, progress, checkpoint_ms, activity_defense_multiplier, defender_alliance_id, phase, prime_hour) "
-            + "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (hub_id) DO UPDATE SET progress = EXCLUDED.progress, checkpoint_ms = EXCLUDED.checkpoint_ms, "
-            + "defender_alliance_id = EXCLUDED.defender_alliance_id, phase = EXCLUDED.phase, prime_hour = EXCLUDED.prime_hour WHERE current_hub.phase <> 'destroyed'",
+            "INSERT INTO {schema}.hubs AS current_hub (hub_id, solar_system_id, progress, checkpoint_ms, activity_defense_multiplier, defender_alliance_id, phase, prime_hour, neutral_controlling_alliance_id) "
+            + "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (hub_id) DO UPDATE SET progress = EXCLUDED.progress, checkpoint_ms = EXCLUDED.checkpoint_ms, "
+            + "defender_alliance_id = EXCLUDED.defender_alliance_id, phase = EXCLUDED.phase, prime_hour = EXCLUDED.prime_hour, "
+            + "neutral_controlling_alliance_id = EXCLUDED.neutral_controlling_alliance_id WHERE current_hub.phase <> 'destroyed'",
             connection, transaction, state.HubId, state.SolarSystemId, state.Progress, state.CheckpointMs, state.ActivityDefenseMultiplier, state.DefenderAllianceId, phase,
-            state.PrimeHour);
+            state.PrimeHour, state.NeutralControllingAllianceId);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
@@ -601,7 +601,7 @@ public sealed partial class EntosisCaptureService
         NpgsqlConnection connection, NpgsqlTransaction? transaction, long hubId, CancellationToken cancellationToken)
     {
         await using var command = Command(
-            "SELECT module_id, character_id, corporation_id, alliance_id, side, linked_ms, last_cycle_ms FROM {schema}.links WHERE hub_id = $1 ORDER BY module_id",
+            "SELECT module_id, character_id, corporation_id, alliance_id, side, linked_ms, last_cycle_ms, duration_ms FROM {schema}.links WHERE hub_id = $1 ORDER BY module_id",
             connection, transaction, hubId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var links = new List<EntosisLink>();
@@ -610,7 +610,7 @@ public sealed partial class EntosisCaptureService
             links.Add(new EntosisLink(
                 reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
                 reader.GetString(4) == "defender" ? EntosisSide.Defender : EntosisSide.Attacker,
-                reader.GetInt64(5), reader.GetInt64(6)));
+                reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7)));
         }
         return links;
     }
@@ -618,11 +618,11 @@ public sealed partial class EntosisCaptureService
     private async Task UpsertLinkAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long hubId, EntosisLink link, CancellationToken cancellationToken)
     {
         await using var command = Command(
-            "INSERT INTO {schema}.links (module_id, hub_id, character_id, corporation_id, alliance_id, side, linked_ms, last_cycle_ms) "
-            + "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (module_id) DO UPDATE SET hub_id = EXCLUDED.hub_id, character_id = EXCLUDED.character_id, "
-            + "corporation_id = EXCLUDED.corporation_id, alliance_id = EXCLUDED.alliance_id, side = EXCLUDED.side, last_cycle_ms = EXCLUDED.last_cycle_ms",
+            "INSERT INTO {schema}.links (module_id, hub_id, character_id, corporation_id, alliance_id, side, linked_ms, last_cycle_ms, duration_ms) "
+            + "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (module_id) DO UPDATE SET hub_id = EXCLUDED.hub_id, character_id = EXCLUDED.character_id, "
+            + "corporation_id = EXCLUDED.corporation_id, alliance_id = EXCLUDED.alliance_id, side = EXCLUDED.side, last_cycle_ms = EXCLUDED.last_cycle_ms, duration_ms = EXCLUDED.duration_ms",
             connection, transaction, link.ModuleId, hubId, link.CharacterId, link.CorporationId, link.AllianceId,
-            link.Side == EntosisSide.Defender ? "defender" : "attacker", link.LinkedMs, link.LastCycleMs);
+            link.Side == EntosisSide.Defender ? "defender" : "attacker", link.LinkedMs, link.LastCycleMs, link.DurationMs);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -630,7 +630,7 @@ public sealed partial class EntosisCaptureService
     {
         // a link is active when its last cycle is after this (EntosisRules.IsActive): the rest stopped counting
         await using var command = Command(
-            "DELETE FROM {schema}.links WHERE hub_id = $1 AND last_cycle_ms <= $2", connection, transaction, hubId, now - 2 * EntosisRules.CycleMs);
+            "DELETE FROM {schema}.links WHERE hub_id = $1 AND last_cycle_ms <= $2 - 2 * duration_ms", connection, transaction, hubId, now);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 

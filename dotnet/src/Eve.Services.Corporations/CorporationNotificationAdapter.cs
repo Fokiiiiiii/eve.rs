@@ -135,14 +135,13 @@ internal static class CorporationNotificationAdapter
         });
     }
 
-    public static void MedalsReceived(CharacterSessions? sessions,ServiceCall call,long medalId,
-        IEnumerable<long> recipients)
+    public static void MedalsReceived(CharacterSessions? sessions,ServiceCall call,IEnumerable<long> recipients)
     {
         if (sessions is null) return;
         var uniqueRecipients = recipients.Distinct().ToArray();
         call.Session.AfterResponse(() =>
         {
-            var notice = new ClientNotification.Prepared("OnMedalIssued","clientID",Py.Tuple(CorporationWire.Id(medalId)));
+            var notice = new ClientNotification.Prepared("OnMedalIssued","clientID");
             foreach (var id in uniqueRecipients)
                 if (sessions.Of(id) is { } member)
                     Send(member,notice);

@@ -2518,13 +2518,18 @@ public class CorporationProtocolTests
         memberSink.Packets.Clear();
         var medalId = Assert.IsType<PyInt>(await medals.CreateMedal(Call(founderSession,"CreateMedal",
             new PyWString("Notice"),new PyWString("Award"),new PyList([]),PyBool.True))).Value;
+        founderSession.RunAfterResponse();
+        founderSink.Packets.Clear();
+        memberSink.Packets.Clear();
         await medals.GiveMedalToCharacters(Call(founderSession,"GiveMedalToCharacters",new PyInt(medalId),
             new PyList([new PyInt(member)]),new PyWString("Awarded"),PyBool.True));
         Assert.DoesNotContain(memberSink.Packets,p => NotificationName(p) == "OnMedalIssued");
         founderSession.RunAfterResponse();
-        Assert.DoesNotContain(founderSink.Packets,p => NotificationName(p) == "OnMedalIssued");
+        Assert.DoesNotContain(founderSink.Packets,p => NotificationName(p) is "OnMedalIssued" or "OnCorporationMedalAdded");
+        Assert.DoesNotContain(memberSink.Packets,p => NotificationName(p) == "OnCorporationMedalAdded");
         var medalNotice = Assert.Single(memberSink.Packets,p => NotificationName(p) == "OnMedalIssued");
         Assert.Equal("clientID",NotificationAddress(medalNotice).IdType);
+        Assert.Empty(NotificationArgs(medalNotice));
         await registry.ResignFromCEO(Call(founderSession,"ResignFromCEO",new PyInt(member)));
         Assert.Empty(affiliationWrites);
         Assert.Single(memberAffiliationWrites);
@@ -4446,8 +4451,14 @@ public class CorporationProtocolTests
             var holderNotice = Assert.Single(holderSink.Packets,p => NotificationName(p) == "OnVoteCast");
             Assert.Equal("clientID",NotificationAddress(holderNotice).IdType);
             Assert.Single(issuerSink.Packets,p => NotificationName(p) == "OnVoteCast");
+            rig.Now += 86_400_001L;
+            Assert.IsType<PyNone>(await VoteRpc("InsertVote",new PyInt(issuer.Id),new PyInt(voteCaseId),new PyInt(1)));
+            outsideSession.RunAfterResponse();
+            Assert.Single(holderSink.Packets,p => NotificationName(p) == "OnVoteCast");
+            Assert.Single(issuerSink.Packets,p => NotificationName(p) == "OnVoteCast");
             var ownVotes = Lines(await VoteRpc("GetVotes",new PyInt(voteCaseId)));
-            Assert.Single(ownVotes);
+            var ballot = Assert.IsType<PyList>(Assert.Single(ownVotes));
+            Assert.Equal(new PyInt(0),ballot.Items[0]);
             await using var query = rig.Source.CreateCommand($"SELECT shareholder_id,voting_power FROM {schema}.vote_ballots WHERE vote_case_id=$1");
             query.Parameters.AddWithValue(voteCaseId);
             await using var reader = await query.ExecuteReaderAsync();

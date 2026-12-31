@@ -171,6 +171,8 @@ public class CalendarMgrServiceTests
         await manager.CallAsync(Request("UpdateEventParticipants", creator, new PyLong(created.Value),
             new PyList([new PyInt(90_000_004)]), new PyList([new PyInt(OtherCharacterId)])));
         await manager.CallAsync(Request("DeleteEvent", creator, new PyLong(created.Value), new PyLong(CharacterId)));
+        Assert.Equal(PyNone.Instance, await manager.CallAsync(Request(
+            "DeleteEvent", creator, new PyLong(created.Value), new PyLong(CharacterId))));
 
         Assert.Equal(new[] { "OnEditCalendarEvent", "OnRemoveCalendarEvent" },
             NotificationNames(creatorSink));

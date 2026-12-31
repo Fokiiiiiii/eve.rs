@@ -1444,6 +1444,35 @@ public sealed class XmppOrganizationRoomTests
     }
 
     [Fact]
+    public void Resync_from_a_replaced_session_does_not_remove_the_current_session_from_chat()
+    {
+        var sessions = new ConnectedSessions();
+        var previous = Character(42, "previous-token", 100, 0, 0);
+        sessions.Add(previous);
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        sessions.Remove(previous);
+
+        var current = Character(42, "current-token", 100, 0, 0);
+        sessions.Add(current);
+        var output = new List<string>();
+        var connection = Connect(hub, 42, "current-token", output);
+        connection.OnStanza(Parse("<presence to='corp_100@conference.chat.example/42'/>"));
+        Assert.Contains(output, stanza => stanza.Contains("code='110'", StringComparison.Ordinal));
+        output.Clear();
+
+        var service = new XmppChatMgrService(hub);
+        var reply = service.ResyncSystemChannelAccess(new ServiceCall
+        {
+            Method = "ResyncSystemChannelAccess", Args = [], Session = previous,
+        });
+
+        Assert.Empty(Assert.IsType<PyList>(reply).Items);
+        Assert.Empty(output);
+        connection.OnStanza(Parse("<message type='groupchat' to='corp_100@conference.chat.example'><body>Still joined</body></message>"));
+        Assert.Contains(output, stanza => stanza.Contains("<body>Still joined</body>", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Faction_warfare_session_changes_move_live_xmpp_occupants_to_the_new_militia_channel()
     {
         var eventOrder = new List<string>();

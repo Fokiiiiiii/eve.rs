@@ -78,6 +78,40 @@ public partial class HostServerTests
     }
 
     [Fact]
+    public async Task Force_leave_clears_stale_fleet_session_when_the_roster_has_no_membership()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
+            ?? throw new InvalidOperationException("EVE_PG_URL is required.");
+        await using var dataSource = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(url));
+        var schema = $"fleet_force_leave_{Guid.NewGuid():N}";
+        await CreateFleetBroadcastSchemaAsync(dataSource, schema);
+        try
+        {
+            var manager = new FleetManagerService(new FleetStore(dataSource, schema));
+            var session = new ClientSession { CharacterId = 900_102 };
+            session.Change(
+                ("fleetid", new PyLong(900_100)),
+                ("fleetrole", new PyInt(FleetStore.Member)),
+                ("wingid", new PyLong(900_103)),
+                ("squadid", new PyLong(900_104)));
+            var call = new ServiceCall { Method = "ForceLeaveFleet", Args = [], Session = session };
+
+            Assert.Same(PyBool.True, await manager.ForceLeaveFleet(call));
+            Assert.Null(session.GetInt("fleetid"));
+            Assert.Null(session.GetInt("fleetrole"));
+            Assert.Null(session.GetInt("wingid"));
+            Assert.Null(session.GetInt("squadid"));
+            Assert.Same(PyBool.True, await manager.ForceLeaveFleet(call));
+        }
+        finally
+        {
+            await using var connection = await dataSource.OpenConnectionAsync();
+            await using var cleanup = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE", connection);
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
     public async Task Voluntary_fleet_leave_notifies_the_other_member_without_echoing_to_the_leaver()
     {
         const long fleetId = 900_100;

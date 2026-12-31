@@ -388,8 +388,15 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
         var actorId = call.Session.CharacterId ?? 0;
         if (corporationId <= 0 || voteCaseId <= 0 || actorId <= 0)
             throw new Eve.Corporations.CorporationError("CORPORATION_ACCESS_DENIED");
-        await store.InsertVoteAsync(corporationId,voteCaseId,actorId,
-            Number(call.Arg(2)),call.Cancellation);
+        try
+        {
+            await store.InsertVoteAsync(corporationId,voteCaseId,actorId,
+                Number(call.Arg(2)),call.Cancellation);
+        }
+        catch (CorporationError error) when (error.Code == "CORPORATION_VOTE_CLOSED")
+        {
+            return PyNone.Instance;
+        }
         NotifyCorporationAfterResponse(call, corporationId, voteCaseId, "OnVoteCast", call.Session);
         return PyNone.Instance;
     }

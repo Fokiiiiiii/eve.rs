@@ -23,7 +23,15 @@ public sealed record SovFwReadSnapshot(
 
 public sealed record SovClaimRecord(long? ClaimStructureId, long? CorporationId, long? AllianceId);
 
-public sealed record SovHubRecord(long? HubId, long? CorporationId, long? AllianceId, long? ClaimTimeFileTime);
+public sealed record SovHubRecord(long? HubId, long? CorporationId, long? AllianceId, long? ClaimTimeFileTime)
+{
+    public bool IsWithinSkyhookCleanupWindow()
+    {
+        var claimTime = ClaimTimeFileTime ?? 0;
+        var now = DateTime.UtcNow.ToFileTimeUtc();
+        return claimTime > 0 && now >= claimTime && now - claimTime <= TimeSpan.TicksPerDay;
+    }
+}
 
 public sealed record SovStructureRecord(
     long ItemId,
@@ -54,7 +62,8 @@ public sealed record SovHubWriteOperations(
 
 public sealed record SovSkyhookWriteOperations(
     Func<ServiceCall, long, SovHubRecord, IReadOnlyList<long>, ValueTask<IReadOnlyList<long>>> DestroySkyhooksAsync,
-    Func<ServiceCall, long, SovHubRecord, IReadOnlyList<long>, long?, ValueTask<IReadOnlyList<long>>> AcquireSkyhooksAsync);
+    Func<ServiceCall, long, SovHubRecord, IReadOnlyList<long>, long?, ValueTask<IReadOnlyList<long>>> AcquireSkyhooksAsync,
+    Func<ServiceCall, long, SovHubRecord, ValueTask<bool>>? CanManageCleanupAsync = null);
 
 public sealed record FwOccupationRecord(long WarzoneId, long SolarSystemId, long OccupierId, long? OccupiedSinceMs = null);
 
@@ -271,12 +280,7 @@ private readonly SovHubWriteOperations? _writeOperations;
 
         var operations = _skyhookWriteOperations ??
             throw new InvalidOperationException("Sovereignty Skyhook writes are not wired.");
-        var currentHub = await FindCurrentHubAsync(call);
-        if (currentHub is null)
-            return PyNone.Instance;
-        var (solarSystemId, hub) = currentHub.Value;
-        if (!await WriteOperations.CanManageHubAsync(call, solarSystemId, hub))
-            return PyBool.False;
+        var (solarSystemId, hub) = await RequireSkyhookCleanupHubAsync(call, operations);
 
         var processed = await operations.DestroySkyhooksAsync(call, solarSystemId, hub, skyhookIds);
         return ProcessedSkyhookIds(skyhookIds, processed);
@@ -300,14 +304,7 @@ private readonly SovHubWriteOperations? _writeOperations;
         var operations = _skyhookWriteOperations ??
             throw new InvalidOperationException("Sovereignty Skyhook writes are not wired.");
         var skyhookIds = PositiveSkyhookIds(requested);
-        var currentHub = await FindCurrentHubAsync(call);
-        if (currentHub is null)
-            return PyNone.Instance;
-        var (solarSystemId, hub) = currentHub.Value;
-        if (!await WriteOperations.CanManageHubAsync(call, solarSystemId, hub))
-            return PyBool.False;
-        if (!WithinSkyhookAcquisitionWindow(hub))
-            return PyBool.False;
+        var (solarSystemId, hub) = await RequireSkyhookCleanupHubAsync(call, operations);
 
         var processed = await operations.AcquireSkyhooksAsync(
             call, solarSystemId, hub, skyhookIds, accessListId);
@@ -359,11 +356,18 @@ private readonly SovHubWriteOperations? _writeOperations;
         return new PyList(result);
     }
 
-    private static bool WithinSkyhookAcquisitionWindow(SovHubRecord hub)
+    private async ValueTask<(long SolarSystemId, SovHubRecord Hub)> RequireSkyhookCleanupHubAsync(
+        ServiceCall call, SovSkyhookWriteOperations operations)
     {
-        var claimTime = hub.ClaimTimeFileTime ?? 0;
-        var now = DateTime.UtcNow.ToFileTimeUtc();
-        return claimTime > 0 && now >= claimTime && now - claimTime <= TimeSpan.TicksPerDay;
+        if (await FindCurrentHubAsync(call) is not { } current || current.Hub.CorporationId is not > 0)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You are unable to clean up the system.")));
+
+        var authorize = operations.CanManageCleanupAsync ?? WriteOperations.CanManageHubAsync;
+        if (!await authorize(call, current.SolarSystemId, current.Hub))
+            throw MachoErrors.CorporationAccessDenied();
+        if (!current.Hub.IsWithinSkyhookCleanupWindow())
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You are unable to clean up the system.")));
+        return current;
     }
 
     private SovHubWriteOperations WriteOperations =>

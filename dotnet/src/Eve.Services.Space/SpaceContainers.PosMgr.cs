@@ -104,7 +104,8 @@ public sealed partial class SpaceContainers
     {
         var (tower, configuration) = await ReadTowerConfigurationAsync(call, ReadPositiveId(call.Arg(0)), false).ConfigureAwait(false);
         var sentry = configuration.Sentry;
-        var standingOwner = sentry.UseAllianceStandings && tower.AllianceId > 0 ? tower.AllianceId : tower.OwnerId;
+        var allianceId = sentry.UseAllianceStandings ? await LiveAllianceAsync(tower, call.Cancellation).ConfigureAwait(false) : 0;
+        var standingOwner = allianceId > 0 ? allianceId : tower.OwnerId;
         return Py.Row(["standing", "status", "statusDrop", "war", "standingOwnerID"],
             [NumberOrNone(sentry.Standing), NumberOrNone(sentry.SecurityStatus), PyValue.Of(sentry.StatusDrop),
              PyValue.Of(sentry.War), InventoryWire.Id(standingOwner)]);
@@ -119,9 +120,10 @@ public sealed partial class SpaceContainers
             !WireRead.TryBoolean(call.Arg(3), out var statusDrop) || !WireRead.TryBoolean(call.Arg(4), out var war) ||
             !WireRead.TryBoolean(call.Arg(5), out var useAlliance))
             throw SettingsInvalid();
-        await UpdateTowerConfigurationAsync(call, id, (record, config) =>
+        await UpdateTowerConfigurationAsync(call, id, async (record, config, _, _, token) =>
         {
-            if (useAlliance && record.AllianceId <= 0) throw MachoErrors.ThrowUserError("STARBASE_ALLIANCE_REQUIRED");
+            if (useAlliance && await LiveAllianceAsync(record, token).ConfigureAwait(false) <= 0)
+                throw MachoErrors.Notice("Your corporation must belong to an alliance to use alliance access or standings.");
             return config with { Sentry = new SentrySettings(standing, security, statusDrop, war, useAlliance) };
         }).ConfigureAwait(false);
         // the sentry is published after the commit, so a refused change is never sent
@@ -180,12 +182,10 @@ public sealed partial class SpaceContainers
         // the save, the rematch and the access send run under the system's gate, so two saves reach the simulation in their commit order
         await _space.RunInSystemPasswordGateAsync((int)authorized.SolarSystemId, async () =>
         {
-            var updated = await UpdateTowerConfigurationAsync(call, towerId, (record, configuration) =>
+            var updated = await UpdateTowerConfigurationAsync(call, towerId, (_, configuration) =>
             {
                 var nextAllowCorp = allowCorp ?? configuration.AllowCorp;
                 var nextAllowAlliance = allowAlliance ?? configuration.AllowAlliance;
-                if (allowAlliance is true && record.AllianceId <= 0)
-                    throw MachoErrors.ThrowUserError("STARBASE_ALLIANCE_REQUIRED");
                 access = (nextAllowCorp, nextAllowAlliance);
                 return configuration with
                 {

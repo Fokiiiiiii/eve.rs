@@ -68,6 +68,7 @@ public partial class HostServerTests
         const long nextGroupId = 99_000_078;
         const long destroyedSkyhookId = 81_000_001;
         const long acquiredSkyhookId = 81_000_002;
+        const long alliedSkyhookId = 81_000_003;
 
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         var store = new PersistenceStore(source, storeSchema);
@@ -123,8 +124,8 @@ public partial class HostServerTests
                         ["typeID"] = 81080,
                         ["solarSystemID"] = systemId,
                         ["planetID"] = 40_000_001,
-                        ["corporationID"] = corporationId,
-                        ["allianceID"] = allianceId,
+                        ["corporationID"] = corporationId + 1,
+                        ["allianceID"] = allianceId + 1,
                         ["productionActive"] = true,
                         ["resourceVersion"] = "destroy-test-v1",
                     },
@@ -140,6 +141,17 @@ public partial class HostServerTests
                         ["resourceVersion"] = "acquire-test-v1",
                         ["acquisitionPriceISK"] = 1_250m,
                         ["acquisitionWalletRefTypeID"] = 184,
+                    },
+                    [alliedSkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
+                    {
+                        ["skyhookID"] = alliedSkyhookId,
+                        ["typeID"] = 81080,
+                        ["solarSystemID"] = systemId,
+                        ["planetID"] = 40_000_003,
+                        ["corporationID"] = corporationId + 2,
+                        ["allianceID"] = allianceId,
+                        ["productionActive"] = true,
+                        ["resourceVersion"] = "allied-test-v1",
                     },
                 },
             };
@@ -439,7 +451,10 @@ public partial class HostServerTests
                 await HostRpcAsync(front, open, 11, "sovMgr", "SetSovHubFuelAccessGroup", new PyLong(systemId), new PyLong(initialGroupId)));
 
             Assert.Equal(new PyList([new PyInt(destroyedSkyhookId)]),
-                await HostRpcAsync(front, open, 12, "sovMgr", "DestroySkyhooks", new PyList([new PyLong(destroyedSkyhookId)])));
+                await HostRpcAsync(front, open, 12, "sovMgr", "DestroySkyhooks",
+                    new PyList([new PyLong(destroyedSkyhookId), new PyLong(alliedSkyhookId)])));
+            Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(front, open, 15, "sovMgr", "AcquireSkyhooks",
+                new PyList([new PyLong(alliedSkyhookId)]), new PyLong(initialGroupId))).Items);
             Assert.Equal(new PyList([new PyInt(acquiredSkyhookId)]),
                 await HostRpcAsync(front, open, 13, "sovMgr", "AcquireSkyhooks",
                     new PyList([new PyLong(acquiredSkyhookId)]), new PyLong(initialGroupId)));
@@ -451,6 +466,9 @@ public partial class HostServerTests
             Assert.True(persisted["systems"]![systemId.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["fuelAccessGroupID"]!.GetValue<long>() == initialGroupId);
             Assert.True(persisted["skyhooks"]![destroyedSkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["destroyed"]!.GetValue<bool>());
             Assert.False(persisted["skyhooks"]![destroyedSkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["productionActive"]!.GetValue<bool>());
+            var allied = persisted["skyhooks"]![alliedSkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture)]!;
+            Assert.True(allied["productionActive"]!.GetValue<bool>());
+            Assert.Equal(corporationId + 2, allied["corporationID"]!.GetValue<long>());
             Assert.Equal(corporationId, persisted["skyhooks"]![acquiredSkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["corporationID"]!.GetValue<long>());
             Assert.Equal(initialGroupId, persisted["skyhooks"]![acquiredSkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["accessListID"]!.GetValue<long>());
             Assert.Equal("completed", Assert.Single(persisted["skyhookAcquisitionSettlements"]!.AsObject().Select(entry => entry.Value!.AsObject()))["state"]!.GetValue<string>());

@@ -1126,21 +1126,14 @@ public sealed partial class XmppChatHub
         var channels = StaticAccessChannels(session);
         if (session.CharacterId is not { } characterId || characterId <= 0)
             return channels;
-        var active = ReferenceEquals(SessionOf(characterId), session);
-        string[] staleRooms;
         lock (_gate)
         {
-            staleRooms = _occupants.Keys.Where(key => key.CharacterId == characterId
-                && (!active || !CanAccessRoom(session, characterId, key.Room)))
-                .Select(key => key.Room).Distinct(StringComparer.Ordinal).ToArray();
-        }
-        foreach (var room in staleRooms)
-        {
-            XmppLink? link;
-            lock (_gate)
-                link = _occupants.TryGetValue((room, characterId), out var occupant) ? occupant.Link : null;
-            if (link is not null)
-                LeaveRoom(link, room, rememberHistory: false);
+            if (!ReferenceEquals(SessionOf(characterId), session))
+                return [];
+            var staleRooms = _occupants.Where(pair => pair.Key.CharacterId == characterId
+                && !CanAccessRoom(session, characterId, pair.Key.Room)).ToArray();
+            foreach (var (key, occupant) in staleRooms)
+                LeaveRoom(occupant.Link, key.Room, rememberHistory: false);
         }
         return channels;
     }

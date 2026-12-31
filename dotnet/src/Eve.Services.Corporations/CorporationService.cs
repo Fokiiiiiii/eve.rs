@@ -231,10 +231,7 @@ public sealed partial class CorporationService(
             throw MedalFeeUserError(error);
         }
         if (awarded.Count > 0)
-        {
-            CorporationNotificationAdapter.MedalsReceived(characterSessions, call, medalId, awarded);
-            CorporationNotificationAdapter.CorporationMedalAdded(characterSessions, call, corporationId, medalId);
-        }
+            CorporationNotificationAdapter.MedalsReceived(characterSessions, call, awarded);
         return PyNone.Instance;
     }
 

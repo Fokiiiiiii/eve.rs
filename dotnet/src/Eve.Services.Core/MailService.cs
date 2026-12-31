@@ -401,10 +401,7 @@ public sealed record MailboxMutationResult(
     long? CreatedLabelId = null,
     string? CreatedLabelName = null,
     long? CreatedLabelColor = null,
-    bool LabelsChanged = false,
-    long? UpdatedLabelId = null,
-    string? UpdatedLabelName = null,
-    long? UpdatedLabelColor = null)
+    bool LabelsChanged = false)
 {
     public static MailboxMutationResult Empty { get; } = new([], [], []);
 }
@@ -589,9 +586,7 @@ public static class MailboxMutation
         }
         if (hasColor)
             label["color"] = Math.Max(0, Integer(arguments[2]));
-        return new MailboxMutationResult([], [], [], LabelsChanged: true,
-            UpdatedLabelId: id, UpdatedLabelName: label["name"]?.GetValue<string>() ?? "",
-            UpdatedLabelColor: Integer(label["color"]));
+        return new MailboxMutationResult([], [], [], LabelsChanged: true);
     }
 
     private static MailboxMutationResult DeleteLabel(
@@ -682,17 +677,6 @@ public static class MailboxMutationNotifications
                     ("labelID", new PyInt(labelId)),
                     ("name", new PyStr(result.CreatedLabelName ?? "")),
                     ("color", new PyInt(result.CreatedLabelColor ?? 0))));
-            return;
-        }
-        if (result.UpdatedLabelId is { } updatedLabelId)
-        {
-            recipientSession.SendNotification(
-                "OnLabelsCreatedByExternal",
-                "clientID",
-                Py.KeyVal(
-                    ("labelID", new PyInt(updatedLabelId)),
-                    ("name", new PyStr(result.UpdatedLabelName ?? "")),
-                    ("color", new PyInt(result.UpdatedLabelColor ?? 0))));
             return;
         }
         if (result.RemovedStatuses.Count > 0)

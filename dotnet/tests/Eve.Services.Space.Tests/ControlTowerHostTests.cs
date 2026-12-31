@@ -3220,6 +3220,58 @@ public class ControlTowerHostTests
         Assert.Equal(refusedShort.Error.Payload, refusedLong.Error.Payload);
     }
 
+    [PgFact]
+    public async Task Sentry_settings_and_policy_follow_the_tower_owners_current_alliance()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var fixture = await OnlineBatteryAsync(rig, grant: false);
+        var tower = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(fixture.Tower));
+        Assert.Equal(0, tower.AllianceId);
+        const long allianceId = 99_000_777;
+        var currentAlliance = allianceId;
+        rig.Containers.AllianceOfCorporationAsync = (corporationId, _) =>
+            Task.FromResult(corporationId == tower.CorporationId ? currentAlliance : 0L);
+        var requests = new List<SpaceContainers.SentryFactsRequest>();
+        rig.Containers.SentryPilotFactsOf = (request, _) =>
+        {
+            requests.Add(request);
+            return Task.FromResult<SpaceContainers.SentryPilotFacts?>(null);
+        };
+
+        Assert.IsType<PyNone>(await fixture.Holder.CallAsync("SetTowerSentrySettings", new PyLong(fixture.Tower),
+            new PyReal(5.5), PyNone.Instance, PyBool.False, PyBool.True, PyBool.True));
+        var allianceSettings = await ReadSettingsAsync();
+        Assert.Equal(allianceId, Events.Number(allianceSettings[4]));
+        Assert.Equal(allianceId, rig.Sim.Heard.OfType<SimSentryPolicy>().Last().OwnerAllianceId);
+        Assert.NotEmpty(requests);
+        Assert.All(requests, request => Assert.Equal(allianceId, request.OwnerAllianceId));
+
+        currentAlliance = 0;
+        rig.Sim.Heard.Clear();
+        requests.Clear();
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => fixture.Holder.CallAsync(
+            "SetTowerSentrySettings", new PyLong(fixture.Tower), new PyReal(1.0), PyNone.Instance,
+            PyBool.False, PyBool.False, PyBool.True));
+        Assert.Equal("CustomNotify", refused.Error.UserErrorMessage);
+        Assert.Contains("Your corporation must belong to an alliance to use alliance access or standings.", Texts(refused.Error.Payload));
+        Assert.Empty(rig.Sim.Heard.OfType<SimSentryPolicy>());
+
+        var corporationSettings = await ReadSettingsAsync();
+        Assert.Equal(new PyReal(5.5), corporationSettings[0]);
+        Assert.Equal(tower.OwnerId, Events.Number(corporationSettings[4]));
+        await rig.Containers.SynchronizeControlTowerSlimStateAsync(fixture.Tower);
+        Assert.Equal(0, rig.Sim.Heard.OfType<SimSentryPolicy>().Last().OwnerAllianceId);
+        Assert.NotEmpty(requests);
+        Assert.All(requests, request => Assert.Equal(0, request.OwnerAllianceId));
+
+        async Task<IReadOnlyList<PyValue>> ReadSettingsAsync()
+        {
+            var reply = Assert.IsType<PyObjectEx>(await fixture.Holder.CallAsync("GetTowerSentrySettings", new PyLong(fixture.Tower)));
+            var fields = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(reply.Header).Items[1]);
+            return Assert.IsType<PyList>(fields.Items[1]).Items;
+        }
+    }
+
     /// <summary>A sentry threshold that is not a number is refused as invalid settings, the same refusal as an out-of-range threshold.</summary>
     [PgFact]
     public async Task A_sentry_threshold_that_is_not_a_number_is_refused_as_invalid_settings_like_an_out_of_range_one()
@@ -3710,6 +3762,21 @@ public class ControlTowerHostTests
         Assert.Equal(new SimSetForceFieldAccess(tower, (int)LowSecSystem, (int)record.CorporationId, (int)record.AllianceId, false, false),
             rig.Sim.Heard.OfType<SimSetForceFieldAccess>().Last());
         Assert.Equal(2, rig.Sim.Heard.OfType<SimSetForceFieldAccess>().Count());
+
+        // The alliance preference can be saved before the corporation joins an alliance.
+        Assert.Equal(0, record.AllianceId);
+        Assert.IsType<PyNone>(await holder.CallAsync("SetTowerPassword", new PyLong(tower), PyBool.False, PyNone.Instance, PyBool.True));
+        Assert.Equal(new SimSetForceFieldAccess(tower, (int)LowSecSystem, (int)record.CorporationId, 0, false, true),
+            rig.Sim.Heard.OfType<SimSetForceFieldAccess>().Last());
+        using var saved = System.Text.Json.JsonDocument.Parse(await ReadConfigurationAsync(rig, tower));
+        Assert.True(saved.RootElement.GetProperty("allowAlliance").GetBoolean());
+
+        const long newAllianceId = 99_000_077;
+        rig.Containers.AllianceOfCorporationAsync = (corporationId, _) =>
+            Task.FromResult(corporationId == record.CorporationId ? newAllianceId : 0L);
+        await rig.Containers.SynchronizeControlTowerSlimStateAsync(tower);
+        Assert.Equal(new SimSetForceFieldAccess(tower, (int)LowSecSystem, (int)record.CorporationId, (int)newAllianceId, false, true),
+            rig.Sim.Heard.OfType<SimSetForceFieldAccess>().Last());
     }
 
     [PgFact]

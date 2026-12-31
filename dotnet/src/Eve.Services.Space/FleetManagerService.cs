@@ -22,13 +22,21 @@ public sealed partial class FleetManagerService(
     public async ValueTask<PyValue> ForceLeaveFleet(ServiceCall call)
     {
         var characterId = CharacterId(call.Session);
-        if (characterId <= 0 ||
-            await store.FleetIdForCharacterAsync(characterId, call.Cancellation) is not { } fleetId ||
-            await store.LeaveWithChangesAsync(fleetId, characterId, call.Cancellation) is not { } departure)
+        if (characterId <= 0) return PyNone.Instance;
+
+        var sessionFleetId = call.Session.GetInt("fleetid");
+        if (await store.FleetIdForCharacterAsync(characterId, call.Cancellation) is not { } fleetId)
+        {
+            if (call.Session.GetInt("fleetid") == sessionFleetId)
+                ClearSession(call.Session);
+            return PyBool.True;
+        }
+
+        if (await store.LeaveWithChangesAsync(fleetId, characterId, call.Cancellation) is not { } departure)
             return PyNone.Instance;
         ClearSession(call.Session);
         PublishMemberChanges(call.Session, fleetId, departure.Before, departure.After);
-        return PyNone.Instance;
+        return PyBool.True;
     }
 
     [Method("AddToWatchlist")]

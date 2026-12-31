@@ -456,24 +456,20 @@ public sealed class SovFwServiceTests
             skyhookWriteOperations: skyhookWrites);
         var sov = services.Single(service => service.Name == "sovMgr");
 
-        Assert.Equal(
-            PyBool.False,
-            await sov.CallAsync(Call(
-                "DestroySkyhooks",
-                [new PyList([new PyInt(810801)])],
-                session)));
-        Assert.Equal(
-            PyBool.False,
-            await sov.CallAsync(Call(
-                "AcquireSkyhooks",
-                [new PyList([new PyInt(810802)]), new PyInt(99000077)],
-                session)));
+        var deniedDestroy = await Assert.ThrowsAsync<MachoWrappedException>(() => sov.CallAsync(Call(
+            "DestroySkyhooks", [new PyList([new PyInt(810801)])], session)).AsTask());
+        var deniedAcquire = await Assert.ThrowsAsync<MachoWrappedException>(() => sov.CallAsync(Call(
+            "AcquireSkyhooks", [new PyList([new PyInt(810802)]), new PyInt(99000077)], session)).AsTask());
+        Assert.Equal("CrpAccessDenied", deniedDestroy.Error.UserErrorMessage);
+        Assert.Equal("CrpAccessDenied", deniedAcquire.Error.UserErrorMessage);
         Assert.Equal(2, authorizationCalls);
         Assert.Equal(0, mutationCalls);
     }
 
-    [Fact]
-    public async Task AcquireSkyhooks_does_not_call_mutation_after_the_claim_window()
+    [Theory]
+    [InlineData("AcquireSkyhooks")]
+    [InlineData("DestroySkyhooks")]
+    public async Task Skyhook_cleanup_after_the_claim_window_reports_the_cleanup_refusal(string method)
     {
         const long systemId = 30000142;
         var session = new ClientSession();
@@ -485,17 +481,21 @@ public sealed class SovFwServiceTests
             DateTime.UtcNow.AddHours(-25).ToFileTimeUtc());
         var snapshot = Snapshot(hubs: new Dictionary<long, SovHubRecord> { [systemId] = hub });
         var authorizationCalls = 0;
-        var acquireCalls = 0;
+        var mutationCalls = 0;
         var hubWrites = HubWrites((_, _, _) =>
         {
             authorizationCalls++;
             return ValueTask.FromResult(true);
         });
         var skyhookWrites = new SovSkyhookWriteOperations(
-            (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<long>>([]),
+            (_, _, _, _) =>
+            {
+                mutationCalls++;
+                return ValueTask.FromResult<IReadOnlyList<long>>([810801]);
+            },
             (_, _, _, _, _) =>
             {
-                acquireCalls++;
+                mutationCalls++;
                 return ValueTask.FromResult<IReadOnlyList<long>>([810801]);
             });
         var (services, _) = CreateServices(
@@ -504,14 +504,18 @@ public sealed class SovFwServiceTests
             skyhookWriteOperations: skyhookWrites);
         var sov = services.Single(service => service.Name == "sovMgr");
 
-        Assert.Equal(
-            PyBool.False,
-            await sov.CallAsync(Call(
-                "AcquireSkyhooks",
-                [new PyList([new PyInt(810801)]), new PyInt(99000077)],
-                session)));
+        var selectedIds = new PyList([new PyInt(810801)]);
+        PyValue[] args = method == "AcquireSkyhooks" ? [selectedIds, new PyInt(99000077)] : [selectedIds];
+        var exception = await Assert.ThrowsAsync<MachoWrappedException>(
+            () => sov.CallAsync(Call(method, args, session)).AsTask());
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(exception.Error.Payload).Header);
+        var errorArguments = Assert.IsType<PyTuple>(header.Items[1]);
+        var values = Assert.IsType<PyDict>(errorArguments.Items[1]);
+        Assert.Equal("CustomNotify", exception.Error.UserErrorMessage);
+        Assert.Equal(new PyStr("You are unable to clean up the system."),
+            Assert.Single(values.Entries, entry => entry.Key == new PyStr("notify")).Value);
         Assert.Equal(1, authorizationCalls);
-        Assert.Equal(0, acquireCalls);
+        Assert.Equal(0, mutationCalls);
     }
 
     private static (IReadOnlyList<IService> Services, Func<int> MembershipCalls) CreateServices(

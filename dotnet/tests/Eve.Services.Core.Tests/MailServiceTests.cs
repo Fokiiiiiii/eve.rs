@@ -20,6 +20,37 @@ public sealed class MailServiceTests
         Assert.Equal("会社", result.CreatedLabelName);
     }
 
+    [Theory]
+    [InlineData("Renamed", null, "Renamed", 3)]
+    [InlineData(null, 12, "Fleet", 12)]
+    public async Task Editing_a_label_preserves_the_other_field_without_sending_a_creation_notice(
+        string? name, int? color, string expectedName, int expectedColor)
+    {
+        var state = State();
+        var packets = new Sink();
+        var otherSession = new ClientSession(packets);
+        otherSession.Set("charid", new PyInt(90000001));
+        var service = new MailService(
+            _ => Task.FromResult((JsonObject)state.DeepClone()),
+            (_, _, _, _) => Task.CompletedTask,
+            mutateMailbox: (request, _) =>
+            {
+                var result = MailboxMutation.Apply(state, request);
+                Assert.True(result.LabelsChanged);
+                MailboxMutationNotifications.Publish(request, result, otherSession);
+                return Task.FromResult(result);
+            });
+
+        Assert.Same(PyNone.Instance, await service.CallAsync(Request("EditLabel", new PyInt(16),
+            name is null ? PyNone.Instance : new PyWString(name),
+            color is null ? PyNone.Instance : new PyInt(color.Value))));
+        var labels = Assert.IsType<PyDict>(await service.CallAsync(Request("GetLabels")));
+        var label = labels.Entries.Single(entry => entry.Key == new PyInt(16)).Value;
+        Assert.Equal(new PyStr(expectedName), Field(label, "name"));
+        Assert.Equal(new PyInt(expectedColor), Field(label, "color"));
+        Assert.Empty(packets.Packets);
+    }
+
     [Fact]
     public async Task Headers_preserve_client_recipient_shape_and_exact_filetime()
     {
@@ -581,8 +612,7 @@ public sealed class MailServiceTests
     [Fact]
     public async Task Body_read_waits_for_persistence_and_later_sync_observes_only_the_read_bit_change()
     {
-        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            $"eve-mail-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(Path.GetTempPath(), $"eve-mail-{Guid.NewGuid():N}.json");
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var commit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writes = 0;
@@ -1026,6 +1056,8 @@ public sealed class MailServiceTests
 
     private sealed class Sink : IPacketSink
     {
-        public void Send(PyValue packet) { }
+        public List<PyValue> Packets { get; } = [];
+
+        public void Send(PyValue packet) => Packets.Add(packet);
     }
 }

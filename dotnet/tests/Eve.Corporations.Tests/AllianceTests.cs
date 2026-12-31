@@ -312,6 +312,16 @@ public class AllianceTests
             var own = Assert.IsType<Eve.Marshal.PyObjectEx>(Eve.Marshal.MarshalCodec.Decode(Eve.Marshal.MarshalCodec.Encode(await service.GetMembers(Call("GetMembers")))));
             var packed = Assert.IsType<Eve.Marshal.PyPackedRow>(Assert.Single(own.Dict).Value);
             Assert.Equal(new Eve.Marshal.PyInt(corp.Id),packed.Values[2]);
+            var staleMoniker = new Eve.Services.ServiceCall
+            {
+                Session=session,Method="GetMembers",Args=[],BoundObjectId="N=1:0",
+            };
+            var denied = await Assert.ThrowsAsync<Eve.Services.MachoWrappedException>(
+                () => service.GetMembers(staleMoniker).AsTask());
+            var expected = Eve.Services.MachoErrors.ThrowUserError("CrpAccessDenied",
+                ("reason",Eve.Services.Py.Tuple(new Eve.Marshal.PyInt(101),
+                    new Eve.Marshal.PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+            Assert.Equal(expected.Error.Payload,denied.Error.Payload);
             var bound = Assert.IsType<Eve.Marshal.PyTuple>(await service.MachoBindObject(Call("MachoBindObject",new Eve.Marshal.PyInt(alliance.Id),
                 Eve.Services.Py.Tuple(new Eve.Marshal.PyStr("GetAlliance"),Eve.Services.Py.Tuple(),Eve.Marshal.PyNone.Instance))));
             Assert.Equal(Eve.Marshal.MarshalCodec.Encode(info),Eve.Marshal.MarshalCodec.Encode(bound.Items[1]));

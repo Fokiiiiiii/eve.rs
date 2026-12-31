@@ -59,8 +59,10 @@ public sealed partial class CharacterHostTests
         var awarded = await DispatchMedalAsync(dispatcher, chiefSession, "corporationSvc", "GiveMedalToCharacters",
             new PyInt(medalId), new PyList([new PyLong(firstRecipient), new PyLong(secondRecipient)]), new PyWString("Award"), PyBool.True);
         Assert.Same(PyNone.Instance, MedalResponse(awarded));
-        Assert.Equal(["OnMedalIssued", "OnCorporationMedalAdded"], firstSink.Sent.Select(MedalNotificationName));
-        Assert.Equal(["OnMedalIssued", "OnCorporationMedalAdded"], secondSink.Sent.Select(MedalNotificationName));
+        Assert.Equal("OnMedalIssued", MedalNotificationName(Assert.Single(firstSink.Sent)));
+        Assert.Equal("OnMedalIssued", MedalNotificationName(Assert.Single(secondSink.Sent)));
+        Assert.DoesNotContain(chiefSink.Sent, packet =>
+            MedalNotificationName(packet) is "OnMedalIssued" or "OnCorporationMedalAdded");
 
         await rig.Events.PumpAsync();
         var inboxResponse = await DispatchMedalAsync(dispatcher, firstSession, "notificationMgr", "GetAllNotifications", new PyInt(0));

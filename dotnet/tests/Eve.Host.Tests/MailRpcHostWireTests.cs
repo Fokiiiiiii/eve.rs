@@ -331,10 +331,6 @@ public partial class HostServerTests
             Assert.IsType<PyDict>(Assert.IsType<PyObject>(createdNotice.Args[0]).Args), "name")));
         Assert.Same(PyNone.Instance, await HostRpcAsync(front, open, callId++, "mailMgr",
             "EditLabel", new PyLong(16), PyNone.Instance, new PyLong(12)));
-        var editNotice = ReadMailNotification(await otherFront.ReceiveAsync());
-        Assert.Equal("OnLabelsCreatedByExternal", editNotice.Name);
-        Assert.Equal(12, WireInteger(MailWireField(
-            Assert.IsType<PyDict>(Assert.IsType<PyObject>(editNotice.Args[0]).Args), "color")));
         var labels = Assert.IsType<PyDict>(await HostRpcAsync(front, open, callId++, "mailMgr", "GetLabels"));
         var labelRow = Assert.IsType<PyObject>(labels.Entries.Single(entry => WireInteger(entry.Key) == 16).Value);
         Assert.Equal(12, WireInteger(MailWireField(Assert.IsType<PyDict>(labelRow.Args), "color")));

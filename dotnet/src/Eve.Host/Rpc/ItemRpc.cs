@@ -73,7 +73,8 @@ internal sealed partial class CharacterServicesComposition
                     sovWriteOperations.SaveWorkforceConfigurationAsync),
                 new Eve.Services.Core.SovSkyhookWriteOperations(
                     sovWriteOperations.DestroySkyhooksAsync,
-                    sovWriteOperations.AcquireSkyhooksAsync))
+                    sovWriteOperations.AcquireSkyhooksAsync,
+                    sovWriteOperations.CanManageSkyhookCleanupAsync))
                 .Where(service => service.Name != "fwWarzoneSolarsystem"),
             new FwWarzoneSolarsystemHostService(
                 OccupationSnapshotAsync, ReadFwWarzoneNeighborsAsync, ReadFwWarzoneHeadquartersAsync, fwOccupationCache),

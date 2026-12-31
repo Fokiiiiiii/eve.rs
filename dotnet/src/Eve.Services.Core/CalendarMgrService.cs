@@ -182,10 +182,17 @@ public sealed partial class CalendarMgrService
         if (calendarEvent.OwnerId != ownerId) throw ClientNotify("Calendar event owner mismatch.");
         if (!await CanManageAsync(calendarEvent, call))
             throw ClientNotify("You do not have permission to delete that calendar event.");
+        if (calendarEvent.IsDeleted)
+            return PyNone.Instance;
         var recipients = await ListViewerCharacterIdsAsync(calendarEvent, call.Cancellation);
         var modified = CalendarWire.NowFileTime();
         if (!await Store.DeleteEventAsync(eventId, ownerId, modified, call.Cancellation))
+        {
+            var latest = await Store.GetEventByIdAsync(eventId, call.Cancellation);
+            if (latest is { IsDeleted: true } && latest.OwnerId == ownerId)
+                return PyNone.Instance;
             throw EventNotFound();
+        }
         await NotifyRemoveAsync(calendarEvent with { IsDeleted = true, DateModified = modified }, true, call, recipients);
         return PyNone.Instance;
     }

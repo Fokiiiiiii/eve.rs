@@ -46,6 +46,7 @@ public sealed class PersistenceSovFwWriteOperations(
     Func<SovSkyhookAcquisitionCharge, CancellationToken, ValueTask<bool>> hasWalletOperationAsync)
 {
     internal PersistenceSovHubGateway? HubGateway { get; set; }
+    internal Func<ServiceCall, long, SovHubRecord, ValueTask<bool>>? AuthorizeSkyhookCleanupAsync { get; init; }
     internal Func<string, JsonObject, JsonObject, JsonObject, CancellationToken, Task<bool>>? CommitDeployedSkyhookAcquisitionAsync { get; set; }
     internal Func<long, long, CancellationToken, Task<bool?>>? DestroyDeployedSkyhookAsync { get; set; }
 
@@ -60,10 +61,17 @@ public sealed class PersistenceSovFwWriteOperations(
         "targetSolarSystemID",
     };
 
-    public async ValueTask<bool> CanManageHubAsync(
-        Eve.Services.ServiceCall call,
+    public ValueTask<bool> CanManageHubAsync(ServiceCall call, long solarSystemId, SovHubRecord expected) =>
+        CanManageHubAsync(call, solarSystemId, expected, authorizeHubAsync);
+
+    public ValueTask<bool> CanManageSkyhookCleanupAsync(ServiceCall call, long solarSystemId, SovHubRecord expected) =>
+        CanManageHubAsync(call, solarSystemId, expected, AuthorizeSkyhookCleanupAsync ?? authorizeHubAsync);
+
+    private async ValueTask<bool> CanManageHubAsync(
+        ServiceCall call,
         long solarSystemId,
-        Eve.Services.Core.SovHubRecord expected)
+        SovHubRecord expected,
+        Func<ServiceCall, long, SovHubRecord, ValueTask<bool>> authorize)
     {
         if (solarSystemId <= 0 || expected.HubId is not > 0)
             return false;
@@ -76,7 +84,7 @@ public sealed class PersistenceSovFwWriteOperations(
             current.ClaimTimeFileTime != expected.ClaimTimeFileTime)
             return false;
 
-        return await authorizeHubAsync(call, solarSystemId, current);
+        return await authorize(call, solarSystemId, current);
     }
 
     public async ValueTask<Eve.Marshal.PyValue> SetFuelAccessGroupAsync(
@@ -212,7 +220,8 @@ public sealed class PersistenceSovFwWriteOperations(
         await writeGate.WaitAsync(call.Cancellation);
         try
         {
-            if (!await CanManageHubAsync(call, solarSystemId, hub))
+            if (!await CanManageSkyhookCleanupAsync(call, solarSystemId, hub) ||
+                !hub.IsWithinSkyhookCleanupWindow())
                 return Array.Empty<long>();
 
             var root = readCacheTable("sovereignty");
@@ -227,7 +236,8 @@ public sealed class PersistenceSovFwWriteOperations(
                 var key = skyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 if (rows[key] is not JsonObject row ||
                     Positive(StoredJson.Integer(row["typeID"])) != 81080 ||
-                    Positive(StoredJson.Integer(row["solarSystemID"])) != solarSystemId)
+                    Positive(StoredJson.Integer(row["solarSystemID"])) != solarSystemId ||
+                    NullablePositive(row["allianceID"]) == hub.AllianceId)
                     continue;
                 if (DestroyDeployedSkyhookAsync is { } destroy &&
                     await destroy(skyhookId, call.Session.CharacterId ?? 0, call.Cancellation) is { } processed)
@@ -293,13 +303,8 @@ public sealed class PersistenceSovFwWriteOperations(
         await writeGate.WaitAsync(call.Cancellation);
         try
         {
-            if (!await CanManageHubAsync(call, solarSystemId, hub))
-                return Array.Empty<long>();
-            var claimTime = hub.ClaimTimeFileTime ?? 0;
-            var nowFileTime = DateTime.UtcNow.ToFileTimeUtc();
-            // CCP's Legion major-update notes extended the Skyhook management window to 24 hours.
-            if (claimTime <= 0 || nowFileTime < claimTime ||
-                nowFileTime - claimTime > TimeSpan.TicksPerDay)
+            if (!await CanManageSkyhookCleanupAsync(call, solarSystemId, hub) ||
+                !hub.IsWithinSkyhookCleanupWindow())
                 return Array.Empty<long>();
 
             var requested = skyhookIds.Where(id => id > 0).Distinct().Order().ToArray();
@@ -376,12 +381,8 @@ public sealed class PersistenceSovFwWriteOperations(
                     if (anotherSkyhook)
                         continue;
 
-                    var accessMatches = NullablePositive(row["accessListID"]) == accessListId;
-                    if (owner == hub.CorporationId && Positive(StoredJson.Integer(row["allianceID"])) == hub.AllianceId && accessMatches)
-                    {
-                        processedIds.Add(skyhookId);
+                    if (NullablePositive(row["allianceID"]) == hub.AllianceId)
                         continue;
-                    }
 
                     expectedRows[key] = row.DeepClone();
                     var updated = (JsonObject)row.DeepClone();

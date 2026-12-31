@@ -147,7 +147,7 @@ private static double RelationshipValue(PyValue value)
     [Method("GetAllianceSovereigntyStructuresInfo")]
     public async ValueTask<PyValue> GetAllianceSovereigntyStructuresInfo(ServiceCall call)
     {
-        var (_, allianceId) = await RequireAllianceMember(call);
+        var (_, allianceId, _) = await RequireAllianceMember(call);
         var snapshot = readSovSnapshot is null
             ? null
             : await readSovSnapshot(allianceId, call.Cancellation);
@@ -291,12 +291,11 @@ private static double RelationshipValue(PyValue value)
     [Method("GetMembers")]
     public async ValueTask<PyValue> GetMembers(ServiceCall call)
     {
-        if (call.Session.CharacterId is not { } id || await characters.GetAsync(id,call.Cancellation) is not { AllianceId:not null } c)
-            throw MachoErrors.ThrowUserError("CustomInfo",("info",new PyStr("Alliance membership required.")));
-        var members = await store.AllianceMembersAsync(c.AllianceId.Value,call.Cancellation);
+        var (_, allianceId, corporationId) = await RequireAllianceMember(call);
+        var members = await store.AllianceMembersAsync(allianceId,call.Cancellation);
         return new PyObjectEx(ObjectExKind.Ex2,Py.Tuple(Py.Tuple(new PyToken("carbon.common.script.sys.crowset.CIndexedRowset")),
             Py.Dict(("header",MemberDescriptor.Header),("idName",new PyStr("corporationID")),("columnName",new PyStr("corporationID")))),[],
-            [.. members.Select(m => new KeyValuePair<PyValue,PyValue>(new PyInt(m.CorporationId),new PyPackedRow(MemberDescriptor,Line(m,c.CorporationId))))]);
+            [.. members.Select(m => new KeyValuePair<PyValue,PyValue>(new PyInt(m.CorporationId),new PyPackedRow(MemberDescriptor,Line(m,corporationId))))]);
     }
 
     [Method("GetEmploymentRecord")]
@@ -434,7 +433,7 @@ private static double RelationshipValue(PyValue value)
 [Method("GetPrimeTimeInfo")]
     public async ValueTask<PyValue> GetPrimeTimeInfo(ServiceCall call)
     {
-        var (_, alliance) = await RequireAllianceMember(call);
+        var (_, alliance, _) = await RequireAllianceMember(call);
         var state = await store.AlliancePrimeTimeAsync(alliance, call.Cancellation);
         return Py.KeyVal([
             ("currentPrimeHour", new PyInt(state.CurrentHour)),
@@ -446,7 +445,7 @@ private static double RelationshipValue(PyValue value)
     [Method("GetCapitalSystemInfo")]
     public async ValueTask<PyValue> GetCapitalSystemInfo(ServiceCall call)
     {
-        var (_, alliance) = await RequireAllianceMember(call);
+        var (_, alliance, _) = await RequireAllianceMember(call);
         var sovereignty = await ReadAllianceSovSnapshotAsync(alliance, call.Cancellation);
         var ownership = CapitalOwnership(sovereignty, alliance)!;
         var state = await store.AllianceCapitalSystemAsync(alliance, ownership.SoleSystemId, call.Cancellation, ownership);
@@ -787,7 +786,7 @@ private static double RelationshipValue(PyValue value)
     [Method("GetRelationships")]
     public async ValueTask<PyValue> GetRelationships(ServiceCall call)
     {
-        var (_,alliance) = await RequireAllianceMember(call);
+        var (_,alliance, _) = await RequireAllianceMember(call);
         var relationStore = relations ?? throw new InvalidOperationException("Alliance relationship RPCs require RelationStore registration.");
         var rows = await relationStore.FromAsync(Eve.Relations.RelationKinds.Standing.Name,alliance,cancellationToken:call.Cancellation);
         var descriptor = CorporationWire.DescriptorOf(("toID",3),("relationship",5));
@@ -851,7 +850,7 @@ private static double RelationshipValue(PyValue value)
     [Method("GetAllianceContacts")]
     public async ValueTask<PyValue> GetAllianceContacts(ServiceCall call)
     {
-        var (_,alliance) = await RequireAllianceMember(call);
+        var (_,alliance, _) = await RequireAllianceMember(call);
         var contacts = await store.AllianceContactsAsync(alliance,call.Cancellation);
         return new PyDict(contacts.Select(contact => new KeyValuePair<PyValue,PyValue>(
             new PyInt(contact.ContactId),Py.KeyVal(
@@ -914,7 +913,7 @@ private static double RelationshipValue(PyValue value)
     [Method("GetLabels")]
     public async ValueTask<PyValue> GetLabels(ServiceCall call)
     {
-        var (_,alliance) = await RequireAllianceMember(call);
+        var (_,alliance, _) = await RequireAllianceMember(call);
         var labels = await store.AllianceContactLabelsAsync(alliance,call.Cancellation);
         return new PyDict(labels.Select(label => new KeyValuePair<PyValue,PyValue>(new PyInt(label.LabelId),
             Py.KeyVal(("labelID",new PyInt(label.LabelId)),("name",new PyStr(label.Name)),
@@ -996,7 +995,7 @@ private static double RelationshipValue(PyValue value)
         return PyNone.Instance;
     }
 
-    private async Task<(long Actor,long Alliance)> RequireAllianceMember(ServiceCall call)
+    private async Task<(long Actor,long Alliance,long Corporation)> RequireAllianceMember(ServiceCall call)
     {
         if (call.Session.CharacterId is not { } actor ||
             await characters.GetAsync(actor,call.Cancellation) is not { } character)
@@ -1006,7 +1005,7 @@ private static double RelationshipValue(PyValue value)
             await store.AllianceAsync(alliance,call.Cancellation) is not { Deleted:false })
             throw AllianceAccessDenied();
         RequireBoundAlliance(call,alliance);
-        return (actor,alliance);
+        return (actor,alliance,corporation.Id);
     }
 
     private void RequireBoundAlliance(ServiceCall call,long alliance)
@@ -1185,7 +1184,7 @@ private static double RelationshipValue(PyValue value)
 
     private async Task<(long Actor,long Alliance)> RequireAllianceDirector(ServiceCall call)
     {
-        var (actor, allianceId) = await RequireAllianceMember(call);
+        var (actor, allianceId, _) = await RequireAllianceMember(call);
         var character = await characters.GetAsync(actor, call.Cancellation);
         var corporation = character is null
             ? null
@@ -1201,7 +1200,7 @@ private static double RelationshipValue(PyValue value)
     private async Task<(long Actor,long Alliance,long Corporation)> RequireAllianceRole(
         ServiceCall call,long roleMask,bool executorOnly)
     {
-        var (actor,allianceId) = await RequireAllianceMember(call);
+        var (actor,allianceId, _) = await RequireAllianceMember(call);
         var character = await characters.GetAsync(actor,call.Cancellation);
         var corporation = character is null
             ? null

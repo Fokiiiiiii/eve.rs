@@ -122,9 +122,10 @@ public sealed partial class SpaceContainers
             var configuration = Normalize(raw is null ? new PosMgrTowerConfiguration() :
                 JsonSerializer.Deserialize<PosMgrTowerConfiguration>(raw, PosMgrJson) ?? new PosMgrTowerConfiguration());
             var sentry = configuration.Sentry;
+            var allianceId = await LiveAllianceAsync(tower, cancellationToken).ConfigureAwait(false);
             // An unknown system's security is not guessed: the policy is not online there, so nothing is named.
             if (!await _sim.QueueOneWayAsync(new SimSentryPolicy(towerId, system, towerOnline && highSecurity is not null, sentry.Standing, sentry.SecurityStatus,
-                sentry.War, highSecurity ?? true, tower.OwnerId, tower.AllianceId), cancellationToken).ConfigureAwait(false))
+                sentry.War, highSecurity ?? true, tower.OwnerId, allianceId), cancellationToken).ConfigureAwait(false))
                 return;
 
             foreach (var module in await _deployed.ByControlTowerAsync(connection, null, towerId, cancellationToken).ConfigureAwait(false))
@@ -192,7 +193,7 @@ public sealed partial class SpaceContainers
                         continue;
                     if (_space.ShipIdOf(session) is not { } shipId || shipId <= 0)
                         continue;
-                    var facts = await SentryPilotFactsOf(new SentryFactsRequest(characterId, tower.OwnerId, tower.AllianceId, sentry.UseAllianceStandings),
+                    var facts = await SentryPilotFactsOf(new SentryFactsRequest(characterId, tower.OwnerId, allianceId, sentry.UseAllianceStandings),
                         cancellationToken).ConfigureAwait(false);
                     var deadline = configuration.RetaliateUntilMs.GetValueOrDefault(characterId);
                     var retaliate = sentry.StatusDrop && deadline > _nowUnixMs() ? Py.FileTimeFromUnixMs(deadline) : 0;

@@ -164,7 +164,8 @@ internal sealed partial class CharacterServicesComposition
     async ValueTask<bool> CanManageSovHubAsync(
         Eve.Services.ServiceCall call,
         long solarSystemId,
-        Eve.Services.Core.SovHubRecord hub)
+        Eve.Services.Core.SovHubRecord hub,
+        bool allowStationManager)
     {
         if (solarSystemId <= 0 || hub.HubId is not > 0 || hub.CorporationId is not { } corporationId ||
             call.Session.CharacterId is not { } characterId || characterId <= 0 ||
@@ -178,9 +179,12 @@ internal sealed partial class CharacterServicesComposition
             return false;
 
         var corporation = await corporations.GetAsync(corporationId, call.Cancellation);
+        var allowedRoles = Eve.Corporations.CorporationRoles.Director;
+        if (allowStationManager)
+            allowedRoles |= Eve.Corporations.CorporationRoles.StationManager;
         return corporation is { Deleted: false } &&
             (corporation.CeoId == characterId && !corporation.CeoRolesSuspended ||
-                (member.Masks.Roles & Eve.Corporations.CorporationRoles.Director) != 0);
+                (member.Masks.Roles & allowedRoles) != 0);
     }
 
     async ValueTask<bool> ChargeSovSkyhookAcquisitionAsync(
@@ -241,10 +245,14 @@ internal sealed partial class CharacterServicesComposition
             (table, path, data) => mailCache.Write(table, path, data),
             (table, token) => mailCache.FlushTableAsync(table, token),
             (table, token) => mailStore.LoadTableAsync(table, createIfMissing: false, token),
-            CanManageSovHubAsync,
+            (call, systemId, hub) => CanManageSovHubAsync(call, systemId, hub, allowStationManager: false),
             sovereigntyWriteGate,
             ChargeSovSkyhookAcquisitionAsync,
-            HasSovSkyhookWalletOperationAsync);
+            HasSovSkyhookWalletOperationAsync)
+        {
+            AuthorizeSkyhookCleanupAsync = (call, systemId, hub) =>
+                CanManageSovHubAsync(call, systemId, hub, allowStationManager: true),
+        };
         if (allianceMaintenanceBillWorker is { } maintenance)
             maintenance.DropSovereigntyClaimsAsync = sovWriteOperations.DropAllianceSovereigntyClaimsAsync;
         if (allianceSovereigntyTransferWorker is { } transfer)

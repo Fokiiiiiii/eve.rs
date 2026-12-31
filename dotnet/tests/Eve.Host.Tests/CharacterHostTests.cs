@@ -2132,18 +2132,22 @@ public sealed partial class CharacterHostTests
         await CallAsync(charMgr, "AddContact", first, new PyLong(secondId), new PyInt(0), PyBool.True, PyBool.False);
         Assert.Equal(PyBool.False, await CallAsync(onlineStatus, "GetOnlineStatus", first, new PyLong(secondId)));
         await rig.OnlineStatusNotifications.FlushAsync();
-        Assert.Empty(Notifications(sink));
+        var update = Assert.Single(Notifications(sink));
+        Assert.Equal("OnPersonalContactsUpdated", update.Name);
+        Assert.Equal(new PyLong(secondId), Assert.Single(Assert.IsType<PyList>(update.Args[0]).Items));
+        Assert.Equal(new PyInt(0), update.Args[1]);
+        Assert.Equal(new PyInt(1), update.Args[2]);
 
         await CallAsync(charMgr, "AddContact", second, new PyLong(firstId), new PyInt(0), PyBool.True, PyBool.False);
         await rig.OnlineStatusNotifications.FlushAsync();
-        var notice = Assert.Single(Notifications(sink));
+        var notice = Assert.Single(Notifications(sink).Skip(1));
         Assert.Equal("OnContactLoggedOn", notice.Name);
         Assert.Equal(new PyLong(secondId), Assert.Single(notice.Args));
         Assert.Equal(PyBool.True, await CallAsync(onlineStatus, "GetOnlineStatus", first, new PyLong(secondId)));
 
         await CallAsync(charMgr, "EditContact", second, new PyLong(firstId), new PyInt(5), PyBool.True, PyBool.False);
         await rig.OnlineStatusNotifications.FlushAsync();
-        Assert.Single(Notifications(sink));
+        Assert.Equal(2, Notifications(sink).Count);
     }
 
     [PgFact]
@@ -2314,7 +2318,8 @@ public sealed partial class CharacterHostTests
                 await CallAsync(charMgr, "EditContact", first, new PyLong(b), new PyInt(0), PyBool.False);
         }
         await rig.OnlineStatusNotifications.FlushAsync();
-        Assert.Equal(new[] { "OnContactLoggedOn", "OnContactLoggedOff" }, Notifications(sink).Select(n => n.Name));
+        Assert.Equal(new[] { "OnPersonalContactsUpdated", "OnContactLoggedOn", "OnContactLoggedOff" },
+            Notifications(sink).Select(n => n.Name));
         Assert.Same(first, rig.Sessions.Of(a));
     }
 

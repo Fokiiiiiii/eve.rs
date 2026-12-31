@@ -7,7 +7,9 @@ namespace Eve.Services.Ships;
 public static class ItemRows
 {
     public static ItemRow Of(Item item, int groupId, int categoryId) =>
-        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.QuantityForClient(), groupId, categoryId);
+        // A removed item has zero stack size in the client, even if it had been a singleton.
+        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
+            item.Quantity == 0 ? 0 : item.QuantityForClient(), groupId, categoryId);
 
     public static ItemRow Of(Item item, TypeDef? type) => Of(item, type?.GroupId ?? 0, type?.CategoryId ?? 0);
 

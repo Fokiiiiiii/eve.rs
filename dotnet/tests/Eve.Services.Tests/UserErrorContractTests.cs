@@ -55,6 +55,7 @@ public sealed class UserErrorContractTests
     [InlineData("ImportExportWithPlanet", "TaxChanged")]
     [InlineData("AddTarget", "DeniedShipChanged")]
     [InlineData("AddTarget", "TargetingAttemptCancelled")]
+    [InlineData("AddTargetOBO", "DeniedShipChanged")]
     [InlineData("ActivateKillRight", "KillRightExpired")]
     [InlineData("BuyKillRight", "KillRightExpired")]
     public void Client_protocol_errors_pass_only_for_their_callers(string method, string key)

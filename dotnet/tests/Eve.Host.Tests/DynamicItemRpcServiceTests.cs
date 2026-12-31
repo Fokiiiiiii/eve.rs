@@ -7,6 +7,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Scheduler;
 using Eve.Services;
+using Eve.Services.Ships;
 using Eve.Sde;
 using Npgsql;
 using Xunit;
@@ -138,6 +139,16 @@ public sealed class DynamicItemRpcServiceTests
 
     private static string PgUrl() => Environment.GetEnvironmentVariable("EVE_PG_URL") ?? throw new InvalidOperationException("EVE_PG_URL is not set");
 
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, -1)]
+    public void Single_item_change_rows_encode_removal_and_creation(long quantity, long wireQuantity)
+    {
+        var item = new Item(1, Result, Character, Station, ItemFlags.Hangar, quantity, Singleton: true, CustomName: null);
+
+        Assert.Equal(wireQuantity, ItemRows.Of(item, 0, 0).Quantity);
+    }
+
     [PgFact]
     public async Task CreateDynamicItem_makes_the_mutated_item_and_announces_its_changes_in_order_before_the_reply()
     {
@@ -153,7 +164,7 @@ public sealed class DynamicItemRpcServiceTests
         // the mutaplasmid and the source are gone, announced first, then the item made; then the reply
         var changes = Notifications(route.Packets).Select(Change).ToList();
         Assert.Equal(new[] { mutator, source, made }, changes.Select(c => c.ItemId));
-        Assert.Equal(new[] { 0L, 0L, 1L }, changes.Select(c => c.Quantity));
+        Assert.Equal(new[] { 0L, 0L, -1L }, changes.Select(c => c.Quantity));
         Assert.Equal(0, changes[2].Before[3]); // the item made came from nothing: its previous place is 0
         Assert.Equal(1L, changes[1].Before[9]); // the source was a single module of stack size 1 (key 9)
         Assert.Null(await route.Items.GetAsync(mutator));

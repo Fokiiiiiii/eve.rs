@@ -133,6 +133,7 @@ public static class MachoErrors
             ("VoidSpacePlayerJump", "VoidSpaceJumpError") => true,
             ("ImportExportWithPlanet", "TaxChanged") => true,
             ("AddTarget", "DeniedShipChanged" or "TargetingAttemptCancelled") => true,
+            ("AddTargetOBO", "DeniedShipChanged") => true,
             // bountySvc removes the expired right from the client's cache before forwarding the error.
             ("ActivateKillRight" or "BuyKillRight", "KillRightExpired") => true,
             _ => false,

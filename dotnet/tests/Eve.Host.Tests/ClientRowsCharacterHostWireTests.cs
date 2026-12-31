@@ -84,8 +84,15 @@ public partial class HostServerTests
         await front.SendAsync(open);
         _ = await front.ReceiveAsync();
 
-        Assert.Equal(PyNone.Instance, await CallOverHost(front, open, 1, "charMgr", "AddContact",
-            Py.Tuple(new PyLong(contactId), new PyInt(-10), PyBool.True, PyBool.True, new PyStr("Please add me"))));
+        await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
+            open, 1, "charMgr", "AddContact",
+            Py.Tuple(new PyLong(contactId), new PyInt(-10), PyBool.True, PyBool.True, new PyStr("Please add me")),
+            ClientKwargs()))));
+        var update = Assert.IsType<MachoPacket>(MachoPacket.Decode(
+            MarshalCodec.Decode(Assert.IsType<Send>(await front.ReceiveAsync()).Payload)));
+        Assert.Equal(MachoMessage.Notification, update.Type);
+        Assert.Equal("OnPersonalContactsUpdated", update.Dest.BroadcastId);
+        Assert.Equal(PyNone.Instance, Result(MarshalCodec.Decode(Assert.IsType<Send>(await front.ReceiveAsync()).Payload)));
         Assert.Equal((characterId, contactId, 89, -10L, "Please add me"), notification);
         var contacts = Assert.IsType<PyObject>(
             await CallOverHost(front, open, 2, "charMgr", "GetContactList", Py.Tuple([])));

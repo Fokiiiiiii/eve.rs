@@ -13,6 +13,40 @@ namespace Eve.Services.Space.Tests;
 public sealed class ModuleRefreshInfoTests
 {
     [Fact]
+    public async Task Public_space_entry_uses_destination_weather_before_registering_the_pilot()
+    {
+        const int pulsarSystem = 31_000_003, otherSystem = 31_000_004, rifter = 587, pulsar = 30844;
+        const int shieldCapacity = 263, shieldMultiplier = 146;
+        const long pilot = 1, shipId = 2;
+        var shield = new EffectDef(3992, "systemShieldHP", EffectDef.System,
+            [new Modifier(ModifierFunc.Item, "shipID", Operation.PostMul, shieldCapacity, shieldMultiplier)]);
+        var statics = new DogmaStatic([], [shield],
+        [
+            new TypeDef(rifter, 25, 6, new Dictionary<int, double> { [shieldCapacity] = 450 }, []),
+            new TypeDef(pulsar, 920, 2, new Dictionary<int, double> { [shieldMultiplier] = 1.3 }, [shield.Id]),
+        ]);
+        var world = new DogmaWorld(statics, pilot, shipId);
+        world.Add(new DogmaItem(shipId, rifter, pilot, otherSystem));
+        var character = new Character(pilot, 1, string.Empty, 0, 1, 1, 1, 1, 1373, 1, null, null,
+            0, 0, otherSystem, 0, 0, shipId, DateTimeOffset.UnixEpoch, null, null);
+        var snapshot = new ShipSnapshot
+        {
+            Character = character, Ship = new Item(shipId, rifter, pilot, otherSystem, 0, 1, true, null),
+            Fitted = [], Skills = [], World = world,
+        };
+        var effect = Assert.IsType<EffectDef>(SystemEnvironment.EffectOf(statics, pulsar));
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, statics, null!, null!, () => 0);
+        space.SystemEnvironment = system => system == pulsarSystem ? [effect] : [];
+
+        await space.SyncBuffsAsync(world, shipId, CancellationToken.None, enteringPublicSystem: pulsarSystem);
+        Assert.Equal(585, SimShips.VitalsOf(snapshot).ShieldCapacity);
+
+        await space.SyncBuffsAsync(world, shipId, CancellationToken.None, enteringPublicSystem: otherSystem);
+        Assert.Equal(450, SimShips.VitalsOf(snapshot).ShieldCapacity);
+    }
+
+    [Fact]
     public async Task Both_dogma_refreshes_report_the_current_cycle_until_the_simulation_ends_it()
     {
         const int system = 30_000_001, shipType = 601, moduleType = 21857, effectId = 6731;

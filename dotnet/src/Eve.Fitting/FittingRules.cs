@@ -124,6 +124,26 @@ public static class FittingRules
         return null;
     }
 
+    /// <summary>Selects the next module to offline after the ship loses fitting resources.</summary>
+    public static DogmaItem? ModuleToOffline(DogmaWorld world, long shipId)
+    {
+        var cpuUse = world.Get(shipId, BuiltInEffects.CpuLoad) / Math.Max(world.Get(shipId, CpuOutput), 1e-7);
+        var powerUse = world.Get(shipId, BuiltInEffects.PowerLoad) / Math.Max(world.Get(shipId, PowerOutput), 1e-7);
+        if (cpuUse <= 1 && powerUse <= 1)
+            return null;
+
+        var resource = powerUse > cpuUse ? BuiltInEffects.Power : BuiltInEffects.Cpu;
+        return Fitted(world, shipId)
+            .Where(item => item.State >= ItemState.Online)
+            .Select(item => (Item: item, Load: world.Get(item.Id, resource)))
+            .Where(entry => entry.Load != 0)
+            .OrderBy(entry => Slots.FamilyOfFlag(entry.Item.FlagId) == SlotFamily.Service)
+            .ThenByDescending(entry => entry.Load)
+            .ThenByDescending(entry => entry.Item.Id)
+            .Select(entry => entry.Item)
+            .FirstOrDefault();
+    }
+
     /// <summary>Checks the modules already on a hull after a subsystem changes its slot layout or resources.</summary>
     public static FitFailure? CheckRetainedFitting(DogmaWorld world, DogmaStatic statics, long shipId, long replacementId,
         IReadOnlyDictionary<int, double> before)

@@ -3951,7 +3951,12 @@ fn a_mining_cycle_asks_the_host_at_its_end_and_parks_until_the_answer() {
     let (first, at) = poll_until(&mut scene, t, 2.5);
     assert!(first.iter().any(|event| matches!(
         event,
-        Out::ModuleWorkCycle { waste_probability: 34.0, crit_probability: 0.05, access_difficulty_bonus: 1.0, .. }
+        Out::ModuleWorkCycle {
+            waste_probability: 34.0,
+            crit_probability: 0.05,
+            access_difficulty_bonus: 1.0,
+            ..
+        }
     )));
     let asked = work_cycles(&first);
     assert_eq!(asked.len(), 1, "the cycle's end asks the host once: {first:?}");

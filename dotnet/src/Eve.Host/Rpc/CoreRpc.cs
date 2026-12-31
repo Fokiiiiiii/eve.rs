@@ -65,7 +65,8 @@ internal sealed partial class CharacterServicesComposition
             ? (int?)session.GetInt("structureControlSystemId") : spaceSessions?.SolarSystemOf(session), message => Console.Error.WriteLine($"eve-host: fighters: {message}"),
             systemId => spaceSessions?.SecurityOfSystem(systemId), session => spaceSessions?.RequirePublicMoveSettled(session), characterSessions.Of,
             structureHostOf: StructureFighterHostOf, structureRecoveryOf: StructureFighterRecoveryOf,
-            sessionOfStructure: id => spaceSessions?.StructureFighterPilotOf(id));
+            sessionOfStructure: id => spaceSessions?.StructureFighterPilotOf(id),
+            prepareFlightDogma: spaceSessions is null ? null : spaceSessions.PrepareFlownShipDogmaAsync);
         if (spaceSessions is not null)
         {
             spaceSessions.PilotEntered = fighters.RebuildAsync;

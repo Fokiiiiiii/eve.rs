@@ -12,6 +12,9 @@ namespace Eve.Dogma;
 public sealed class DogmaStatic
 {
     private const int AcademyTypeListId = 992;
+    internal const int SkillCategory = 16;
+
+    internal readonly record struct HullSkillScale(int SkillTypeId, EffectDef Effect, Modifier Modifier);
 
     /// <summary>The attributes every type has from its own record, not from its dogma: mass, capacity, volume, radius.</summary>
     public static readonly (int Attribute, string Field)[] IntrinsicAttributes = [(4, "mass"), (38, "capacity"), (161, "volume"), (162, "radius")];
@@ -33,7 +36,8 @@ public sealed class DogmaStatic
         FrozenSet<int> AcademyTypeIds,
         IReadOnlySet<int> CapitalShipGroups,
         IReadOnlySet<int> MissileLauncherGroups,
-        IReadOnlyDictionary<int, BuffCollection> BuffCollections);
+        IReadOnlyDictionary<int, BuffCollection> BuffCollections,
+        IReadOnlyList<HullSkillScale> HullSkillScales);
 
     private volatile DogmaTables _tables;
 
@@ -59,10 +63,11 @@ public sealed class DogmaStatic
             typeTable[type.TypeId] = type;
         }
         var attributeTable = attributes.ToDictionary(a => a.Id);
+        var effectTable = effects.ToDictionary(e => e.Id);
         _tables = new DogmaTables(
             typeTable,
             attributeTable,
-            effects.ToDictionary(e => e.Id),
+            effectTable,
             categoryOfGroup is null ? new Dictionary<int, int>() : new Dictionary<int, int>(categoryOfGroup),
             groupNames is null ? new Dictionary<int, string>() : new Dictionary<int, string>(groupNames),
             categoryNames is null ? new Dictionary<int, string>() : new Dictionary<int, string>(categoryNames),
@@ -74,7 +79,9 @@ public sealed class DogmaStatic
             academyTypeIds?.ToFrozenSet() ?? FrozenSet<int>.Empty,
             capitalShipGroups ?? new HashSet<int>(),
             missileLauncherGroups ?? new HashSet<int>(),
-            buffCollections ?? new Dictionary<int, BuffCollection>());
+            buffCollections ?? new Dictionary<int, BuffCollection>(),
+            ReadHullSkillScales(typeTable.Values.Where(type => type.CategoryId == SkillCategory)
+                .Select(type => (type.TypeId, (IEnumerable<int>)type.EffectIds)), effectTable));
         _sde = sde;
     }
 
@@ -107,7 +114,7 @@ public sealed class DogmaStatic
         if (groupNames is not null)
             foreach (var (groupId, name) in groupNames)
                 names[groupId] = name;
-        return new DogmaStatic(
+        var catalog = new DogmaStatic(
             tables.Attributes.Values,
             tables.Effects.Values,
             tables.Types.Values.Concat(types),
@@ -120,7 +127,14 @@ public sealed class DogmaStatic
             tables.AcademyTypeIds,
             tables.CapitalShipGroups,
             tables.BuffCollections);
+        catalog._tables = catalog._tables with
+        {
+            HullSkillScales = [.. tables.HullSkillScales.Concat(catalog.HullSkillScales).Distinct()],
+        };
+        return catalog;
     }
+
+    internal IReadOnlyList<HullSkillScale> HullSkillScales => _tables.HullSkillScales;
 
     /// <summary>
     /// The launcher groups of the missile family (<see cref="LauncherFamilies"/>), derived from the static data when it is loaded from the SDE. Empty for a catalog
@@ -447,7 +461,7 @@ public sealed class DogmaStatic
                 DurationAttributeId = row.Doc.TryGetProperty("durationAttributeID", out var duration) && duration.ValueKind == JsonValueKind.Number ? duration.GetInt32() : 0,
                 FalloffAttributeId = row.Doc.TryGetProperty("falloffAttributeID", out var falloff) && falloff.ValueKind == JsonValueKind.Number ? falloff.GetInt32() : 0,
                 DischargeAttributeId = row.Doc.TryGetProperty("dischargeAttributeID", out var discharge) && discharge.ValueKind == JsonValueKind.Number ? discharge.GetInt32() : 0,
-                ChanceAttributeId = row.Doc.TryGetProperty("chanceAttributeID", out var chance) && chance.ValueKind == JsonValueKind.Number ? chance.GetInt32() : 0,
+                ChanceAttributeId = row.Doc.TryGetProperty("fittingUsageChanceAttributeID", out var chance) && chance.ValueKind == JsonValueKind.Number ? chance.GetInt32() : 0,
             };
         }).ToList();
 
@@ -471,9 +485,38 @@ public sealed class DogmaStatic
         var capitalShipGroups = (await sde.ReadAsync("typeLists", [CapitalShipsTypeList], cancellationToken))
             .SelectMany(row => row.Doc.TryGetProperty("includedGroupIDs", out var ids) ? ids.EnumerateArray().Select(id => id.GetInt32()) : [])
             .ToHashSet();
-        return new DogmaStatic(attributes, BuiltInEffects.Merge(effects), [], sde, groups, groupNames, categoryNames, factionNames,
+        var catalog = new DogmaStatic(attributes, BuiltInEffects.Merge(effects), [], sde, groups, groupNames, categoryNames, factionNames,
             missileLaunchers, academyTypes, capitalShipGroups, buffs);
+        var skillGroups = groups.Where(group => group.Value == SkillCategory).Select(group => (long)group.Key).ToArray();
+        if (skillGroups.Length > 0)
+        {
+            var skills = await sde.ReadByFieldAsync("types", "groupID", skillGroups, cancellationToken);
+            if (skills.Count > 0)
+            {
+                var skillDogma = await sde.ReadAsync("typeDogma", skills.Select(skill => skill.Key), cancellationToken);
+                catalog._tables = catalog._tables with
+                {
+                    HullSkillScales = ReadHullSkillScales(
+                        skillDogma.Where(row => row.Doc.TryGetProperty("dogmaEffects", out _))
+                            .Select(row => ((int)row.Key, row.Doc.GetProperty("dogmaEffects").EnumerateArray()
+                                .Select(effect => effect.GetProperty("effectID").GetInt32()))),
+                        catalog._tables.Effects),
+                };
+            }
+        }
+        return catalog;
     }
+
+    private static HullSkillScale[] ReadHullSkillScales(IEnumerable<(int SkillTypeId, IEnumerable<int> EffectIds)> skills,
+        IReadOnlyDictionary<int, EffectDef> effects) =>
+        [.. from skill in skills
+            from effectId in skill.EffectIds
+            let effect = effects.GetValueOrDefault(effectId)
+            where effect is { Category: EffectDef.Passive }
+            from modifier in effect.Modifiers
+            where modifier is { Func: ModifierFunc.Item, Domain: "shipID", ModifyingAttributeId: DogmaWorld.SkillLevel,
+                Operation: Operation.PreMul or Operation.PostMul }
+            select new HullSkillScale(skill.SkillTypeId, effect, modifier)];
 
     /// <summary>
     /// The launcher groups of the missile family (<see cref="LauncherFamilies.MissileGroups"/>): the types carrying <c>useMissiles</c>, their charge groups, and the

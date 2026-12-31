@@ -66,6 +66,25 @@ public class ConditionTests
     }
 
     [PgFact]
+    public async Task A_burned_out_fitted_module_cannot_be_onlined_until_repaired()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync(shipTypeId: Ibis);
+        var snapshot = (await rig.Ships.LoadAsync(c.CharacterId))!;
+        var module = snapshot.Fitted.First(item => snapshot.StateOf(item.Id) >= Eve.Dogma.ItemState.Online);
+        Assert.IsType<ShipChanged>(await rig.Ships.SetOnlineAsync(c.CharacterId, c.ShipId, module.Id, false));
+        await rig.Modules.SetModuleConditionsAsync(new Dictionary<long, ModuleCondition> { [module.Id] = new(1, 0, 0, false) });
+
+        var refusal = Assert.IsType<ShipRefused>(await rig.Ships.SetOnlineAsync(c.CharacterId, c.ShipId, module.Id, true));
+        Assert.Equal(ShipRefusal.ModuleTooDamagedToBeOnlined, refusal.Reason);
+        Assert.Equal(Eve.Dogma.ItemState.Offline, (await rig.Ships.LoadAsync(c.CharacterId))!.StateOf(module.Id));
+
+        await rig.Modules.SetModuleConditionsAsync(new Dictionary<long, ModuleCondition> { [module.Id] = new(0.99, 0, 0, false) });
+        Assert.IsType<ShipChanged>(await rig.Ships.SetOnlineAsync(c.CharacterId, c.ShipId, module.Id, true));
+        Assert.Equal(Eve.Dogma.ItemState.Online, (await rig.Ships.LoadAsync(c.CharacterId))!.StateOf(module.Id));
+    }
+
+    [PgFact]
     public async Task A_preset_damages_the_ship_and_every_fitted_module_and_says_what_each_was()
     {
         await using var rig = await Rig.CreateAsync();

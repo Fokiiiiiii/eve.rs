@@ -101,6 +101,53 @@ public sealed class SpaceFightersRemainderTests
     }
 
     [Fact]
+    public void Templar_missiles_use_both_the_fighter_skill_and_the_carrier_bonus()
+    {
+        const int nidhoggur = 24483, carrierSkill = 24314, fightersSkill = 23069;
+        const int hullBonus = 2371, skillBonus = 292, multiplier = 2130, emDamage = 2131, duration = 2182;
+        const long owner = 1, carrier = 2, fighter = 3, carrierSkillItem = 4, fightersSkillItem = 5;
+        var carrierScale = new EffectDef(6586, "skillMultiplierShipBonusCarrierMinmatar", EffectDef.Passive,
+            [new Modifier(ModifierFunc.Item, "shipID", Operation.PreMul, hullBonus, DogmaWorld.SkillLevel)]);
+        var fightersScale = new EffectDef(152, "skillBoostDamageMultiplierBonus", EffectDef.Passive,
+            [new Modifier(ModifierFunc.Item, "itemID", Operation.PreMul, skillBonus, DogmaWorld.SkillLevel)]);
+        var carrierDamage = new EffectDef(6602, "shipBonusCarrierM1FighterDamage", EffectDef.Passive,
+            [new Modifier(ModifierFunc.OwnerRequiredSkill, "charID", Operation.PostPercent, multiplier, hullBonus, SkillTypeId: fightersSkill)]);
+        var fightersDamage = new EffectDef(6560, "skillBonusFighters", EffectDef.Passive,
+            [new Modifier(ModifierFunc.OwnerRequiredSkill, "charID", Operation.PostPercent, multiplier, skillBonus, SkillTypeId: fightersSkill)]);
+        var missiles = new EffectDef(6431, "fighterAbilityMissiles", EffectDef.Target, []) { DurationAttributeId = duration };
+        var type = new TypeDef(Templar, 1, CharacterShips.FighterCategory,
+            new Dictionary<int, double> { [multiplier] = 1, [emDamage] = 178.5, [duration] = 14_000, [183] = fightersSkill }, [missiles.Id]);
+        var statics = new DogmaStatic([], [carrierScale, fightersScale, carrierDamage, fightersDamage, missiles],
+        [
+            new TypeDef(nidhoggur, 547, 6, new Dictionary<int, double> { [hullBonus] = 5 }, [carrierDamage.Id]), type,
+            new TypeDef(carrierSkill, 1, 16, new Dictionary<int, double>(), [carrierScale.Id]),
+            new TypeDef(fightersSkill, 1, 16, new Dictionary<int, double> { [skillBonus] = 5 }, [fightersScale.Id, fightersDamage.Id]),
+        ]);
+        var world = new DogmaWorld(statics, owner, carrier);
+        world.Add(new DogmaItem(owner, 1373, owner, carrier));
+        world.Add(new DogmaItem(carrier, nidhoggur, owner, SolarSystem));
+        world.Add(new DogmaItem(carrierSkillItem, carrierSkill, owner, owner));
+        world.Add(new DogmaItem(fightersSkillItem, fightersSkill, owner, owner));
+        world.SetValue(carrierSkillItem, DogmaWorld.SkillLevel, 4);
+        world.SetValue(fightersSkillItem, DogmaWorld.SkillLevel, 4);
+        var character = new Character(owner, 1, string.Empty, 0, 1, 1, 1, 1, 1373, 1, null, null,
+            Rig.Station, Rig.Station, SolarSystem, 0, 0, carrier, DateTimeOffset.UnixEpoch, null, null);
+        var snapshot = new ShipSnapshot
+        {
+            Character = character, Ship = new Item(carrier, nidhoggur, owner, SolarSystem, 0, 1, true, null),
+            Fitted = [], Skills = [], World = world,
+        };
+
+        var effective = SpaceFighters.FighterTypeOf(snapshot, fighter, type);
+        var (effect, refusal) = FighterAbilityEffects.Build(missiles.Name, effective, statics, 8 * fighter + 2, Target, 3, null);
+        Assert.Null(refusal);
+        Assert.Equal(14_000, Assert.IsType<SimEffect>(effect).DurationMs);
+        var shot = Assert.IsType<SimAction.FighterMissile>(effect!.Action);
+        Assert.Equal(771.12, shot.Damage[0], 8);
+        Assert.All(shot.Damage.Skip(1), damage => Assert.Equal(0, damage));
+    }
+
+    [Fact]
     public void Stored_control_state_distinguishes_abandonment_from_the_launch_origin()
     {
         var legacy = FighterFlightState.Read(StateOf(10, (2, 1, 0)))!;
@@ -735,8 +782,16 @@ public sealed class SpaceFightersRemainderTests
     [PgFact]
     public async Task A_squadron_fires_its_missiles_as_missiles_with_a_reach_and_an_explosion_and_not_as_a_doomsday()
     {
+        const int nidhoggur = 24483, carrierSkill = 24314, fightersSkill = 23069;
         await using var rig = await Rig.CreateAsync();
-        var pilot = await rig.NewCharacterAsync("Fighter Pilot");
+        var pilot = await rig.NewCharacterAsync(shipTypeId: nidhoggur);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, pilot.CharacterId,
+                [new Eve.Skills.CharacterSkill(carrierSkill, 4, 0), new Eve.Skills.CharacterSkill(fightersSkill, 4, 0)]);
+            await transaction.CommitAsync();
+        }
         var session = await rig.SessionAsync(pilot);
         var squadron = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 3);
         await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, squadron, StateOf(pilot.ShipId));
@@ -783,6 +838,8 @@ public sealed class SpaceFightersRemainderTests
             Assert.Equal(4, missile.Damage.Count);
             Assert.True(missile.ReachMeters > 0 && missile.ExplosionRadius > 0, "a missile has a reach and an explosion");
         }
+        Assert.Equal(421.2, Assert.IsType<SimAction.FighterMissile>(missiles[0]).Damage[0], 8);
+        Assert.Equal(771.12, Assert.IsType<SimAction.FighterMissile>(missiles[1]).Damage[0], 8);
     }
 
     [PgFact]

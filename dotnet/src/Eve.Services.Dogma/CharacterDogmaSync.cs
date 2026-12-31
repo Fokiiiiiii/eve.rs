@@ -153,17 +153,17 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
     private async Task SendSkillChangesAsync(ClientSession session, long characterId, IReadOnlyList<CharacterSkill> before,
         IReadOnlyDictionary<int, int>? grantsBefore, CancellationToken cancellationToken, bool trainingAlreadySettled)
     {
-        var (snapshot, changes, cloneJumpCooldownChanged) =
+        var (snapshot, changes, cloneJumpCooldownChanged, levelsChanged) =
             await ships.LoadSkillChangesAsync(characterId, before, grantsBefore, cancellationToken, trainingAlreadySettled);
         if (snapshot is null)
         {
             return;
         }
         var fileTime = Py.FileTimeFromUnixMs(nowUnixMs());
+        if ((levelsChanged || changes.Count > 0) && RefreshSpaceShip is { } refresh)
+            await refresh(session, cancellationToken);
         if (changes.Count > 0)
         {
-            if (RefreshSpaceShip is { } refresh)
-                await refresh(session, cancellationToken);
             session.SendNotification(
                 "OnModuleAttributeChanges", "clientID",
                 new PyList([.. changes.Select(c => ShipNotifications.AttributeChange(characterId, c.ItemId, c.AttributeId, fileTime, c.Old, c.New))]));

@@ -286,6 +286,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             _log?.Invoke($"drones: session {session.SessionId} launched drones without an active ship in space");
             return Dict([]);
         }
+        await _space.PrepareFlownShipDogmaAsync(session, snapshot, cancellationToken).ConfigureAwait(false);
         var controller = (ulong)session.SessionId;
         // the limit is the pilot's (the Drones skill gives it to the character: the client reads it there, DEVIATIONS #12) unless the ship has one of its own
         foreach (var request in requests)
@@ -610,6 +611,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             && await _ships.LoadAsync(characterId, cancellationToken).ConfigureAwait(false) is { } snapshot
             && snapshot.Ship.Id == shipId)
         {
+            await _space.PrepareFlownShipDogmaAsync(session, snapshot, cancellationToken).ConfigureAwait(false);
             var range = snapshot.World.Get(characterId, DroneControlDistanceAttribute);
             if (double.IsFinite(range) && range > 0)
             {
@@ -664,6 +666,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             return Dict([]);
         }
 
+        await _space.PrepareFlownShipDogmaAsync(session, snapshot, cancellationToken).ConfigureAwait(false);
         var controller = (ulong)session.SessionId;
         var maxActive = Math.Max(0, (int)Math.Max(
             snapshot.World.Get(shipId, MaxActiveDronesAttribute),

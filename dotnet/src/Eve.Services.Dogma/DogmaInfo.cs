@@ -292,6 +292,27 @@ public sealed class DogmaInfo(DogmaStatic statics)
     public PyValue ActivationState(ShipSnapshot snapshot, long fileTime) =>
         ShipState(snapshot, ShipAttributes(snapshot), fileTime);
 
+    private PyDict SystemWideEffects(ShipSnapshot snapshot)
+    {
+        var systemId = snapshot.Character.SolarSystemId;
+        if (systemId <= 0)
+            return new PyDict([]);
+
+        var entries = new List<KeyValuePair<PyValue, PyValue>>();
+        foreach (var typeId in snapshot.World.SystemBeaconTypeIds(snapshot.Ship.Id).Distinct().Order())
+        {
+            if (statics.Type(typeId) is not { EffectIds.Count: > 0 } beacon)
+                continue;
+
+            // The HUD keys its buttons by item ID. Virtual beacons are distinct by system and type.
+            var itemId = ((long)systemId << 32) | (uint)typeId;
+            var key = Py.Tuple(InventoryWire.Id(itemId), new PyInt(typeId));
+            var effects = PyValue.PythonSet(beacon.EffectIds.Distinct().Order().Select(id => new PyInt(id)));
+            entries.Add(new(key, effects));
+        }
+        return new PyDict(entries);
+    }
+
     /// <summary>
     /// <c>GetAllInfo</c> for a character in its ship in a station. What is left out follows the reference: the character and
     /// ship info asked for; a docked ship asked for on its own brings the character with it.
@@ -318,7 +339,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
             brain ??= BuildBrain(s);
         }
         return Py.KeyVal(
-            ("systemWideEffectsOnShip", new PyDict([])),
+            ("systemWideEffectsOnShip", SystemWideEffects(s)),
             ("shipModifiedCharAttribs", getShipInfo ? CharacterInfo(s, ShipModifiedCharacterAttributes(s), fileTime) : PyNone.Instance),
             ("structureInfo", structureInfo),
             ("locationInfo", new PyDict([])),

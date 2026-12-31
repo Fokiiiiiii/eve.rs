@@ -191,7 +191,8 @@ public class ReferenceTests
         var (world, expected, statics) = await BuildAsync(raceId);
         var brain = BrainBuilder.Build(world, statics);
         Assert.Equal(expected.Brain[0], Listed(brain.Character));
-        Assert.Equal(expected.Brain[1], Listed(brain.Ship));
+        // The recorded brains predate the zero-level hull scalers used by the client fitting preview.
+        Assert.Equal(expected.Brain[1], Listed(brain.Ship.Where(effect => effect.Value != 0)));
         Assert.Equal(expected.Brain[2], Listed(brain.Structure));
     }
 }

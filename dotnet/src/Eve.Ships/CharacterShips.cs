@@ -114,19 +114,23 @@ public sealed partial class CharacterShips(
     /// What changed in the character's ship when its skills went from <paramref name="before"/> to what they are now: the ship's attributes
     /// that differ, in the order of the attributes.
     /// </summary>
-    public async Task<(ShipSnapshot? Snapshot, IReadOnlyList<AttributeChanged> Changes, bool CloneJumpCooldownChanged)> LoadSkillChangesAsync(long characterId, IReadOnlyList<CharacterSkill> before,
+    public async Task<(ShipSnapshot? Snapshot, IReadOnlyList<AttributeChanged> Changes, bool CloneJumpCooldownChanged, bool LevelsChanged)> LoadSkillChangesAsync(long characterId, IReadOnlyList<CharacterSkill> before,
         IReadOnlyDictionary<int, int>? grantsBefore = null, CancellationToken cancellationToken = default, bool trainingAlreadySettled = false)
     {
         if (!trainingAlreadySettled) await SettleTrainingAsync(characterId, cancellationToken);
         var grants = await GrantsOfAsync(characterId, cancellationToken);
         var now = await ShipSnapshot.LoadAsync(statics, characters, items, skills, modules, characterId, LearningOf(characterId), cancellationToken, expertGrants: grants);
-        if (now is null) return (null, [], false);
+        if (now is null) return (null, [], false, false);
         var previous = (grantsBefore ?? grants) is { Count: > 0 } priorGrants ? ExpertSystemRules.Effective(before, priorGrants) : before;
         await statics.EnsureTypesAsync(previous.Select(skill => skill.TypeId), cancellationToken);
         var was = now.WithPreviousSkills(statics, previous);
         const int cloneJumpCooldown = 1921;
+        static IEnumerable<(int TypeId, int Level)> TrainedLevels(IReadOnlyList<CharacterSkill> list) =>
+            list.Where(skill => skill.Level > 0).OrderBy(skill => skill.TypeId).Select(skill => (skill.TypeId, skill.Level));
+
         return (now, [.. ShipChanges(now.Ship.Id, was.Attributes(now.Ship.Id), now.World.Attributes(now.Ship.Id))],
-            was.Get(characterId, cloneJumpCooldown) != now.World.Get(characterId, cloneJumpCooldown));
+            was.Get(characterId, cloneJumpCooldown) != now.World.Get(characterId, cloneJumpCooldown),
+            !TrainedLevels(previous).SequenceEqual(TrainedLevels(now.Skills)));
     }
 
     /// <summary>One character's changes to its ships and items happen one after the other.</summary>
@@ -701,6 +705,14 @@ public sealed partial class CharacterShips(
                 events.Add(new EffectChanged(movedItem.Id, BuiltInEffects.Online, Started: false));
             }
         }
+        const int cpuOutput = 48, powerOutput = 11;
+        if (dockedAt is not null && snapshot.Character.ShipId == ship.Id && wasInSlot && !landsInSlot &&
+            (ChangedResource(cpuOutput) || ChangedResource(powerOutput) ||
+                ChangedResource(BuiltInEffects.CpuLoad) || ChangedResource(BuiltInEffects.PowerLoad)))
+            await RebalanceOnlineModulesAsync(connection, transaction, world, ship.Id, shipAfter, events, cancellationToken);
+
+        bool ChangedResource(int attribute) => shipBefore.GetValueOrDefault(attribute) != shipAfter.GetValueOrDefault(attribute);
+
         ItemChanged? assembled = unpack
             ? new ItemChanged(ship with { Singleton = true, Quantity = 1 }, ship.LocationId, ship.Flag, ship.Quantity)
             : null;
@@ -1091,6 +1103,11 @@ public sealed partial class CharacterShips(
         }
         var events = new List<DogmaEvent>();
         var wasOnline = fitted.State >= ItemState.Online;
+        var moduleHp = world.Get(moduleId, StructureHitPointsAttribute);
+        if (online && !wasOnline && moduleHp > 0 && snapshot.ConditionOf(moduleId).DamageHp(moduleHp) >= moduleHp)
+        {
+            return new ShipRefused(ShipRefusal.ModuleTooDamagedToBeOnlined);
+        }
         double? capacitorCapacityBefore = null;
         var cargoCapacityAttribute = CapacityAttributeOf(CargoFlag);
         var cargoCapacityBefore = cargoCapacityAttribute is { } capacityAttribute ? world.Get(shipId, capacityAttribute) : 0d;
@@ -1105,7 +1122,9 @@ public sealed partial class CharacterShips(
                 await NameTheSkillAsync(missing, cancellationToken);
                 return new ShipRefused(ShipRefusal.SkillRequired, missing, module.TypeId, snapshot.Ship.TypeId);
             }
-            if (inSpaceCondition is { } condition)
+            if (inSpaceCondition is { } condition
+                && (LockFittingDepotAsync is not { } lockDepot
+                    || await lockDepot(connection, transaction, snapshot.Ship, null, cancellationToken) is null))
             {
                 var capacity = world.Get(shipId, CapacitorCapacityAttribute);
                 capacitorCapacityBefore = capacity;
@@ -1193,6 +1212,25 @@ public sealed partial class CharacterShips(
             events.Add(capacitorChange);
         }
         events.Add(new EffectChanged(moduleId, BuiltInEffects.Online, Started: online));
+
+        if (!online)
+            await RebalanceOnlineModulesAsync(connection, transaction, world, shipId, shipAfter, events, cancellationToken);
         return new ShipChanged(moduleId, shipId, [], events);
+    }
+
+    private async Task RebalanceOnlineModulesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        DogmaWorld world, long shipId, IReadOnlyDictionary<int, double> attributes, List<DogmaEvent> events,
+        CancellationToken cancellationToken)
+    {
+        while (FittingRules.ModuleToOffline(world, shipId) is { } excess)
+        {
+            world.SetState(excess.Id, ItemState.Offline);
+            await modules.SetAsync(connection, transaction, excess.Id, ItemState.Offline, cancellationToken);
+            events.Add(new AttributeChanged(excess.Id, IsOnline, 1, 0));
+            var rebalanced = world.Attributes(shipId);
+            events.AddRange(ShipChanges(shipId, attributes, rebalanced));
+            events.Add(new EffectChanged(excess.Id, BuiltInEffects.Online, Started: false));
+            attributes = rebalanced;
+        }
     }
 }

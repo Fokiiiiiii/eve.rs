@@ -139,11 +139,53 @@ public class DogmaServiceTests
         Assert.Equal(4, brain.Items.Count);
         Assert.Equal(new PyInt(0), brain.Items[0]);
         Assert.Equal(9, ((PyTuple)brain.Items[1]).Items.Count);
-        Assert.Equal(55, ((PyTuple)brain.Items[2]).Items.Count);
+        Assert.Equal(55, ((PyTuple)brain.Items[2]).Items.Count(effect =>
+            Number(Dict(((PyTuple)((PyObjectEx)effect).Header).Items[2]).Entries
+                .Single(entry => JsSemantics.StringValue(entry.Key) == "value").Value) != 0));
         Assert.Empty(((PyTuple)brain.Items[3]).Items);
         Assert.NotEqual(PyNone.Instance, Field(info, "shipModifiedCharAttribs"));
         Assert.Empty(Dict(Field(info, "locationInfo")).Entries);
         Assert.Empty(Dict(Field(info, "structureInfo")).Entries);
+    }
+
+    [Fact]
+    public void GetAllInfo_reports_the_active_pulsar_and_its_shield_bonus()
+    {
+        const int system = 31_000_003, rifter = 587, pulsar = 30844, shieldCapacity = 263, shieldMultiplier = 146;
+        const long pilot = 1, ship = 2;
+        var shield = new EffectDef(3992, "systemShieldHP", EffectDef.System,
+            [new Modifier(ModifierFunc.Item, "shipID", Operation.PostMul, shieldCapacity, shieldMultiplier)]);
+        var statics = new DogmaStatic([], [shield],
+        [
+            new TypeDef(rifter, 25, 6, new Dictionary<int, double> { [shieldCapacity] = 450 }, []),
+            new TypeDef(pulsar, 920, 2, new Dictionary<int, double> { [shieldMultiplier] = 1.3 }, [shield.Id]),
+        ]);
+        var world = new DogmaWorld(statics, pilot, ship);
+        world.Add(new DogmaItem(pilot, 1373, pilot, ship));
+        world.Add(new DogmaItem(ship, rifter, pilot, system));
+        var character = new Character(pilot, 1, "", 0, 1, 1, 1, 1, 1373, 1, null, null, 0, 0,
+            system, 0, 0, ship, DateTimeOffset.UnixEpoch, null, null);
+        var snapshot = new Eve.Ships.ShipSnapshot
+        {
+            Character = character, Ship = new Eve.Inventory.Item(ship, rifter, pilot, system, 0, 1, true, null),
+            Fitted = [], Skills = [], World = world,
+        };
+        var info = new DogmaInfo(statics);
+        var effect = Assert.IsType<EffectDef>(SystemEnvironment.EffectOf(statics, pulsar));
+        world.SetBuffs(ship, [effect]);
+
+        var answer = info.GetAllInfo(snapshot, false, true, false, 0, docked: false);
+        var source = Assert.Single(Dict(Field(answer, "systemWideEffectsOnShip")).Entries);
+        var sourceKey = Assert.IsType<PyTuple>(source.Key);
+        Assert.True(Id(sourceKey.Items[0]) > 0);
+        Assert.Equal(pulsar, Id(sourceKey.Items[1]));
+        Assert.Equal([new PyInt(shield.Id)], Assert.IsType<PyList>(PyValue.PythonSetItems(source.Value)).Items);
+        Assert.Equal(585, info.ShipAttributes(snapshot)[shieldCapacity]);
+
+        world.SetBuffs(ship, []);
+        var departed = info.GetAllInfo(snapshot, false, true, false, 0, docked: false);
+        Assert.Empty(Dict(Field(departed, "systemWideEffectsOnShip")).Entries);
+        Assert.Equal(450, info.ShipAttributes(snapshot)[shieldCapacity]);
     }
 
     [PgFact]
@@ -500,7 +542,7 @@ public class ShipEventTests
         var (rig, character, session, _, _) = await ReadyAsync();
         await using var owned = rig;
         Events.Of(session);
-        var (current, gains, _) = await rig.Ships.LoadSkillChangesAsync(character.CharacterId, []);
+        var (current, gains, _, _) = await rig.Ships.LoadSkillChangesAsync(character.CharacterId, []);
         Assert.NotNull(current);
         Assert.NotEmpty(gains);
         Assert.All(gains, change => Assert.Equal(current.World.Get(current.Ship.Id, change.AttributeId), change.New));
@@ -525,6 +567,47 @@ public class ShipEventTests
         await sync.ExpertGrantsChangedAsync(session, character.CharacterId, [], new Dictionary<int, int>());
         Assert.Equal(2, refreshes);
         Assert.Contains(Events.Of(session), notification => notification.Name == "OnModuleAttributeChanges");
+    }
+
+    [PgFact]
+    public async Task A_turret_cycle_skill_refreshes_the_simulation_even_when_hull_attributes_are_unchanged()
+    {
+        const int rapidFiring = 3310, rateOfFire = 51;
+        var (rig, character, session, _, _) = await ReadyAsync();
+        await using var owned = rig;
+        var before = (await rig.Ships.LoadAsync(character.CharacterId))!;
+        var levelsBefore = before.Skills;
+        var rateBefore = before.World.Get(character.ShipId + 2, rateOfFire);
+        var levelBefore = levelsBefore.FirstOrDefault(skill => skill.TypeId == rapidFiring)?.Level ?? 0;
+        Assert.InRange(levelBefore, 0, 4);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, character.CharacterId,
+                [new Eve.Skills.CharacterSkill(rapidFiring, levelBefore + 1, 10_000)]);
+            await transaction.CommitAsync();
+        }
+
+        var changed = await rig.Ships.LoadSkillChangesAsync(character.CharacterId, levelsBefore);
+        Assert.Empty(changed.Changes);
+        var rateAfter = changed.Snapshot!.World.Get(character.ShipId + 2, rateOfFire);
+        Assert.Equal(rateBefore / (1 - 0.04 * levelBefore) * (1 - 0.04 * (levelBefore + 1)), rateAfter, 8);
+
+        Events.Of(session);
+        var refreshes = 0;
+        var sync = new CharacterDogmaSync(rig.Statics, rig.Ships, () => Rig.ClockMs)
+        {
+            RefreshSpaceShip = (actual, _) =>
+            {
+                Assert.Same(session, actual);
+                Assert.Empty(Events.Of(session, clear: false));
+                refreshes++;
+                return Task.CompletedTask;
+            },
+        };
+        await sync.SkillsChangedAsync(session, character.CharacterId, levelsBefore);
+        Assert.Equal(1, refreshes);
+        Assert.Contains(Events.Of(session), notification => notification.Name == "OnServerBrainUpdated");
     }
 
     [PgFact]

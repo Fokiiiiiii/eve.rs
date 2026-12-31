@@ -1,4 +1,6 @@
+using Eve.Dogma;
 using Eve.Inventory;
+using Eve.Skills;
 using Npgsql;
 
 namespace Eve.Ships.Tests;
@@ -31,6 +33,36 @@ public class PilotAugmentationTests
         }
         var removed = await rig.Ships.LoadAsync(c.CharacterId);
         Assert.Equal(memoryBefore, removed!.World.Get(c.CharacterId, Memory), 9);
+    }
+
+    [PgFact]
+    public async Task The_pinned_blue_pill_applies_only_the_rolled_side_effects()
+    {
+        const int bluePill = 10156, rifter = 587, shieldBooster = 399;
+        const long pilot = 100, hull = 200, module = 300, booster = 400;
+        await using var rig = await Rig.CreateAsync();
+        var statics = rig.Statics;
+        await statics.EnsureTypesAsync([bluePill, rifter, shieldBooster]);
+        Assert.Equal(1089, statics.Effect(2737)!.ChanceAttributeId);
+        Assert.Equal(1090, statics.Effect(2745)!.ChanceAttributeId);
+
+        var world = new DogmaWorld(statics, pilot, hull);
+        world.Add(new DogmaItem(pilot, 1373, pilot, hull));
+        world.Add(new DogmaItem(hull, rifter, pilot, 0));
+        world.Add(new DogmaItem(module, shieldBooster, pilot, hull, 19, ItemState.Online));
+        var item = new Item(booster, bluePill, pilot, pilot, PilotAugmentations.BoosterFlag, 1, true, null);
+        var active = new StoredSkillBooster(pilot, booster, bluePill, long.MaxValue, []);
+        world.Add(PilotAugmentations.ModelOf(statics, item, pilot, new Dictionary<long, StoredSkillBooster> { [booster] = active })!);
+
+        Assert.Equal(33.8, world.Get(module, 68), 9);
+        Assert.Equal(450, world.Get(hull, 263), 9);
+        Assert.Equal(250, world.Get(hull, 482), 9);
+
+        world.Add(PilotAugmentations.ModelOf(statics, item, pilot,
+            new Dictionary<long, StoredSkillBooster> { [booster] = active with { SideEffectIds = [2737] } })!);
+        Assert.Equal(33.8, world.Get(module, 68), 9);
+        Assert.Equal(315, world.Get(hull, 263), 9);
+        Assert.Equal(250, world.Get(hull, 482), 9);
     }
 
     [PgFact]

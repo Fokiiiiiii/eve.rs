@@ -57,6 +57,8 @@ public sealed partial class SpaceContainers
         {
             return WorkOutcome.Refuse("INVALID_PROFILE");
         }
+        if (cycle.ChargeTypeId > 0)
+            await _statics.EnsureTypesAsync([cycle.ChargeTypeId]);
         var buffs = CommandBurstBuffs.Of(ship.World, _statics, cycle.OwnerId, cycle.ChargeTypeId);
         var duration = CommandBurstBuffs.DurationOf(ship.World, cycle.OwnerId);
         if (buffs.Count == 0 || duration <= 0)

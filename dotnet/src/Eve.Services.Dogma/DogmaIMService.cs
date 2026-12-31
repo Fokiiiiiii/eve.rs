@@ -341,6 +341,12 @@ public sealed partial class DogmaIMService(
             character, shipId, moduleId, online, call.Cancellation, inSpaceCondition, inSpaceConditionRevision))
         {
             case ShipChanged changed:
+                if (!online && modules is not null)
+                {
+                    foreach (var effect in changed.Events.OfType<EffectChanged>())
+                        if (effect.ItemId != moduleId && effect.EffectId == BuiltInEffects.Online && !effect.Started)
+                            await modules.OfflineAsync(call.Session, effect.ItemId, call.Cancellation);
+                }
                 ShipNotifications.Send(call.Session, character, changed, item => DogmaInfo.RowOf(item, statics.Type(item.TypeId)), Py.FileTimeFromUnixMs(nowUnixMs()));
                 if (modules is not null)
                 {

@@ -305,6 +305,9 @@ public sealed class DogmaWorld
         Changed();
     }
 
+    public IEnumerable<int> SystemBeaconTypeIds(long itemId) =>
+        (_buffs.GetValueOrDefault(itemId) ?? []).Where(effect => effect.Category == EffectDef.System).Select(effect => effect.Id);
+
     private void Changed()
     {
         _values.Clear();
@@ -318,6 +321,14 @@ public sealed class DogmaWorld
             return _sources;
         }
         var index = new Dictionary<int, List<Source>>();
+        void AddSource(Source source)
+        {
+            var attribute = source.Modifier.ModifiedAttributeId;
+            if (!index.TryGetValue(attribute, out var list))
+                index[attribute] = list = [];
+            list.Add(source);
+        }
+
         void Index(DogmaItem item, EffectDef effect, bool buff = false)
         {
             foreach (var modifier in effect.Modifiers)
@@ -328,11 +339,7 @@ public sealed class DogmaWorld
                 {
                     continue;
                 }
-                if (!index.TryGetValue(modifier.ModifiedAttributeId, out var list))
-                {
-                    index[modifier.ModifiedAttributeId] = list = [];
-                }
-                list.Add(new Source(item, effect, modifier, domain, buff));
+                AddSource(new Source(item, effect, modifier, domain, buff));
             }
         }
         foreach (var item in _items.Values.OrderBy(i => i.Id))
@@ -340,6 +347,21 @@ public sealed class DogmaWorld
             foreach (var effect in RunningEffects(item))
             {
                 Index(item, effect);
+            }
+        }
+        if (CharacterId != 0 && _items.TryGetValue(ShipId, out var hull))
+        {
+            var presentSkills = _items.Values.Where(item => item.OwnerId == CharacterId && item.LocationId == CharacterId)
+                .Select(item => item.TypeId).ToHashSet();
+            foreach (var (skillTypeId, effect, modifier) in _static.HullSkillScales)
+            {
+                var attribute = modifier.ModifiedAttributeId;
+                if (presentSkills.Contains(skillTypeId) || (!hull.Own.ContainsKey(attribute) && TypeAttribute(hull, attribute) is null))
+                    continue;
+
+                // Per-level hull coefficients have a level-zero source even when the pilot lacks the skill item.
+                var missingSkill = new DogmaItem(-skillTypeId, skillTypeId, CharacterId, CharacterId);
+                AddSource(new Source(missingSkill, effect, modifier with { Literal = 0 }, ShipId));
             }
         }
         foreach (var (item, effect) in _assumed)
@@ -562,7 +584,7 @@ public sealed class DogmaWorld
             }
             if (RoundedAttributes.Contains(attributeId))
             {
-                value = Math.Round(value, 2, MidpointRounding.AwayFromZero);
+                value = RoundFittingAttribute(value);
             }
             return value;
         }
@@ -570,6 +592,19 @@ public sealed class DogmaWorld
         {
             _evaluating.Remove(key);
         }
+    }
+
+    private static double RoundFittingAttribute(double value)
+    {
+        var scaled = value * 100d;
+        if (Math.Abs(scaled % 1d) == 0.5d)
+        {
+            // Scaling can turn a value just below the midpoint into an exact tie.
+            var error = Math.FusedMultiplyAdd(value, 100d, -scaled);
+            if (Math.CopySign(1d, value) * error < 0)
+                return Math.Truncate(scaled) / 100d;
+        }
+        return Math.Round(value, 2, MidpointRounding.AwayFromZero);
     }
 
     private bool PenalisedSource(Source source) =>

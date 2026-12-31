@@ -1385,7 +1385,9 @@ impl Scene {
             .clamp(0.0, 1.0);
         let short =
             match run.effect.action.as_ref().and_then(|action| action.with_charges(run.charged_this_cycle)) {
-                Some(work @ Action::Mining { family, .. }) if *family != MiningFamily::Ice => Some(work.clone()),
+                Some(work @ Action::Mining { family, .. }) if *family != MiningFamily::Ice => {
+                    Some(work.clone())
+                }
                 _ => None,
             };
         let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);

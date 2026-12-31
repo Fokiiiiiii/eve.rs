@@ -13,6 +13,40 @@ public class CommandBurstFamiliesTests
     private const long Burst = 9_988_500_000_001, Charge = 9_988_500_000_003;
     private const int Rifter = 587, MidSlot = 19;
 
+    [Fact]
+    public void A_cycle_uses_the_charge_it_fired_when_another_charge_is_now_loaded()
+    {
+        const int shieldBurstI = 42529, harmonizing = 42695, extension = 42696;
+        const int buffId = 2468, buffValue = 2469, multiplier = 2596;
+        var chargeBonus = new EffectDef(6737, "chargeBonusWarfareCharge", EffectDef.Passive,
+        [
+            new(ModifierFunc.Item, "otherID", Operation.PostAssign, buffId, buffId),
+            new(ModifierFunc.Item, "otherID", Operation.PostMul, buffValue, multiplier),
+        ]);
+        var statics = new DogmaStatic([], [chargeBonus],
+        [
+            new TypeDef(Rifter, 25, 6, new Dictionary<int, double>(), []),
+            new TypeDef(shieldBurstI, 1770, 7, new Dictionary<int, double> { [buffValue] = 1 }, []),
+            new TypeDef(harmonizing, 1769, 8, new Dictionary<int, double> { [buffId] = 10, [multiplier] = -8 }, [chargeBonus.Id]),
+            new TypeDef(extension, 1769, 8, new Dictionary<int, double> { [buffId] = 12, [multiplier] = 8 }, [chargeBonus.Id]),
+        ], buffCollections: new Dictionary<int, BuffCollection> { [10] = new(10, "Shield Harmonizing", true, []), [12] = new(12, "Shield Extension", false, []) });
+        var world = new DogmaWorld(statics, shipId: Ship);
+        world.Add(new DogmaItem(Ship, Rifter, Owner, Station));
+        world.Add(new DogmaItem(Burst, shieldBurstI, Owner, Ship, MidSlot, ItemState.Online));
+        var loaded = world.Add(new DogmaItem(Charge, extension, Owner, Ship, MidSlot));
+
+        var fired = Assert.Single(CommandBurstBuffs.Of(world, statics, Burst, harmonizing));
+        Assert.Equal((10, -8d), (fired.Collection.Id, fired.Value));
+        Assert.Same(loaded, world.Item(Charge));
+        var current = Assert.Single(CommandBurstBuffs.Of(world, statics, Burst));
+        Assert.Equal((12, 8d), (current.Collection.Id, current.Value));
+
+        world.Remove(Charge);
+        var lastRound = Assert.Single(CommandBurstBuffs.Of(world, statics, Burst, harmonizing));
+        Assert.Equal((10, -8d), (lastRound.Collection.Id, lastRound.Value));
+        Assert.Empty(CommandBurstBuffs.Of(world, statics, Burst));
+    }
+
     [PgFact]
     public async Task Every_burst_family_gives_the_buffs_of_its_charge_for_the_buff_duration_of_its_module()
     {

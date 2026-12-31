@@ -286,7 +286,7 @@ public sealed partial class SpaceSessions
         }
         if (!wasInSpace && operationId is not null)
         {
-            await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
+            await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken, enteringPublicSystem: solarSystemId);
             var shipSpec = await PilotShipSpecAsync(snapshot, cancellationToken);
             var enter = new SimEnter(sessionId, SimSceneKey.SolarSystem(solarSystemId), position is null ? EnterHow.Anchor : EnterHow.InSpace,
                 0, shipSpec, position?.ToArray(), direction?.ToArray());
@@ -372,8 +372,8 @@ public sealed partial class SpaceSessions
             moved = newlyMoved;
         }
 
-        await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
-        var spec = await PilotShipSpecAsync(snapshot, cancellationToken);
+        if (!wasInSpace)
+            await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken, enteringPublicSystem: solarSystemId);
         if (wasInSpace)
         {
             await CancelShipSelfDestructAsync(pilot!.ShipId, cancellationToken);
@@ -427,6 +427,7 @@ public sealed partial class SpaceSessions
             return null;
         }
 
+        var spec = await PilotShipSpecAsync(snapshot, cancellationToken);
         var spaceEnter = new SimEnter(sessionId, SimSceneKey.SolarSystem(solarSystemId), position is null ? EnterHow.Anchor : EnterHow.InSpace,
             0, spec, position, direction);
         var origin = snapshot.Character;

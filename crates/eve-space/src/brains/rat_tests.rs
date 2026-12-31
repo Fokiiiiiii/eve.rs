@@ -958,7 +958,11 @@ fn check_belt_rat_self_repairs(armor_effect: i32, shield_effect: i32) {
     let stopped_armor = scene.pilots[&rat].ship.health.layers_at(leave_at + 3 * SECOND).armor;
     assert_eq!(stopped_armor, after_cycle.armor, "repair continued after the combat target left");
     assert!(
-        !scene.pilots[&rat].modules.running.iter().any(|run| [armor_effect, shield_effect].contains(&run.effect.effect_id))
+        !scene.pilots[&rat]
+            .modules
+            .running
+            .iter()
+            .any(|run| [armor_effect, shield_effect].contains(&run.effect.effect_id))
     );
 
     scene.remove_npc(rat, leave_at + 3 * SECOND).unwrap();

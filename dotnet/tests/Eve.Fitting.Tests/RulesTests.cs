@@ -91,6 +91,44 @@ public class RulesTests
     }
 
     [Fact]
+    public void Losing_grid_selects_the_highest_power_consumer_and_prefers_the_higher_item_id_on_a_tie()
+    {
+        const int powerCore = 11563, extender = 3829, microwarpdrive = 434, shieldUpgrades = 3425;
+        var fittingBonuses = new[]
+        {
+            new EffectDef(627, "powerIncrease", EffectDef.Online,
+                [new(ModifierFunc.Item, "shipID", Operation.ModAdd, 11, 549)]),
+            new EffectDef(273, "shieldUpgradesPowerNeedBonusPostPercentPowerLocationShipModulesRequiringShieldUpgrades",
+                EffectDef.Passive, [new(ModifierFunc.LocationRequiredSkill, "shipID", Operation.PostPercent,
+                    BuiltInEffects.Power, 323, SkillTypeId: shieldUpgrades)]),
+        };
+        var statics = new DogmaStatic(Attributes, BuiltInEffects.Merge(fittingBonuses),
+        [
+            new TypeDef(587, 25, 6, new Dictionary<int, double> { [11] = 51.25, [48] = 130 }, []),
+            Module(powerCore, 339, 7, new Dictionary<int, double> { [549] = 12.5, [50] = 15 }, BuiltInEffects.Online, 627),
+            Module(extender, 38, 7, new Dictionary<int, double> { [30] = 28, [50] = 28, [182] = shieldUpgrades }, BuiltInEffects.Online),
+            Module(microwarpdrive, 46, 7, new Dictionary<int, double> { [30] = 15, [50] = 25 }, BuiltInEffects.Online),
+            new TypeDef(shieldUpgrades, 1209, 16, new Dictionary<int, double> { [323] = -25 }, [273]),
+        ]);
+        var world = new DogmaWorld(statics, Char, ShipId);
+        world.Add(new DogmaItem(Char, 1373, Char, ShipId));
+        world.Add(new DogmaItem(ShipId, 587, Char, Station));
+        world.Add(new DogmaItem(50, shieldUpgrades, Char, Char, 7));
+        var core = world.Add(new DogmaItem(2000, powerCore, Char, ShipId, 11, ItemState.Online));
+        world.Add(new DogmaItem(2001, extender, Char, ShipId, 19, ItemState.Online));
+        var second = world.Add(new DogmaItem(2002, extender, Char, ShipId, 20, ItemState.Online));
+        world.Add(new DogmaItem(2003, microwarpdrive, Char, ShipId, 21, ItemState.Online));
+
+        Assert.Equal(57, world.Get(ShipId, BuiltInEffects.PowerLoad));
+        Assert.Null(FittingRules.ModuleToOffline(world, ShipId));
+        world.SetState(core.Id, ItemState.Offline);
+        Assert.Same(second, FittingRules.ModuleToOffline(world, ShipId));
+        world.SetState(second.Id, ItemState.Offline);
+        Assert.Equal(36, world.Get(ShipId, BuiltInEffects.PowerLoad));
+        Assert.Null(FittingRules.ModuleToOffline(world, ShipId));
+    }
+
+    [Fact]
     public void Charge_capacity_matches_the_clients_rounding_at_binary_float_boundaries()
     {
         var module = Module(6001, 55, 7, new Dictionary<int, double> { [604] = 86, [38] = 0.6 });

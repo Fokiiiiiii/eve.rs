@@ -22,8 +22,6 @@ public sealed record Brain(IReadOnlyList<BrainEffect> Character, IReadOnlyList<B
 /// <summary>Works out the brain from the skills a character has trained and the effects the static data gives them.</summary>
 public static class BrainBuilder
 {
-    private const int SkillCategory = 16;
-
     /// <summary>The character attributes the industry skills change; their effects are listed on their own, in the order of these skills.</summary>
     private static readonly HashSet<int> IndustryAttributes = [196, 219, 385, 387, 398, 467, 1959, 2662, 2664];
 
@@ -47,7 +45,7 @@ public static class BrainBuilder
         var structure = new List<BrainEffect>();
 
         var skills = world.Items
-            .Where(i => i.OwnerId == world.CharacterId && statics.Type(i.TypeId)?.CategoryId == SkillCategory && Level(world, i) > 0)
+            .Where(i => i.OwnerId == world.CharacterId && statics.Type(i.TypeId)?.CategoryId == DogmaStatic.SkillCategory && Level(world, i) > 0)
             .ToList();
         foreach (var skill in skills)
         {
@@ -74,6 +72,12 @@ public static class BrainBuilder
                     }
                 }
             }
+        }
+        var trained = skills.Select(skill => skill.TypeId).ToHashSet();
+        foreach (var (skillTypeId, _, modifier) in statics.HullSkillScales)
+        {
+            if (!trained.Contains(skillTypeId))
+                ship.Add(new BrainEffect(skillTypeId, "M", BrainDomain.Ship, modifier.ModifiedAttributeId, (int)modifier.Operation, [], 0));
         }
         character.Sort(Compare);
         ship.Sort(Compare);

@@ -299,9 +299,7 @@ impl Scene {
     /// Recheck public belts while pilots remain nearby, separately from warp arrivals and ore seeding.
     pub(super) fn check_occupied_belts(&mut self, now: i64) -> Vec<Out> {
         const INTERVAL: i64 = 30 * TICKS_PER_SECOND;
-        if self.abyssal.is_some()
-            || self.last_occupied_belt_check.is_some_and(|last| now - last < INTERVAL)
-        {
+        if self.abyssal.is_some() || self.last_occupied_belt_check.is_some_and(|last| now - last < INTERVAL) {
             return Vec::new();
         }
         self.last_occupied_belt_check = Some(now);

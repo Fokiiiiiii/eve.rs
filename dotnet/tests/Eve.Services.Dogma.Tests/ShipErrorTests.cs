@@ -47,6 +47,14 @@ public class ShipErrorTests
     }
 
     [Fact]
+    public void A_burned_out_module_uses_the_clients_online_error_without_arguments()
+    {
+        var (name, values) = Say(new ShipRefused(ShipRefusal.ModuleTooDamagedToBeOnlined));
+        Assert.Equal("ModuleTooDamagedToBeOnlined", name);
+        Assert.Empty(values);
+    }
+
+    [Fact]
     public void Onlining_what_the_ship_cannot_carry_returns_the_client_user_error_and_all_capacity_values()
     {
         foreach (var (reason, fitError, name, require, remaining, total) in new[]
@@ -73,6 +81,17 @@ public class ShipErrorTests
         var failure = FitFailure.Of(FitError.SkillRequired, ("skillTypeID", Skill), ("requiredLevel", 3), ("currentLevel", 1));
         var (name, values) = Say(new ShipRefused(ShipRefusal.CannotFit, failure, Module, Ship));
         Assert.Equal("FittingHasSkillPrerequisites", name);
+        Assert.Equal(new PyStr("Gunnery : Level 3"), values["requiredSkills"]);
+        Assert.Equal(new PyInt(Module), values["item"]);
+        Assert.Equal(new PyInt(1), values["skillCount"]);
+    }
+
+    [Fact]
+    public void Onlining_without_a_required_skill_uses_the_online_prerequisite_error()
+    {
+        var failure = FitFailure.Of(FitError.SkillRequired, ("skillTypeID", Skill), ("requiredLevel", 3), ("currentLevel", 1));
+        var (name, values) = Say(new ShipRefused(ShipRefusal.SkillRequired, failure, Module, Ship));
+        Assert.Equal("OnlineHasSkillPrerequisites", name);
         Assert.Equal(new PyStr("Gunnery : Level 3"), values["requiredSkills"]);
         Assert.Equal(new PyInt(Module), values["item"]);
         Assert.Equal(new PyInt(1), values["skillCount"]);

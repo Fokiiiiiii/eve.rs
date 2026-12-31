@@ -59,6 +59,47 @@ public class BrainTests
         Assert.Empty(brain.Structure);
     }
 
+    [Theory]
+    [InlineData(null, 4300, 0)]
+    [InlineData(0, 4300, 0)]
+    [InlineData(4, 6020, 40)]
+    public void Rifter_falloff_uses_the_effective_frigate_level(int? level, double expectedFalloff, double expectedHullBonus)
+    {
+        const int rifter = 587, autocannon = 484, frigateSkill = 3329, projectileSkill = 3302;
+        const int hullBonus = 587, falloff = 158, gunId = 3, skillId = 100;
+        var scale = new EffectDef(762, "minmatarFrigateSkillLevelPreMulShipBonusMF2Ship", EffectDef.Passive,
+            [Mod(ModifierFunc.Item, "shipID", Operation.PreMul, hullBonus, DogmaWorld.SkillLevel)]);
+        var bonus = new EffectDef(5779, "shipBonusSPTFalloffMF2", EffectDef.Passive,
+            [Mod(ModifierFunc.LocationRequiredSkill, "shipID", Operation.PostPercent, falloff, hullBonus, skill: projectileSkill)]);
+        var statics = new DogmaStatic(Attributes, [scale, bonus],
+        [
+            new TypeDef(rifter, 25, 6, new Dictionary<int, double> { [hullBonus] = 10 }, [bonus.Id]),
+            new TypeDef(autocannon, 55, 7, new Dictionary<int, double> { [falloff] = 4300, [182] = projectileSkill }, []),
+            new TypeDef(frigateSkill, 257, 16, new Dictionary<int, double>(), [scale.Id]),
+            new TypeDef(ShipType, 25, 6, new Dictionary<int, double>(), []),
+        ]);
+        var world = new DogmaWorld(statics, Char, Ship);
+        world.Add(new DogmaItem(Char, CharType, Char, Ship));
+        world.Add(new DogmaItem(Ship, rifter, Char, 0));
+        world.Add(new DogmaItem(gunId, autocannon, Char, Ship));
+        if (level is { } value)
+        {
+            world.Add(new DogmaItem(skillId, frigateSkill, Char, Char));
+            world.SetValue(skillId, DogmaWorld.SkillLevel, value);
+        }
+
+        Assert.Equal(expectedFalloff, world.Get(gunId, falloff));
+        var brain = Assert.Single(BrainBuilder.Build(world, statics).Ship);
+        Assert.Equal((frigateSkill, "M", hullBonus, (int)Operation.PreMul, (double)(level ?? 0)),
+            (brain.SkillTypeId, brain.ModifierType, brain.TargetAttributeId, brain.Operation, brain.Value));
+        Assert.Equal(expectedHullBonus, world.Get(Ship, hullBonus));
+
+        // A preview can select another hull without gaining a new Dogma attribute from an absent skill.
+        world.Add(new DogmaItem(Ship, ShipType, Char, 0));
+        if (level is null)
+            Assert.DoesNotContain(hullBonus, world.Attributes(Ship).Keys);
+    }
+
     [Fact]
     public void A_skill_that_is_not_trained_or_belongs_to_someone_else_adds_nothing()
     {

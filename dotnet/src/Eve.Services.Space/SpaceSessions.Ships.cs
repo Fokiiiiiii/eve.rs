@@ -84,11 +84,11 @@ public sealed partial class SpaceSessions
         {
             throw Notify(incomplete);
         }
-        await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
+        var systemId = snapshot.Character.SolarSystemId;
+        await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken, enteringPublicSystem: systemId);
         // a ship comes out of its station with its shield and capacitor full; what it has lost of its armor and hull it keeps (the reference's)
         var spec = await PilotShipSpecAsync(snapshot, cancellationToken);
         spec = spec with { Condition = (spec.Condition ?? SimCondition.Full) with { ShieldCharge = 1, Charge = 1 } };
-        var systemId = snapshot.Character.SolarSystemId;
         var sessionId = (ulong)session.SessionId;
         Pilot? pilot = null;
         var naturalBeltsPrepared = false;

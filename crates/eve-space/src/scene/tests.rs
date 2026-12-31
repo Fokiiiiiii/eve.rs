@@ -2947,9 +2947,9 @@ fn a_warp_to_what_lies_by_belts_arrives_at_the_nearest_of_them() {
 #[test]
 fn occupied_belts_are_checked_every_thirty_seconds_once_per_belt() {
     let mut scene = scene_with_belts();
-    assert!(!scene.poll(NOON).iter().any(|out| matches!(out, Out::ServiceNotify {
-        method: "BeltOccupied", ..
-    })));
+    assert!(
+        !scene.poll(NOON).iter().any(|out| matches!(out, Out::ServiceNotify { method: "BeltOccupied", .. }))
+    );
     let position = [20_050_000.0, 0.0, 0.0];
     for session in [SESSION + 1, SESSION + 2] {
         let mut ship = spec();
@@ -2959,7 +2959,9 @@ fn occupied_belts_are_checked_every_thirty_seconds_once_per_belt() {
         scene.enter_in_space(session, ship, position, [1.0, 0.0, 0.0], NOON).unwrap();
     }
     let checks = |scene: &mut Scene, elapsed| {
-        scene.poll(NOON + seconds(elapsed)).into_iter()
+        scene
+            .poll(NOON + seconds(elapsed))
+            .into_iter()
             .filter_map(|out| match out {
                 Out::ServiceNotify { session, service: "npc", method: "BeltOccupied", args } => {
                     Some((session, args[2].clone()))

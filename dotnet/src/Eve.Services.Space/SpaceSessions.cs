@@ -1065,7 +1065,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
         await DetachCombatLogoffShipForEntryAsync(state, cancellationToken).ConfigureAwait(false);
         var systemId = state.SolarSystemId;
-        await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
+        await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken, enteringPublicSystem: systemId);
         var ship = await PilotShipSpecAsync(snapshot, cancellationToken);
         string? refusal;
         try

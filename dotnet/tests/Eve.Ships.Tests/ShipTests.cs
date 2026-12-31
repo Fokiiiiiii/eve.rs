@@ -42,6 +42,43 @@ public class ShipTests
     }
 
     [PgFact]
+    public async Task Unfitting_a_grid_upgrade_offlines_the_largest_remaining_load_in_the_same_transaction()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync(shipTypeId: 587);
+        const int microAuxiliaryPowerCore = 11563, armorPlate = 11297, shieldExtender = 3829;
+        const int gridOutput = 11;
+        await rig.SetSkillAsync(c.CharacterId, 3413, 4);
+        await rig.SetSkillAsync(c.CharacterId, 3418, 2);
+        await rig.SetSkillAsync(c.CharacterId, 3394, 2);
+        await rig.SetSkillAsync(c.CharacterId, 3425, 1);
+        var core = await FitOnlineAsync(microAuxiliaryPowerCore);
+        var plate = await FitOnlineAsync(armorPlate);
+        var extender = await FitOnlineAsync(shieldExtender);
+        var before = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(c.CharacterId));
+        Assert.Equal(61.2, before.World.Get(c.ShipId, gridOutput));
+        Assert.Equal(56.6, before.World.Get(c.ShipId, BuiltInEffects.PowerLoad));
+
+        var result = Changed(await rig.Ships.MoveAsync(c.CharacterId, core, c.ShipId, Rig.Station, ItemFlags.Hangar, null));
+
+        Assert.Equal([core, plate], result.Events.OfType<EffectChanged>()
+            .Where(effect => effect.EffectId == BuiltInEffects.Online && !effect.Started).Select(effect => effect.ItemId));
+        var after = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(c.CharacterId));
+        Assert.Equal(ItemState.Offline, after.StateOf(plate));
+        Assert.Equal(ItemState.Online, after.StateOf(extender));
+        Assert.Equal(49.2, after.World.Get(c.ShipId, gridOutput));
+        Assert.Equal(26.6, after.World.Get(c.ShipId, BuiltInEffects.PowerLoad));
+
+        async Task<long> FitOnlineAsync(int type)
+        {
+            var module = await rig.GiveAsync(c.CharacterId, type);
+            Changed(await rig.Ships.MoveAsync(c.CharacterId, module, Rig.Station, c.ShipId, null, null));
+            Changed(await rig.Ships.SetOnlineAsync(c.CharacterId, c.ShipId, module, online: true));
+            return module;
+        }
+    }
+
+    [PgFact]
     public async Task Cargo_capacity_modules_cannot_be_offlined_or_unfitted_past_the_hold_limit()
     {
         await using var rig = await Rig.CreateAsync(staticFixtures: Rig.WithShipFixtures);
@@ -318,6 +355,73 @@ public class ShipTests
         Assert.NotNull((await rig.Ships.UndockAsync(character.CharacterId)).Moved);
         Assert.IsType<NothingHappened>(await rig.Ships.MoveAsync(character.CharacterId, split.ItemId, inactive, character.ShipId, 5, null));
         Assert.Equal(inactive, (await rig.Items.GetAsync(split.ItemId))!.LocationId);
+    }
+
+    [PgFact]
+    public async Task Offlining_a_power_core_takes_the_largest_consumer_offline_until_the_fit_is_legal()
+    {
+        const int rifter = 587, coreType = 11563, extender = 3829, microwarpdrive = 434;
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync(shipTypeId: rifter);
+        await rig.SetSkillAsync(c.CharacterId, 3413, 5); // Power Grid Management
+        await rig.SetSkillAsync(c.CharacterId, 3425, 5); // Shield Upgrades
+
+        var core = await rig.GiveAsync(c.CharacterId, coreType, location: c.ShipId, flag: 11);
+        var first = await rig.GiveAsync(c.CharacterId, extender, location: c.ShipId, flag: 19);
+        var second = await rig.GiveAsync(c.CharacterId, extender, location: c.ShipId, flag: 20);
+        var drive = await rig.GiveAsync(c.CharacterId, microwarpdrive, location: c.ShipId, flag: 21);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            foreach (var id in new[] { core, first, second, drive })
+                await rig.Modules.SetAsync(connection, transaction, id, ItemState.Online);
+            await transaction.CommitAsync();
+        }
+
+        var before = (await rig.Ships.LoadAsync(c.CharacterId))!;
+        Assert.Equal(63.75, before.World.Get(c.ShipId, 11), 9);
+        Assert.Equal(57, before.World.Get(c.ShipId, BuiltInEffects.PowerLoad), 9);
+        var changed = Changed(await rig.Ships.SetOnlineAsync(c.CharacterId, c.ShipId, core, online: false));
+        Assert.Equal([core, second], changed.Events.OfType<EffectChanged>().Where(effect => !effect.Started).Select(effect => effect.ItemId));
+        var after = (await rig.Ships.LoadAsync(c.CharacterId))!;
+        Assert.Equal(51.25, after.World.Get(c.ShipId, 11), 9);
+        Assert.Equal(36, after.World.Get(c.ShipId, BuiltInEffects.PowerLoad), 9);
+        Assert.Equal(ItemState.Offline, after.StateOf(core));
+        Assert.Equal(ItemState.Offline, after.StateOf(second));
+        Assert.Equal(ItemState.Online, after.StateOf(first));
+        Assert.Equal(ItemState.Online, after.StateOf(drive));
+    }
+
+    [PgFact]
+    public async Task Online_near_an_authorized_fitting_depot_does_not_spend_capacitor()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync();
+        var afterburner = c.ShipId + 1;
+        Changed(await rig.Ships.SetOnlineAsync(c.CharacterId, c.ShipId, afterburner, online: false));
+        Assert.NotNull((await rig.Ships.UndockAsync(c.CharacterId)).Moved);
+        var condition = ShipCondition.Full with { Charge = 0.9 };
+        await rig.Modules.SetShipConditionAsync(c.ShipId, condition);
+        var revision = await rig.Ships.ShipConditionRevisionAsync(c.ShipId);
+
+        var outside = Assert.IsType<ShipRefused>(await rig.Ships.SetOnlineAsync(c.CharacterId, c.ShipId, afterburner, online: true,
+            inSpaceCondition: condition, inSpaceConditionRevision: revision));
+        Assert.Equal(ShipRefusal.NotEnoughCapacitor, outside.Reason);
+
+        var fittings = 0;
+        rig.Ships.LockFittingDepotAsync = (_, _, ship, _, _) =>
+        {
+            Assert.Equal(c.ShipId, ship.Id);
+            fittings++;
+            return Task.FromResult<Item?>(new Item(c.ShipId + 100, 33474, c.CharacterId, ship.LocationId, CharacterShips.InSpaceFlag, 1, true, null));
+        };
+
+        var inside = Changed(await rig.Ships.SetOnlineAsync(c.CharacterId, c.ShipId, afterburner, online: true,
+            inSpaceCondition: condition, inSpaceConditionRevision: revision));
+        Assert.Equal(1, fittings);
+        Assert.DoesNotContain(inside.Events.OfType<AttributeChanged>(), change => change.AttributeId == CharacterShips.CapacitorChargeAttribute);
+        Assert.Equal(condition, await rig.Modules.ShipConditionAsync(c.ShipId));
+        Assert.Equal(ItemState.Online, (await rig.Modules.StatesAsync([afterburner]))[afterburner]);
     }
 
     [PgFact]

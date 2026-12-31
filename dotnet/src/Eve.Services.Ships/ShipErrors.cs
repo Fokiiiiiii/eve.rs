@@ -35,6 +35,8 @@ public static class ShipErrors
         {
             case ShipRefusal.NotFitted:
                 return MachoErrors.ThrowUserError("DeniedShipChanged");
+            case ShipRefusal.ModuleTooDamagedToBeOnlined:
+                return MachoErrors.ThrowUserError("ModuleTooDamagedToBeOnlined");
             case ShipRefusal.NotEnoughCpu:
                 return OnlineError("NotEnoughCpu");
             case ShipRefusal.NotEnoughPower:
@@ -92,7 +94,7 @@ public static class ShipErrors
                         return $"{skillName} : Level {requirement.RequiredLevel.ToString(CultureInfo.InvariantCulture)}";
                     }).ToArray();
                     return MachoErrors.ThrowUserError(
-                        "FittingHasSkillPrerequisites",
+                        refused.Reason == ShipRefusal.SkillRequired ? "OnlineHasSkillPrerequisites" : "FittingHasSkillPrerequisites",
                         ("requiredSkills", new PyStr(string.Join(", ", names))),
                         ("item", new PyInt(refused.ModuleTypeId)),
                         ("skillCount", new PyInt(names.Length)));

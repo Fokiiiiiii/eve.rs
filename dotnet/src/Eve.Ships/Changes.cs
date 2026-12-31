@@ -67,6 +67,9 @@ public enum ShipRefusal
 
     /// <summary>A charge cannot be unloaded directly into a ship's fitting slot.</summary>
     CannotMoveChargesBetweenModules,
+
+    /// <summary>The module has no remaining hit points.</summary>
+    ModuleTooDamagedToBeOnlined,
 }
 
 public abstract record ShipOutcome;

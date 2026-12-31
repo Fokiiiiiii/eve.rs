@@ -96,6 +96,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     private readonly Func<long, long, int, FighterHostResolver>? _structureRecoveryOf;
     private readonly Func<long, ClientSession?>? _sessionOfStructure;
     private readonly TimeProvider _timeProvider;
+    private readonly Func<ClientSession, ShipSnapshot, CancellationToken, Task>? _prepareFlightDogma;
     private readonly ConcurrentDictionary<long, Launched> _launched = new();
     private readonly ConcurrentDictionary<long, Launched> _recalling = new();
     private readonly SemaphoreSlim _structureRebuildGate = new(1);
@@ -123,7 +124,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         Func<int, double?>? securityOf = null, Action<ClientSession>? requireMoveSettled = null,
         Func<long, ClientSession?>? sessionOfCharacter = null, TimeProvider? timeProvider = null,
         Func<ClientSession, FighterHostResolver?>? structureHostOf = null,
-        Func<long, long, int, FighterHostResolver>? structureRecoveryOf = null, Func<long, ClientSession?>? sessionOfStructure = null)
+        Func<long, long, int, FighterHostResolver>? structureRecoveryOf = null, Func<long, ClientSession?>? sessionOfStructure = null,
+        Func<ClientSession, ShipSnapshot, CancellationToken, Task>? prepareFlightDogma = null)
     {
         _sim = sim;
         _timerToken = _timers.Token;
@@ -138,6 +140,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         _structureHostOf = structureHostOf;
         _structureRecoveryOf = structureRecoveryOf;
         _sessionOfStructure = sessionOfStructure;
+        _prepareFlightDogma = prepareFlightDogma;
         if (_sim is not null)
         {
             _sim.Received += OnReceived;
@@ -339,18 +342,24 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     /// with what it did: nothing when it started, else the reason as a user error. The notice that it is running is queued after the answer.
     /// </summary>
     public ValueTask<PyValue> CmdActivateAbilitySlotsAsync(ServiceCall call) =>
-        WithFighterControlAsync(call, (session, characterId) => ActivateAbilitySlotsAsync(call, session, characterId));
+        WithFighterControlAsync(call, (session, characterId, host) => ActivateAbilitySlotsAsync(call, session, characterId, host));
 
-    private async ValueTask<PyValue> ActivateAbilitySlotsAsync(ServiceCall call, ClientSession session, long characterId)
+    private async ValueTask<PyValue> ActivateAbilitySlotsAsync(ServiceCall call, ClientSession session, long characterId, FighterHost? host)
     {
         var slot = (int)IdOf(call.Arg(1));
         // a point-targeted ability (a LaunchBomb) names a point, any other names a target (the client's ActivateAbilitySlotsAtPoint and OnTarget)
         var point = PointOf(call.Arg(2));
         var target = point is null ? IdOf(call.Arg(2)) : 0;
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
-        foreach (var id in IdsOf(call.Arg(0)))
+        var ids = IdsOf(call.Arg(0)).ToArray();
+        if (ids.Length == 0)
+            return new PyDict(entries);
+        var snapshot = host?.Snapshot ?? await _ships.LoadAsync(characterId, call.Cancellation);
+        if (host is null && snapshot is not null && _prepareFlightDogma is not null)
+            await _prepareFlightDogma(session, snapshot, call.Cancellation);
+        foreach (var id in ids)
         {
-            var refusal = await ActivateAbilityAsync(session, characterId, id, slot, target, point, call.Cancellation);
+            var refusal = await ActivateAbilityAsync(session, characterId, id, slot, target, point, snapshot, call.Cancellation);
             entries.Add(new(InventoryWire.Id(id), refusal is null ? PyNone.Instance : MachoErrors.UserErrorPayload(refusal)));
         }
         return new PyDict(entries);
@@ -358,7 +367,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
 
     /// <summary>Stops an ability slot that is running on each squadron the pilot names; the notice that it stopped is queued after the answer.</summary>
     public ValueTask<PyValue> CmdDeactivateAbilitySlotsAsync(ServiceCall call) =>
-        WithFighterControlAsync(call, (session, characterId) => DeactivateAbilitySlotsAsync(call, session, characterId));
+        WithFighterControlAsync(call, (session, characterId, _) => DeactivateAbilitySlotsAsync(call, session, characterId));
 
     private async ValueTask<PyValue> DeactivateAbilitySlotsAsync(ServiceCall call, ClientSession session, long characterId)
     {
@@ -377,18 +386,19 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     private static long ModuleIdOf(long fighterId, int slot) => fighterId * 8 + slot;
 
     private Task<string?> ActivateAbilityAsync(ClientSession session, long characterId, long fighterId, int slot, long target, double[]? point,
-        CancellationToken cancellationToken) => WithFighterGateAsync(fighterId,
-            () => ActivateAbilityCoreAsync(session, characterId, fighterId, slot, target, point, cancellationToken), cancellationToken);
+        ShipSnapshot? snapshot, CancellationToken cancellationToken) => WithFighterGateAsync(fighterId,
+            () => ActivateAbilityCoreAsync(session, characterId, fighterId, slot, target, point, snapshot, cancellationToken), cancellationToken);
 
     private async Task<string?> ActivateAbilityCoreAsync(ClientSession session, long characterId, long fighterId, int slot, long target, double[]? point,
-        CancellationToken cancellationToken)
+        ShipSnapshot? snapshot, CancellationToken cancellationToken)
     {
         if (_sim is null)
         {
             return NoSimulationText;
         }
         if (!_launched.TryGetValue(fighterId, out var squadron) || squadron.CharacterId != characterId || squadron.ShipId != ShipOf(session)
-            || squadron.IsStructure && !ReferenceEquals(squadron.Pilot, session) || squadron.SquadronSession is not { } squadronSession)
+            || squadron.IsStructure && !ReferenceEquals(squadron.Pilot, session) || squadron.SquadronSession is not { } squadronSession
+            || snapshot is null || snapshot.Ship.Id != squadron.ShipId)
         {
             return NotInSpaceText;
         }
@@ -420,7 +430,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             return null;
         }
         var members = _sizes.GetValueOrDefault(fighterId, 1);
-        var (effect, reason) = FighterAbilityEffects.Build(FighterAbilityEffects.EffectNameOf(ability.EffectFamily), type, _statics,
+        var effectiveType = FighterTypeOf(snapshot, fighterId, type);
+        var (effect, reason) = FighterAbilityEffects.Build(FighterAbilityEffects.EffectNameOf(ability.EffectFamily), effectiveType, _statics,
             ModuleIdOf(fighterId, slot), target, members, entry.CooldownSeconds, point, bomb);
         if (effect is null)
         {
@@ -957,6 +968,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             return NoShipText;
         }
 
+        if (structure is null && _prepareFlightDogma is not null)
+            await _prepareFlightDogma(session, snapshot, CancellationToken.None);
         var character = snapshot.Character;
         // the squadron's health is that of all its members together: each member is as tough as one ship of the type (the simulation loses a member as
         // its points run out, and tells the size)
@@ -1264,6 +1277,8 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         var members = SquadronMembers(squadron, type);
         var state = FighterFlightState.Read(squadron.CustomInfo);
         var controlled = state is { Abandoned: false } && state.Ship == shipId;
+        if (controlled && structure is null && _prepareFlightDogma is not null)
+            await _prepareFlightDogma(session, snapshot, CancellationToken.None);
         var hull = FighterHull(snapshot, squadron, type, members, controlled);
         var tube = state?.Tube ?? 0;
         var launching = new Launched(
@@ -1315,13 +1330,16 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         }
     }
 
+    internal static TypeDef FighterTypeOf(ShipSnapshot snapshot, long fighterId, TypeDef type)
+    {
+        snapshot.World.Add(new DogmaItem(fighterId, type.TypeId, snapshot.Character.Id, snapshot.Ship.Id, CharacterShips.FighterBayFlag));
+        return type with { Attributes = snapshot.World.Attributes(fighterId) };
+    }
+
     internal static SimShip FighterHull(ShipSnapshot snapshot, Item squadron, TypeDef type, int members, bool controlled = true)
     {
         if (controlled)
-        {
-            snapshot.World.Add(ItemDogma.Of(squadron, snapshot.Character.Id, snapshot.Ship.Id, CharacterShips.FighterBayFlag));
-            type = type with { Attributes = snapshot.World.Attributes(squadron.Id) };
-        }
+            type = FighterTypeOf(snapshot, squadron.Id, type);
         var character = snapshot.Character;
         var hull = SimShips.OfType(squadron.Id, type) with
         {
@@ -1621,13 +1639,13 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         return (call.Session, characterId, shipId);
     }
 
-    private async ValueTask<PyValue> WithFighterControlAsync(ServiceCall call, Func<ClientSession, long, ValueTask<PyValue>> order)
+    private async ValueTask<PyValue> WithFighterControlAsync(ServiceCall call, Func<ClientSession, long, FighterHost?, ValueTask<PyValue>> order)
     {
         var (session, characterId, _) = Pilot(call);
         if (_structureHostOf?.Invoke(session) is not { } resolve)
-            return await order(session, characterId);
+            return await order(session, characterId, null);
         return await _ships.WithFighterHostAsync(resolve, host => host is null
-            ? throw MachoErrors.ThrowUserError(NoShipText) : order(session, characterId), call.Cancellation);
+            ? throw MachoErrors.ThrowUserError(NoShipText) : order(session, characterId, host), call.Cancellation);
     }
 
     private async ValueTask<long> FighterOwnerAsync(ClientSession session, long characterId, CancellationToken cancellationToken) =>

@@ -45,6 +45,37 @@ public class EngineTests
     }
 
     [Fact]
+    public void Fitting_resources_round_the_actual_binary_value_to_hundredths()
+    {
+        const int rifter = 587, cpuManagement = 3426, cpuImplant = 13216;
+        const int cpuOutput = 48, cpuOutputBonus = 424;
+        var level = new EffectDef(368, "gallenteFrigateSkillBoostCpuOutputBonus", EffectDef.Passive,
+            [Mod(ModifierFunc.Item, "itemID", Operation.PreMul, cpuOutputBonus, DogmaWorld.SkillLevel)]);
+        var output = new EffectDef(397, "electronicsCpuOutputBonusPostPercentCpuOutputLocationShipGroupComputer", EffectDef.Passive,
+            [Mod(ModifierFunc.Item, "shipID", Operation.PostPercent, cpuOutput, cpuOutputBonus)]);
+        var statics = new DogmaStatic(Attributes, [level, output],
+        [
+            new TypeDef(rifter, 25, 6, new Dictionary<int, double> { [cpuOutput] = 130 }, []),
+            new TypeDef(cpuManagement, 1216, 16, new Dictionary<int, double> { [cpuOutputBonus] = 5 }, [level.Id, output.Id]),
+            new TypeDef(cpuImplant, 741, 20, new Dictionary<int, double> { [cpuOutputBonus] = 3 }, [output.Id]),
+        ]);
+        var world = new DogmaWorld(statics, Char, Ship);
+        world.Add(new DogmaItem(Char, 1373, Char, Ship));
+        world.Add(new DogmaItem(Ship, rifter, Char, 0));
+        world.Add(new DogmaItem(Skill, cpuManagement, Char, Char));
+        world.SetValue(Skill, DogmaWorld.SkillLevel, 1);
+        Assert.Equal(136.5, world.Get(Ship, cpuOutput));
+        world.Add(new DogmaItem(Implant, cpuImplant, Char, Char));
+
+        // 130 * 105 / 100 * 103 / 100 is represented just below 140.595.
+        Assert.Equal(140.59, world.Get(Ship, cpuOutput));
+
+        // An exactly representable halfway value still rounds away from zero.
+        world.SetValue(Ship, BuiltInEffects.PowerLoad, 62.125);
+        Assert.Equal(62.13, world.Get(Ship, BuiltInEffects.PowerLoad));
+    }
+
+    [Fact]
     public void An_attribute_without_modifiers_is_its_base_value()
     {
         var world = Fit(Operation.ModAdd, 1, 0);

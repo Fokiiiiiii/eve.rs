@@ -53,13 +53,31 @@ public static class CommandBurstBuffs
     /// <summary>The buffs of a burst module: each collection its charge names, with the value the burst gives it. An unknown collection, or a zero value, is not a buff.</summary>
     public static IReadOnlyList<(BuffCollection Collection, double Value)> Of(DogmaWorld world, DogmaStatic statics, long moduleId, int chargeTypeId = 0)
     {
-        if (chargeTypeId > 0 && world.Item(moduleId) is { } module
-            && !world.Items.Any(item => item.LocationId == module.LocationId && item.FlagId == module.FlagId && item.Id != moduleId))
+        if (chargeTypeId <= 0 || world.Item(moduleId) is not { } module)
+            return ReadBuffs(world, statics, moduleId);
+
+        var loaded = world.Partner(module);
+        if (loaded?.TypeId == chargeTypeId)
+            return ReadBuffs(world, statics, moduleId);
+
+        // The cycle may have spent the last round or the pilot may have reloaded before settlement.
+        if (loaded is not null)
+            world.Remove(loaded.Id);
+        var fired = world.Add(new DogmaItem(-Math.Abs(moduleId), chargeTypeId, module.OwnerId, module.LocationId, module.FlagId));
+        try
         {
-            // A burst cycle can consume its final round before Host loads the settlement snapshot. Add its SDE charge in this local world so effect 6737
-            // derives the same module buff profile and existing Dogma modifiers (skills, hulls, and subsystems) still take part.
-            world.Add(new DogmaItem(-Math.Abs(moduleId), chargeTypeId, module.OwnerId, module.LocationId, module.FlagId));
+            return ReadBuffs(world, statics, moduleId);
         }
+        finally
+        {
+            world.Remove(fired.Id);
+            if (loaded is not null)
+                world.Add(loaded);
+        }
+    }
+
+    private static IReadOnlyList<(BuffCollection Collection, double Value)> ReadBuffs(DogmaWorld world, DogmaStatic statics, long moduleId)
+    {
         var buffs = new List<(BuffCollection, double)>();
         for (var slot = 0; slot < BuffIds.Length; slot++)
         {

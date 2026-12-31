@@ -21,18 +21,22 @@ public sealed partial class SpaceSessions
         {
             return snapshot;
         }
-        await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
+        if (_pilots.TryGetValue((ulong)session.SessionId, out var pilot) && !IsStructureObserver(session)
+            && pilot.CharacterId == snapshot.Character.Id && pilot.ShipId == snapshot.Ship.Id)
+            await ApplyFlownShipDogmaAsync(pilot, snapshot, cancellationToken);
+        else
+            await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
         return snapshot;
     }
 
     /// <summary>The ship's world carries its buffs: the ones a restart dropped are restored from the record first, then the world is synced with them.</summary>
-    internal async Task SyncBuffsAsync(Eve.Dogma.DogmaWorld world, long shipId, CancellationToken cancellationToken)
+    internal async Task SyncBuffsAsync(Eve.Dogma.DogmaWorld world, long shipId, CancellationToken cancellationToken, int? enteringPublicSystem = null)
     {
         var now = _nowUnixMs();
         await RestoreBuffsAsync(shipId, now, cancellationToken);
 
         var effects = new List<Eve.Dogma.EffectDef>(Buffs.EffectsOf(shipId, now));
-        effects.AddRange(EnvironmentOf(shipId));
+        effects.AddRange(enteringPublicSystem is { } systemId ? SystemEnvironment?.Invoke(systemId) ?? [] : EnvironmentOf(shipId));
         world.SetBuffs(shipId, effects);
     }
 

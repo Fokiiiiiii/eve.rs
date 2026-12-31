@@ -468,7 +468,7 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.StargateTraversed += (character, _, _) => _ = dailyGoals.RecordAsync(character, DailyGoals.GoalActivity.Jump);
         }
         characterEntryHooks.Add(mapTelemetry);
-        characterEntryHooks.Add(new SkillsLoginHook(training, skillCatalog, characterSessions, announcer, now));
+        characterEntryHooks.Add(new SkillsLoginHook(training, skillCatalog, characters, characterSessions, announcer, now));
         characterEntryHooks.Add(MilestoneManager);
         characterEntryHooks.Add(corporationLogin);
         var fleetLifecycle = new FleetObjectService(fleetStore, now, sessionForCharacter: FleetSessionForCharacter);

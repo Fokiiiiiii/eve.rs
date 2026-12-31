@@ -60,6 +60,25 @@ public sealed class NotificationPayloadHostTests
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(90_000_123)]
+    public async Task Final_blow_structure_notices_use_none_for_the_victim_character(int? victimId)
+    {
+        var data = new JsonObject
+        {
+            ["killMailID"] = 81,
+            ["killMailHash"] = "test-report",
+            ["victimShipTypeID"] = 35_832,
+            ["victimID"] = JsonValue.Create(victimId),
+        };
+        PyValue expected = victimId is > 0 ? new PyInt(victimId.Value) : PyNone.Instance;
+
+        Assert.Equal(expected, Field(NotificationMgrService.ToWireData(141, data), new PyStr("victimID")));
+        Assert.Equal(expected, Field(await ReadDataAsync(Box(141, data)), new PyStr("victimID")));
+    }
+
+    [Theory]
     [InlineData(202)]
     [InlineData(204)]
     [InlineData(205)]
@@ -205,6 +224,28 @@ public sealed class NotificationPayloadHostTests
         after["systems"]!["30000001"]!["allianceID"] = 92;
         after["systems"]!["30000001"]!["corporationID"] = 82;
         Assert.Equal(new WarSovereigntyEvents.ClaimLost(30_000_001, 81, 91), Assert.Single(WarSovereigntyEvents.LostClaims(before, after)));
+    }
+
+    [Fact]
+    public async Task Previously_saved_lease_expiration_is_in_the_bills_group()
+    {
+        var box = Box(50, new JsonObject { ["stationID"] = 60_000_001 });
+        box["byID"]!["1"]!["groupID"] = 3;
+        var service = new NotificationMgrService((_, _) => ValueTask.FromResult<JsonObject?>(box), () => ClockMs);
+        var session = new ClientSession { CharacterId = RecipientId };
+
+        var bills = await ReadGroup(2);
+        var notification = Assert.IsType<PyObject>(Assert.Single(bills.Items));
+        Assert.Equal(new PyInt(50), Field(notification.Args, new PyStr("typeID")));
+        Assert.Empty((await ReadGroup(3)).Items);
+
+        async Task<PyList> ReadGroup(int groupId) =>
+            Assert.IsType<PyList>(await service.CallAsync(new ServiceCall
+            {
+                Method = "GetByGroupID",
+                Session = session,
+                Args = [new PyInt(groupId)],
+            }));
     }
 
     private static void AssertLocations(PyValue data)

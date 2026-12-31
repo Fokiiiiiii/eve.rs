@@ -140,12 +140,15 @@ public partial class HostServerTests
         var notificationPacket = MachoPacket.Decode(notificationValue)!;
         Assert.True(written);
         Assert.Equal(MachoMessage.Notification, notificationPacket.Type);
-        Assert.Equal("achievementTrackerMgr", notificationPacket.Dest.Service);
+        Assert.Equal(AddressKind.Broadcast, notificationPacket.Dest.Kind);
+        Assert.Equal("OnAchievementsReset", notificationPacket.Dest.BroadcastId);
+        Assert.Equal("clientID", notificationPacket.Dest.IdType);
         var notificationEnvelope = Assert.IsType<PyTuple>(notificationPacket.Payload).Items;
         var notificationCall = Assert.IsType<PyTuple>(MarshalCodec.Decode(
             Assert.IsType<PyBuffer>(Assert.IsType<PyTuple>(notificationEnvelope[0]).Items[1]).Value)).Items;
-        Assert.Equal("OnAchievementsReset", WireText(notificationCall[1]));
-        Assert.Empty(Assert.IsType<PyTuple>(notificationCall[2]).Items);
+        var broadcast = Assert.IsType<PyTuple>(notificationCall[1]);
+        Assert.Equal(new PyInt(1), broadcast.Items[0]);
+        Assert.Empty(Assert.IsType<PyTuple>(broadcast.Items[1]).Items);
 
         var response = Assert.IsType<Send>(await front.ReceiveAsync());
         var responseValue = MarshalCodec.Decode(response.Payload);

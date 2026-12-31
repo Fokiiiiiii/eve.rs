@@ -174,7 +174,7 @@ public sealed class AchievementTrackerMgrService(
             if (writeState is null)
                 throw MachoErrors.ThrowUserError("ACHIEVEMENT_RESET_UNAVAILABLE");
             await writeState(characterId, new PyDict([]), new PyDict([]), call.Cancellation);
-            call.Session.SendServiceNotification("achievementTrackerMgr", "OnAchievementsReset", []);
+            call.Session.SendNotification("OnAchievementsReset", "clientID");
             return PyNone.Instance;
         }
 

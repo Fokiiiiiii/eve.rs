@@ -1,5 +1,8 @@
 # Notification	Client argument count	Client handler (eve-logic path and line)
 DoDestinyUpdate	2-4,2-3	eve/client/script/parklife/recorder.py:72 (registered at 15); eve/client/script/remote/michelle.py:483 (registered at 74)
+DoSimClockRebase	1	eve/client/script/remote/michelle.py:700 (registered at 80); one pair of FILETIME values
+FailLockTarget	1	eve/client/script/parklife/targetMgr.py:1287 (exported by target at 36); service-addressed target ID
+InvalidateCachedMethodCall	2+	carbon/common/script/net/objectCaching.py:223 (exported at 29); service, method and cache-key arguments
 OnAbyssalContentFinished	2	abyss/client/abyssal_service.py:177 (registered at 31)
 OnAbyssalLocationEntered	1	abyss/client/abyssal_service.py:75 (registered at 29)
 OnAbyssalLocationExited	0	nodegraph/client/events/location.py:16 (registered at 10)
@@ -35,10 +38,12 @@ OnCharacterLeftStructure	1	eve/client/script/ui/services/structure/structureGues
 OnChargeBeingLoadedToModule	3	eve/client/script/parklife/turret.py:118 (registered at 19)
 OnCharNoLongerInStation	1	eve/client/script/ui/station/base.py:93 (registered at 45)
 OnCharNowInStation	1	eve/client/script/ui/station/base.py:86 (registered at 44)
+OnClientControllerEvent	3-5	eve/client/script/remote/michelle.py:1584 (Destiny action at 837); ball, target, event, optional value and delay
 OnClientEvent_MoveFromCargoToHangar	2-3	monolith_task_tracker/client/eventHandler.py:198 (registered at 22)
 OnClientNodeGraphMessage	3	nodegraph/client/service.py:66 (registered at 22)
 OnClientNodeGraphUpdate	2	nodegraph/client/service.py:58 (registered at 21)
 OnClipFit	0	extension clipfit_client.py / OnClipFit (operator command)
+OnCloakModuleForceDeactivated	2	eve/client/script/parklife/cloakingSvc.py:19 (registered at 17); message key and arguments
 OnClosePetition	0+	eve/client/script/ui/shared/neocom/petition.py:82 (registered at 41)
 OnClusterShutdownCancelled	1	eve/client/script/parklife/gameui.py:278 (registered at 109)
 OnClusterShutdownInitiated	3	eve/client/script/parklife/gameui.py:270 (registered at 108)
@@ -73,16 +78,21 @@ OnCurrentShipSkinChange	2	nodegraph/client/events/cosmetic.py:12 (registered at 
 OnCurrentStructureStateChanged	3	eve/client/script/ui/shared/fittingScreen/cosmetics/cosmeticFitting.py:119 (registered at 26)
 OnCynoJammerChanged	2	eve/client/script/ui/shared/infoPanels/infoPanelLocationInfo.py:482
 OnDamageMessage	1	eve/client/script/environment/godma.py:504 (registered at 77)
+OnDamageStateChange	2	eve/client/script/remote/michelle.py:1538 (Destiny action at 829); ship ID and damage state
 OnDatacoreBought	3	eve/client/script/ui/station/agents/agents.py:701 (registered at 83)
+OnDbuffUpdated	2	eve/client/script/remote/michelle.py:1576 (Destiny action at 836); ship ID and buff state
 OnDisapprovalTimerUpdate	2-3,2	eve/client/script/ui/crimewatch/crimewatchTimers.py:396 (registered at 304); eve/client/script/ui/services/crimewatchSvc.py:246 (registered at 46)
+OnDockingAccepted	1	eve/client/script/parklife/spaceMgr.py:520 (registered at 40); location ID
 OnDockingAccessChangedForCurrentSolarSystem	0	eve/client/script/ui/services/structure/structureDirectory.py:141 (registered at 19)
 OnDockingFinished	1	tacticalNavigation/tacticalNavigationService.py:492 (registered at 194)
+OnDotVictimUpdated	2	eve/client/script/remote/michelle.py:1580 (Destiny action at 838); target ID and damage applications
 OnDroneActivityChange	3	eve/client/script/remote/michelle.py:271 (registered at 78)
 OnDroneStateChange	7	eve/client/script/remote/michelle.py:266 (registered at 77)
 OnDuelChallenge	4	eve/client/script/ui/services/crimewatchSvc.py:562 (registered at 53)
 OnDungeonCompleted	1	eve/client/script/parklife/dungeonTracking.py:133 (registered at 34)
 OnDungeonValues	2	eve/client/script/parklife/dungeonTracking.py:124 (registered at 33)
 OnEditCalendarEvent	7-8	eve/client/script/ui/services/eveCalendarsvc.py:352 (registered at 49)
+OnEffectMessage	2	eve/client/script/environment/godma.py:562 (registered at 76); message key and arguments
 OnEnlistmentStateUpdated	3	eve/client/script/ui/services/fwEnlistmentSvc.py:52 (registered at 21)
 OnEnteringDungeonRoom	5	eve/client/script/parklife/dungeonTracking.py:104 (registered at 30)
 OnEpicJournalChange	0	eve/client/script/ui/shared/epicArcSvc.py:49 (registered at 14)
@@ -91,6 +101,8 @@ OnEscalatingPathMessage	1	eve/client/script/ui/shared/neocom/journal.py:186
 OnESSMainBankLinkNotification	1	eve/client/script/ui/shared/dynamicResource/dynamicResourceSvc.py:193 (registered at 30)
 OnESSReserveBankLinkNotification	1	eve/client/script/ui/shared/dynamicResource/dynamicResourceSvc.py:199 (registered at 31)
 OnEventResponseByExternal	3	eve/client/script/ui/services/eveCalendarsvc.py:409 (registered at 52)
+OnEwarEnd	4	eve/client/script/parklife/tactical.py:959 (registered at 104); source, module, target and jamming type
+OnEwarStart	4	eve/client/script/parklife/tactical.py:941 (registered at 103); source, module, target and jamming type
 OnExitingDungeon	1	carbon/client/script/environment/audioService.py:589 (registered at 75)
 OnExpertSystemsUpdated	3	expertSystems/client/service.py:46 (registered at 15)
 OnFacilitiesUpdated	1	eve/client/script/industry/facilitySvc.py:42 (registered at 18)
@@ -154,6 +166,8 @@ OnInvulnCancelled	1	eve/client/script/ui/crimewatch/crimewatchTimers.py:494 (reg
 OnInvulunOnUndockingUpdated	3	eve/client/script/ui/crimewatch/crimewatchTimers.py:484 (registered at 309)
 OnItemChange	3	dynamicresources/client/ess/bracket/reserve_bank/key_select.py:182 (registered at 145)
 OnItemsChanged	3	cosmetics/client/shipSkinSequencingSvc.py:101 (registered at 44)
+OnJamEnd	4	eve/client/script/environment/godma.py:200 (registered at 80); source, module, target and jamming type
+OnJamStart	6	eve/client/script/environment/godma.py:186 (registered at 79); source, module, target, jamming type, start and duration
 OnJoinRequestUpdate	1	eve/client/script/parklife/fleetSvc.py:1365 (registered at 103)
 OnJumpCloakCancelled	1	eve/client/script/ui/crimewatch/crimewatchTimers.py:476 (registered at 307)
 OnJumpCloakUpdated	3	eve/client/script/ui/crimewatch/crimewatchTimers.py:472 (registered at 306)
@@ -169,6 +183,7 @@ OnKillRightUsed	2	eve/client/script/ui/shared/bountySvc.py:158 (registered at 22
 OnLabelsCreatedByExternal	1	eve/client/script/ui/services/mail/mailSvc.py:1208 (registered at 59)
 OnLockedItemChange	4	eve/client/script/ui/services/corporation/itemLocking.py:67 (registered at 16)
 OnLoginMilestoneAchieved	2	eve/client/script/ui/shared/infoPanels/milestoneTimer/milestoneTimer.py:80 (registered at 33)
+OnLogonSkillsTrained	2	eve/client/script/ui/services/skillsvc.py:145 (registered at 74); skill summaries and canTrain
 OnLPChange	4	eve/client/script/ui/shared/neocom/wallet/loyaltyPointsWalletSvc.py:59 (registered at 20)
 OnMachoObjectDisconnect	3	carbon/common/script/net/machoNet.py:3941
 OnMailDeleted	1	eve/client/script/ui/services/mail/mailSvc.py:1155 (registered at 56)
@@ -214,6 +229,7 @@ OnNotificationReceived	4-5	eve/client/script/ui/services/mail/notificationSvc.py
 OnNpcTimerUpdate	2-3,2	eve/client/script/ui/crimewatch/crimewatchTimers.py:372 (registered at 300); eve/client/script/ui/services/crimewatchSvc.py:234 (registered at 44)
 OnOfficeRentalChange	2	eve/client/script/ui/services/corporation/officeManager.py:69 (registered at 18)
 OnOreMined	1	notifications/client/oreMinedNotificationAdapter.py:18 (registered at 10)
+OnOreMinedByOther	2	notifications/client/oreMinedNotificationAdapter.py:31 (registered at 11); asteroid ID and quantity
 OnOrganizationContactsUpdated	2	eve/client/script/ui/shared/neocom/addressBook/addressbookService.py:157 (registered at 42)
 OnOwnerGroupsUpdated	1	eve/client/script/ui/structure/accessGroups/accessGroupsController.py:318 (registered at 18)
 OnOwnOrdersChanged	3	eve/client/script/ui/services/marketsvc.py:113 (registered at 85)
@@ -245,12 +261,13 @@ OnRaffleFinishedServer	2	raffles/client/storage.py:58 (registered at 14)
 OnRaffleUpdatedServer	2	raffles/client/storage.py:45 (registered at 12)
 OnRedeemingQueueUpdated	0	eve/client/script/ui/services/redeemsvc.py:162 (registered at 22)
 OnRedeemingTokensUpdated	0	eve/client/script/environment/vgsService.py:101 (registered at 32)
+OnRefreshBuffBar	0	hud/client/buffbar/buffBarContainer.py:97 (registered at 28)
 OnRefreshPins	1,0-1	eve/client/script/ui/shared/planet/importExportUI.py:400 (registered at 77); eve/client/script/ui/shared/planet/myPinManager.py:165 (registered at 33)
 OnRemoteMessage	1-3	eve/client/script/parklife/gameui.py:350 (registered at 102)
 OnRemoveCalendarEvent	3	eve/client/script/ui/services/eveCalendarsvc.py:379 (registered at 50)
 OnRemoveProbe	1	eve/client/script/parklife/scanSvc.py:122 (registered at 63)
 OnReserveBankPlayerLinkDisconnected	1	eve/client/script/ui/shared/dynamicResource/dynamicResourceSvc.py:218 (registered at 33)
-OnReserveBankUnlock	1	notifications/client/essNotificationAdapter.pyj (compiled client only)
+OnReserveBankUnlock	1	notifications/client/essNotificationAdapter.py:40 (registered at 14)
 OnRespecInfoChanged	0+	eve/client/script/ui/services/skillsvc.py:805 (registered at 69)
 OnSafeLogoffAborted	1	eve/client/script/parklife/gameui.py:974 (registered at 121)
 OnSafeLogoffActivated	0	eve/client/script/parklife/gameui.py:958 (registered at 120)
@@ -264,6 +281,7 @@ OnServerImplantsChanged	0+	eve/client/script/ui/services/skillsvc.py:942 (regist
 OnServerMessage	1	eve/client/script/parklife/gameui.py:258 (registered at 101)
 OnServerSkillsChanged	3	eve/client/script/ui/services/skillsvc.py:159 (registered at 66)
 OnServerSkillsRemoved	2	eve/client/script/ui/services/skillsvc.py:173 (registered at 67)
+OnSetTimeDilation	3	EveJS server/src/utils/synchronizedTimeDilation.js:20,55 (client handler unavailable)
 OnShareChange	3	eve/client/script/ui/services/corporation/base_corporation.py:534 (registered at 60)
 OnSharedBookmarksFolderDeleted	1	eve/client/script/ui/shared/bookmarks/bookmarkSvc.py:323 (registered at 31)
 OnSharedBookmarksFoldersAccessChanged	1	eve/client/script/ui/shared/bookmarks/bookmarkSvc.py:344 (registered at 33)
@@ -285,7 +303,9 @@ OnSignalTrackerStructureUpdate	3	eve/client/script/parklife/sensorSuiteService.p
 OnSkillBundleInjected	2	eve/client/script/ui/services/skillsvc.py:1106 (registered at 76)
 OnSkillQueuePausedServer	0+	eve/client/script/ui/services/skillQueueSvc.py:749 (registered at 34)
 OnSkinLicenseActivated	2	cosmetics/client/cosmeticsSvc.py:214 (registered at 24)
+OnSkinLicenseRemoved	3	cosmetics/client/cosmeticsSvc.py:219; cosmetics/client/shipSkinApplicationSvc.py:40
 OnSkyhookFirstActivation	2	eve/client/script/ui/services/sovereigntyResourceSvc.py:77 (registered at 33)
+OnSlimItemChange	2	eve/client/script/remote/michelle.py:1484 (Destiny action at 833); item ID and new slim
 OnSolarSystemDevIndexChanged	1	eve/client/script/ui/services/sovSvc.py:129 (registered at 39)
 OnSolarsystemInterferenceChanged	2	eve/client/script/ui/services/solarsystemInterferenceSvc.py:25 (registered at 17)
 OnSolarSystemLPChange	2	eve/client/script/ui/services/facWarSvc.py:52 (registered at 28)
@@ -316,6 +336,7 @@ OnSystemWideEffectStop	3	eve/client/script/parklife/systemWideEffectSvc.py:33 (r
 OnTaleData	2	taleclient/tale_service.py:57 (registered at 29)
 OnTaleRemove	3	taleclient/tale_service.py:65 (registered at 30)
 OnTarget	1-3	eve/client/script/parklife/targetMgr.py:586 (registered at 38)
+OnTargetOBO	1-4	eve/client/script/parklife/playerOwned.py:501 (registered at 39); operation, battery, target and reason
 OnTicketsUpdatedServer	1	raffles/client/storage.py:50 (registered at 13)
 OnTitleChanged	3	eve/client/script/ui/services/corporation/base_corporation.py:518 (registered at 61)
 OnTournamentMatchStateChange	4	eve/client/script/ui/extras/tourneyUISvc.py:51 (registered at 18)

@@ -223,7 +223,7 @@ internal sealed class StructureOfficeRentDue(
             var bill = context.Event.Payload<CorporationOfficeRentBill>()!;
             if (bill.CreditorId is not { } creditor) return;
             var recipients = (await characters.ForCorporationAsync(bill.CorporationId, token)).Select(member => member.Id);
-            await mailbox.WriteNotificationsAsync(creditor, 50, 3, recipients, $"office-lease-expired:{bill.BillId}",
+            await mailbox.WriteNotificationsAsync(creditor, 50, BillsNotificationGroupId, recipients, $"office-lease-expired:{bill.BillId}",
                 new JsonObject
                 {
                     ["typeID"] = 26, // Office rental, distinct from the office folder inventory type.

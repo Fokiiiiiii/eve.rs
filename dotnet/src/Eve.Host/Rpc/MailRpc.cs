@@ -77,10 +77,7 @@ internal sealed class NotificationMgrHostAdapter(
                 "MarkAllAsProcessed" or "DeleteAllNotifications" => true,
                 "MarkAsProcessed" or "DeleteNotifications" => requested.Contains(id),
                 "MarkGroupAsProcessed" or "DeleteGroupNotifications" =>
-                    groupId is > 0
-                    && long.TryParse(record["groupID"]?.ToString(), System.Globalization.NumberStyles.Integer,
-                        System.Globalization.CultureInfo.InvariantCulture, out var storedGroupId)
-                    && storedGroupId == groupId.Value,
+                    groupId is > 0 && NotificationMgrService.GroupId(record) == groupId.Value,
                 _ => false,
             };
             if (!selected)

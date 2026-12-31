@@ -1,3 +1,4 @@
+using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
@@ -6,6 +7,47 @@ namespace Eve.Services.Core.Tests;
 
 public sealed class AchievementTrackerWriteTests
 {
+    private sealed class Sink(List<PyValue> packets) : IPacketSink
+    {
+        public void Send(PyValue packet) => packets.Add(packet);
+    }
+
+    [Fact]
+    public async Task Achievement_reset_broadcasts_the_registered_client_event_after_storage()
+    {
+        var packets = new List<PyValue>();
+        var session = new ClientSession(new Sink(packets)) { CharacterId = 42 };
+        var stored = false;
+        var service = new AchievementTrackerMgrService(writeState: (characterId, completed, events, _) =>
+        {
+            Assert.Empty(packets);
+            Assert.Equal(42, characterId);
+            Assert.Empty(completed.Entries);
+            Assert.Empty(events.Entries);
+            stored = true;
+            return ValueTask.CompletedTask;
+        });
+
+        var result = await service.CallAsync(new ServiceCall
+        {
+            Method = "ResetAllForChar", Args = [], Session = session,
+        });
+
+        Assert.Same(PyNone.Instance, result);
+        Assert.True(stored);
+        var packet = MachoPacket.Decode(Assert.Single(packets));
+        Assert.NotNull(packet);
+        Assert.Equal(MachoMessage.Notification, packet.Type);
+        Assert.Equal(AddressKind.Broadcast, packet.Dest.Kind);
+        Assert.Equal("OnAchievementsReset", packet.Dest.BroadcastId);
+        Assert.Equal("clientID", packet.Dest.IdType);
+        var envelope = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyTuple>(packet.Payload).Items));
+        var body = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(envelope.Items[1]).Value));
+        var broadcast = Assert.IsType<PyTuple>(body.Items[1]);
+        Assert.Equal(new PyInt(1), broadcast.Items[0]);
+        Assert.Empty(Assert.IsType<PyTuple>(broadcast.Items[1]).Items);
+    }
+
     [Fact]
     public async Task An_update_hands_both_maps_to_the_store_and_a_character_without_a_record_reads_empty_maps()
     {

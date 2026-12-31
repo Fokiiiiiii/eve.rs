@@ -72,8 +72,8 @@ public sealed partial class SpaceSessions
 
     /// <summary>
     /// An order about the ship's targets. The simulation keeps the locks (a lock takes time, and ends when either ship warps or goes); this asks and
-    /// hears back. A lock the simulation accepts ends the undocking protection, and the client is told once more that it is over, as the reference
-    /// does after every lock it accepts. One order of a pilot is asked at a time (the answers are matched by what was asked).
+    /// hears back. An accepted lock ends the undocking protection and sends one cancellation notice. One order of a pilot is asked
+    /// at a time (the answers are matched by what was asked).
     /// </summary>
     public async Task<TargetingResult?> OrderAsync(ClientSession session, TargetingOrder order, IReadOnlyList<long> targets, CancellationToken cancellationToken)
     {
@@ -134,11 +134,8 @@ public sealed partial class SpaceSessions
                 if (target is not null)
                     CancelSafeLogoff(target.Session, reasonCode: null, failedConditions: ["UI/Inflight/SafeLogoff/SafeLogoffCantBeTargetLockedBody"]);
             }
-            if (!IsStructureObserver(session))
-            {
-                EndInvulnerability(pilot);
+            if (!IsStructureObserver(session) && !EndInvulnerability(pilot))
                 session.SendNotification("OnInvulnCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
-            }
         }
         return new TargetingResult(true, reply.Pending, reply.Targets);
     }

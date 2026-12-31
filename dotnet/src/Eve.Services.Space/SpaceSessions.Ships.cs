@@ -937,22 +937,20 @@ public sealed partial class SpaceSessions
     private static bool IsOffensive(SimEffect package) =>
         package.Turret is not null || package.Action is SimAction.Strike or SimAction.Doomsday || package.Action is SimAction.Remote { What: SimRemote.Neutralize or SimRemote.Drain or SimRemote.Web or SimRemote.Paint or SimRemote.Damp { RangePercent: < 0 } or SimRemote.Damp { ResolutionPercent: < 0 } or SimRemote.Damp { GravimetricStrengthPercent: < 0 } or SimRemote.Damp { LadarStrengthPercent: < 0 } or SimRemote.Damp { MagnetometricStrengthPercent: < 0 } or SimRemote.Damp { RadarStrengthPercent: < 0 } or SimRemote.Scramble or SimRemote.Jam or SimRemote.Disrupt { RangePercent: < 0 } or SimRemote.Disrupt { FalloffPercent: < 0 } or SimRemote.Disrupt { TrackingPercent: < 0 } or SimRemote.GuidanceDisrupt { VelocityPercent: < 0 } or SimRemote.GuidanceDisrupt { DelayPercent: > 0 } or SimRemote.GuidanceDisrupt { AoeVelocityPercent: < 0 } or SimRemote.GuidanceDisrupt { AoeCloudPercent: > 0 } };
 
-    private void EndInvulnerability(Pilot pilot, bool keepsJumpCloak = false)
+    private bool EndInvulnerability(Pilot pilot, bool keepsJumpCloak = false)
     {
         if (keepsJumpCloak && pilot.JumpCloak)
-        {
-            return;
-        }
+            return false;
+
         var hasProtection = pilot.InvulnerableUntil > FileTimeNow() || pilot.JumpCloak || pilot.CancelExpiry is not null;
-        if (pilot.End() && hasProtection)
-        {
-            if (pilot.JumpCloak)
-            {
-                pilot.Session.SendNotification("OnJumpCloakCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
-            }
-            pilot.Session.SendNotification("OnInvulnCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
-            TetherProtectionEnded(pilot);
-        }
+        if (!pilot.End() || !hasProtection)
+            return false;
+
+        if (pilot.JumpCloak)
+            pilot.Session.SendNotification("OnJumpCloakCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
+        pilot.Session.SendNotification("OnInvulnCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
+        TetherProtectionEnded(pilot);
+        return true;
     }
 
     /// <summary>The time is up and the pilot has not flown the ship: the client is told, as when a movement ends it.</summary>

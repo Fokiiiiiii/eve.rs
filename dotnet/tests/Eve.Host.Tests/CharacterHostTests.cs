@@ -2397,7 +2397,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
                 ["byID"] = new System.Text.Json.Nodes.JsonObject
                 {
                     ["100"] = Notification(100, character),
-                    ["101"] = Notification(101, character),
+                    ["101"] = Notification(101, character, groupId: 3, typeId: 50),
                     ["102"] = Notification(102, character, 3),
                     ["103"] = Notification(103, character, 3),
                 },
@@ -2499,10 +2499,10 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         await command.ExecuteNonQueryAsync();
     }
 
-    static System.Text.Json.Nodes.JsonObject Notification(long id, long receiverId, long groupId = 2) => new()
+    static System.Text.Json.Nodes.JsonObject Notification(long id, long receiverId, long groupId = 2, int typeId = 1) => new()
     {
         ["notificationID"] = id,
-        ["typeID"] = 1,
+        ["typeID"] = typeId,
         ["senderID"] = 10,
         ["receiverID"] = receiverId,
         ["groupID"] = groupId,

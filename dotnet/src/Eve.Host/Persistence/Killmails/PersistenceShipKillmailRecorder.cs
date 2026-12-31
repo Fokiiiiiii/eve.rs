@@ -231,7 +231,7 @@ internal sealed class PersistenceShipKillmailRecorder(
         if (playerLoss && finalBlowCharacterId > 0 && finalBlowCharacterId != occurred.CharacterId)
         {
             var finalBlowData = (JsonObject)notificationData.DeepClone();
-            finalBlowData["victimID"] = Positive(occurred.CharacterId ?? 0);
+            finalBlowData["victimID"] = occurred.CharacterId is > 0 and var characterId ? JsonValue.Create(characterId) : null;
             await mailbox.WriteNotificationsAsync(ConcordCorporationId, 141, 8, [finalBlowCharacterId],
                 $"killmail:finalblow:{killId}", finalBlowData, cancellationToken, context, killTime);
             context.AfterCommit(_ =>

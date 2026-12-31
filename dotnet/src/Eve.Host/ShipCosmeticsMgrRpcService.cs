@@ -123,18 +123,51 @@ public sealed class ShipCosmeticsMgrRpcService : IService
     {
         GameMasterRoles.Require(call.Session, GameMasterRoles.Gml);
         var owner = call.Method == "RemoveSkin" ? Positive(call.Arg(1)) : call.Session.CharacterId ?? 0;
-        var target = FormattableString.Invariant($"character:{owner} skin:{Positive(call.Arg(0))}");
+        var skinId = Positive(call.Arg(0));
+        var target = FormattableString.Invariant($"character:{owner} skin:{skinId}");
         return _staffAudit is { } audit
             ? await audit(call, Name + "." + call.Method, target, ChangeAsync)
             : await ChangeAsync();
 
         async ValueTask<PyValue> ChangeAsync()
         {
-            var result = change(call);
-            if (_store is not null)
+            if (_store is null)
+                return change(call);
+
+            var gate = PublicGateway.ShipSkinrSequencingGateway.AppearanceGate(_store);
+            await gate.WaitAsync(call.Cancellation);
+            try
+            {
+                var removesActiveLicense = call.Method is "RemoveSkin" or "GMExpireSkinLicense"
+                    && call.Session.CharacterId == owner && EffectiveLicense(owner, skinId) is not null;
+                var affectedShips = removesActiveLicense ? await ShipsWithSkinAsync(owner, skinId, call.Cancellation) : [];
+                var result = change(call);
                 await _store.FlushTableAndWaitAsync("shipCosmetics");
-            return result;
+                if (affectedShips.Count > 0 && EffectiveLicense(owner, skinId) is null
+                    && !call.Session.IsClosed && call.Session.CharacterId == owner)
+                {
+                    foreach (var ship in affectedShips)
+                        call.Session.SendNotification("OnSkinLicenseRemoved", "charid", new PyInt(skinId), Py.Number(ship.Id), new PyInt(ship.TypeId));
+                }
+                return result;
+            }
+            finally { gate.Release(); }
         }
+    }
+
+    private async Task<IReadOnlyList<Item>> ShipsWithSkinAsync(long owner, int skinId, CancellationToken token)
+    {
+        if (_items is null || _store?.Read("shipCosmetics", "/ships").Data is not JsonObject ships)
+            return [];
+
+        var affectedIds = ships.Select(entry => entry.Value).OfType<JsonObject>()
+            .Where(record => Long(record["ownerID"]) == owner && Long(record["skinID"]) == skinId)
+            .Select(record => Long(record["shipID"]))
+            .Where(id => id > 0);
+        var affectedShips = await _items.GetManyAsync(affectedIds, token);
+
+        // The client clears the skin on the supplied ship. Inventory ownership can differ from the cached appearance row.
+        return [.. affectedShips.Where(ship => ship.OwnerId == owner)];
     }
 
     private PyValue GiveSkin(ServiceCall call)

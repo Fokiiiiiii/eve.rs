@@ -350,6 +350,93 @@ public sealed class ShipCosmeticsMgrRpcServiceTests
         }
     }
 
+    [PgFact]
+    public Task Removing_a_skin_license_notifies_its_owner_about_each_affected_ship_once() =>
+        AssertSkinLicenseRemovalAsync("RemoveSkin");
+
+    [PgFact]
+    public Task Expiring_a_skin_license_notifies_its_owner_about_each_affected_ship_once() =>
+        AssertSkinLicenseRemovalAsync("GMExpireSkinLicense");
+
+    private static async Task AssertSkinLicenseRemovalAsync(string method)
+    {
+        var pgUrl = Environment.GetEnvironmentVariable("EVE_PG_URL");
+        Assert.False(string.IsNullOrWhiteSpace(pgUrl));
+        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(pgUrl!));
+        var schema = "skin_notice_" + Guid.NewGuid().ToString("N");
+        var inventorySchema = schema + "_items";
+        var store = new PersistenceStore(source, schema);
+        const long characterId = 90_000_011;
+        const int skinId = 71;
+        const int shipTypeId = 587;
+        try
+        {
+            await store.EnsureSchemaAsync();
+            await PgItemStore.MigrateAsync(source, inventorySchema);
+            var items = new PgItemStore(source, inventorySchema);
+            long shipId;
+            long otherSkinShipId;
+            long transferredShipId;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                shipId = await items.CreateAsync(connection, transaction, new NewItem(shipTypeId, characterId, 600, 4, 1));
+                otherSkinShipId = await items.CreateAsync(connection, transaction, new NewItem(shipTypeId, characterId, 600, 4, 1));
+                transferredShipId = await items.CreateAsync(connection, transaction, new NewItem(shipTypeId, characterId + 1, 600, 4, 1));
+                await transaction.CommitAsync();
+            }
+
+            await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, "skin-notice-test");
+            await using var cache = new GameStoreCache(store, owner,
+                new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World, FlushDelay = TimeSpan.FromHours(1) });
+            await cache.RecoverAsync();
+            await cache.LoadAsync("shipCosmetics");
+            Assert.True(cache.Write("shipCosmetics", $"/characters/{characterId}/skinOverridesBySkinID/{skinId}", new JsonObject
+            {
+                ["skinID"] = skinId,
+                ["revoked"] = false,
+            }).Success);
+            foreach (var (id, appliedSkin) in new[] { (shipId, skinId), (otherSkinShipId, skinId + 1), (transferredShipId, skinId) })
+            {
+                Assert.True(cache.Write("shipCosmetics", $"/ships/{id}", new JsonObject
+                {
+                    ["shipID"] = id,
+                    ["ownerID"] = characterId,
+                    ["typeID"] = shipTypeId,
+                    ["skinID"] = appliedSkin,
+                }).Success);
+            }
+
+            var packets = new SkinNoticeSink();
+            var session = new ClientSession(packets) { UserId = 20, CharacterId = characterId };
+            session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+            var service = new ShipCosmeticsMgrRpcService(cache, items: items);
+            var call = Call(method, session, new PyInt(skinId), new PyInt(characterId));
+
+            await service.CallAsync(call);
+            await service.CallAsync(call);
+
+            var expected = ClientNotification.Build(20, session.NodeId, "OnSkinLicenseRemoved", "charid",
+                [new PyInt(skinId), Py.Number(shipId), new PyInt(shipTypeId)], 0);
+            Assert.Equal(MarshalCodec.Encode(expected), MarshalCodec.Encode(Assert.Single(packets.Sent)));
+            Assert.Same(PyNone.Instance, await service.CallAsync(Call("GetFirstPartySkinData", session, new PyInt(characterId), new PyInt(skinId))));
+        }
+        finally
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE", connection);
+            await command.ExecuteNonQueryAsync();
+            await using var inventoryCommand = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{inventorySchema}\" CASCADE", connection);
+            await inventoryCommand.ExecuteNonQueryAsync();
+        }
+    }
+
+    private sealed class SkinNoticeSink : IPacketSink
+    {
+        public List<PyValue> Sent { get; } = [];
+        public void Send(PyValue packet) => Sent.Add(packet);
+    }
+
     private static ServiceCall Call(string method, ClientSession session, params PyValue[] args) =>
         new() { Method = method, Args = args, Session = session };
 

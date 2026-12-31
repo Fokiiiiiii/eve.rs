@@ -2315,7 +2315,7 @@ public class SpaceServiceTests
     }
 
     [PgFact]
-    public async Task A_lock_the_simulation_accepts_ends_the_protection_and_the_client_is_told_twice_as_the_reference_tells_it()
+    public async Task An_accepted_lock_sends_exactly_one_invulnerability_cancellation()
     {
         var (rig, _, session) = await DockedAsync();
         await using var _ = rig;
@@ -2323,10 +2323,10 @@ public class SpaceServiceTests
         Events.Of(session);
         var answer = await rig.Space.OrderAsync(session, TargetingOrder.Lock, [9988400002151], CancellationToken.None);
         Assert.Equal("True True []  0 0 0", Describe(answer));
-        var told = Events.Of(session);
-        Assert.Equal(["OnInvulnCancelled", "OnInvulnCancelled"], told.Select(e => e.Name));
-        Assert.All(told, e => Assert.Equal(("shipid", session.GetInt("shipid")), (e.IdType, Id(e.Args[0]))));
-        // the protection is over: the next lock is told once, and so is a movement that follows
+        var notice = Assert.Single(Events.Of(session));
+        Assert.Equal(("OnInvulnCancelled", "shipid", session.GetInt("shipid")),
+            (notice.Name, notice.IdType, Id(Assert.Single(notice.Args))));
+        // The next accepted lock sends its one notice. A later movement has no protection left to cancel.
         await rig.Space.OrderAsync(session, TargetingOrder.Lock, [9988400002152], CancellationToken.None);
         Assert.Equal(["OnInvulnCancelled"], Events.Of(session).Select(e => e.Name));
         rig.Sim.Say(new SimAccepted((ulong)session.SessionId, SimCommands.Stop, 134351527136350000));

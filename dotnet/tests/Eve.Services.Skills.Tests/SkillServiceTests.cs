@@ -65,7 +65,7 @@ internal sealed class Rig : IAsyncDisposable
             SkillHandlerService.CreateAugmentationReader(ItemStore, Dogma, Store, () => Now, () => 0d),
             () => 0d, Wallet, isAlphaClone);
         Door = new SkillMgr2Service();
-        Hook = new SkillsLoginHook(Training, CatalogForTest, Sessions, Announcer, () => Now);
+        Hook = new SkillsLoginHook(Training, CatalogForTest, Characters, Sessions, Announcer, () => Now);
     }
 
     public long CharacterId { get; private set; }

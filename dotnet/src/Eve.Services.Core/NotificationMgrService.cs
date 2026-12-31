@@ -93,7 +93,7 @@ public sealed class NotificationMgrService(
             var id = Positive(JsSemantics.Truthy(savedId) ? savedId : new PyStr(key));
             var receiver = JsSemantics.Truthy(savedReceiver) ? Positive(savedReceiver) : character;
             if (id <= fromId || receiver != character) continue;
-            if (groupId > 0 && Positive(Payload(record["groupID"])) != groupId) continue;
+            if (groupId > 0 && GroupId(record) != groupId) continue;
             if (unprocessed && True(record["processed"])) continue;
             selected[id] = record;
         }
@@ -129,12 +129,19 @@ public sealed class NotificationMgrService(
             {
                 (69, "agentLocation" or "targetLocation") when field.Value is JsonObject location => IntegerKeyedData(location),
                 (202 or 204 or 205 or 206, "oreVolumeByType") when field.Value is JsonObject ore => IntegerKeyedData(ore),
+                // Legacy structure kill reports stored zero. The formatter selects the structure label only for None.
+                (141, "victimID") when WireRead.Integer(Payload(field.Value)) == 0 => PyNone.Instance,
                 _ => Payload(field.Value),
             })).ToList();
         if (typeId is 9 or 12 && !fields.ContainsKey("dueDate") && fields["dueDateTime"] is { } legacyDueDate)
             entries.Add(new(new PyStr("dueDate"), Payload(legacyDueDate)));
         return new PyDict(entries);
     }
+
+    // notificationconst.py places office lease expiration in Bills. Older inboxes saved it under Corporation.
+    public static long GroupId(JsonObject record) => Positive(Payload(record["typeID"])) == 50
+        ? 2
+        : Positive(Payload(record["groupID"]));
 
     // JSON object keys are strings, while these client dictionaries are indexed by group or type ID.
     private static PyDict IntegerKeyedData(JsonObject values) => new([.. values.Select(field =>

@@ -294,6 +294,34 @@ public class TrainingServiceTests
     }
 
     [PgFact]
+    public async Task Login_reports_levels_finished_after_the_persisted_logoff_once_in_one_summary()
+    {
+        var rig = await Rig.CreateAsync();
+        await using var owned = rig;
+        var characterId = rig.CharacterId;
+        await rig.GrantAsync(characterId, (3300, 4, 45255), (3301, 1, 250));
+        var (first, firstSink) = Rig.Session(characterId);
+        await Call(rig, first, "SaveNewQueue", [Queue((0, 3301, 2), (1, 3301, 3))]);
+        Notes.Of(firstSink);
+        await rig.Characters.SetLastLogoffAsync(characterId, DateTimeOffset.FromUnixTimeMilliseconds(rig.Now));
+        rig.Wait(TimeSpan.FromHours(7));
+
+        var (back, sink) = Rig.Session(characterId);
+        await rig.Hook.OnCharacterEnteredAsync(back, characterId, CancellationToken.None);
+
+        var notes = Notes.Of(sink);
+        Assert.Equal(["OnServerSkillsChanged", "OnLogonSkillsTrained"], notes.Select(note => note.Name));
+        Assert.Equal("charid", notes[1].IdType);
+        var reported = Assert.Single(Assert.IsType<PyDict>(notes[1].Args[0]).Entries);
+        Assert.Equal(3301, Notes.Number(reported.Key));
+        var summary = Notes.Fields(reported.Value);
+        Assert.Equal(1, Notes.Number(summary["currentLevel"]));
+        Assert.Equal(3, Notes.Number(summary["skillLevel"]));
+        Assert.Equal(1, Notes.Number(summary["skillRank"]));
+        Assert.Same(PyBool.True, notes[1].Args[1]);
+    }
+
+    [PgFact]
     public async Task Training_speed_changes_the_queue_end_without_changing_remap_attributes()
     {
         var (rig, session, _) = await ReadyAsync();

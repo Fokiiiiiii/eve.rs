@@ -199,14 +199,21 @@ impl Scene {
             }
             let (before, after) = capacitor.draw(now, need);
             out.push(Self::charge_told(
-                session, anchor.ship.spec.character_id, anchor.ship.spec.ship_id, now, after, before,
+                session,
+                anchor.ship.spec.character_id,
+                anchor.ship.spec.ship_id,
+                now,
+                after,
+                before,
             ));
         }
 
         // An overlapping conduit will see the pending jump on any of these pilots.
         let stamp = self.next_stamp(now);
         out.extend(
-            ships.into_iter().flat_map(|pilot| self.leave_for_field(pilot, field_id, destination_system, code, stamp, now)),
+            ships.into_iter().flat_map(|pilot| {
+                self.leave_for_field(pilot, field_id, destination_system, code, stamp, now)
+            }),
         );
         out
     }

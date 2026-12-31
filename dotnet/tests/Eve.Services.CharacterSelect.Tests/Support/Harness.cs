@@ -119,9 +119,9 @@ public sealed class Harness : IAsyncDisposable
             Accounts, Characters, Items, Training, Wallets,
             new CharacterCreation(source, Characters, Items, SkillStore, Skills, Wallets, new StartingWallet(), Catalog, new PgModuleStateStore(source, _fittingSchema), newCharacterExperienceEnabled),
             Catalog, Online,
-            entryHooks is null ? [new SkillsLoginHook(Training, Skills, Sessions, Announcer, () => ClockUnixMs),
+            entryHooks is null ? [new SkillsLoginHook(Training, Skills, Characters, Sessions, Announcer, () => ClockUnixMs),
                 new Eve.Services.Corporations.CorporationLoginHook(Corporations, Characters)]
-                : includeSkillsBeforeHooks ? [new SkillsLoginHook(Training, Skills, Sessions, Announcer, () => ClockUnixMs), .. entryHooks] : entryHooks,
+                : includeSkillsBeforeHooks ? [new SkillsLoginHook(Training, Skills, Characters, Sessions, Announcer, () => ClockUnixMs), .. entryHooks] : entryHooks,
             new Random(7), newCharacterExperienceEnabled,
             securityStatusOf: (_, _) => Task.FromResult(securityStatus),
             population: Population,

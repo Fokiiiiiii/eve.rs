@@ -1570,12 +1570,9 @@ impl Message {
                         session_id,
                         detail: super::ActivationRefusal::CloakBlocked { module_type: r.i32()? },
                     },
-                    (26 | 32, "NOT_ENOUGH_CAPACITOR") => Message::JumpCapacitorRefused {
-                        session_id,
-                        command,
-                        need: r.f64()?,
-                        got: r.f64()?,
-                    },
+                    (26 | 32, "NOT_ENOUGH_CAPACITOR") => {
+                        Message::JumpCapacitorRefused { session_id, command, need: r.f64()?, got: r.f64()? }
+                    }
                     _ => Message::Refused { session_id, command, reason },
                 }
             }

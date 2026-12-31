@@ -591,8 +591,21 @@ impl Scene {
                 capacitor,
                 now,
             ),
-            Command::ConduitJump { field_id, destination_system, capacitor, passenger_count, passengers, .. } => self
-                .conduit_jump(session, field_id, destination_system, capacitor, &passengers[..passenger_count as usize], now),
+            Command::ConduitJump {
+                field_id,
+                destination_system,
+                capacitor,
+                passenger_count,
+                passengers,
+                ..
+            } => self.conduit_jump(
+                session,
+                field_id,
+                destination_system,
+                capacitor,
+                &passengers[..passenger_count as usize],
+                now,
+            ),
             Command::BridgeJump { bridge_ship_id, field_id, destination_system } => {
                 self.bridge_jump(session, bridge_ship_id, field_id, destination_system, now)
             }

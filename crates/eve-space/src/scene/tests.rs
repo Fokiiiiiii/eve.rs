@@ -4573,8 +4573,11 @@ fn a_conduit_jump_checks_and_spends_only_the_anchors_capacitor() {
         Some(crate::modules::Capacitor::filled(100.0, 100.0, 0.25, NOON));
 
     let refused = scene.command(SESSION, order, NOON);
-    assert!(matches!(refused.as_slice(), [Out::JumpCapacitorRefused { command: 32, need, got, .. }]
-        if (*need - 50.0).abs() < 1e-6 && (*got - 25.0).abs() < 1e-6), "{refused:?}");
+    assert!(
+        matches!(refused.as_slice(), [Out::JumpCapacitorRefused { command: 32, need, got, .. }]
+        if (*need - 50.0).abs() < 1e-6 && (*got - 25.0).abs() < 1e-6),
+        "{refused:?}"
+    );
     assert!(scene.pilots[&SESSION].jump.is_none() && scene.pilots[&passenger].jump.is_none());
 
     scene.pilots.get_mut(&SESSION).unwrap().modules.capacitor =

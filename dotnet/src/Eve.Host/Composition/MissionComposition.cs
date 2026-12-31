@@ -411,7 +411,7 @@ internal sealed partial class CharacterServicesComposition
 
                 var character = await ReadMissionCharacterAsync(characterId, ct);
                 var stored = await agentMissionStore.ReadAsync(characterId, ct);
-                return character is null && stored.Count == 0 ? null : Eve.Services.Core.AgentMissionStoreRecords.Overlay(character, stored);
+                return character is null && stored.Count == 0 ? null : Eve.Services.Core.AgentMissionStoreRecords.Overlay(character, stored, agentMissionStatic);
             },
             async (characterId, bookmarkIds, ct) =>
             {
@@ -502,9 +502,8 @@ internal sealed partial class CharacterServicesComposition
                 DialogueBranches: agentMissionStatic.DialogueBranches,
                 AtConversationLocation: AtMissionConversationLocation,
                 ReadAccessSkillLevels: ReadAccessSkillLevelsAsync,
-                CanAcceptRemotely: mission => !agentMissionStatic.IsTalkStep(mission.Content.MissionId) &&
-                    agentMissionStatic.Mission(mission.Content.MissionId) is not { InitialAgentGiftTypeId: > 0 } &&
-                    AgentMissionKindRules.MissionKindOf(mission.Content.MissionTypeLabel) != "courier"),
+                CanAcceptRemotely: mission => agentMissionStatic.CanAcceptRemotely(mission.Content.MissionId, mission.Content.MissionTypeLabel),
+                CanCompleteRemotely: mission => agentMissionStatic.CanCompleteRemotely(mission.Content.MissionId)),
             nowUnixMs: () => foundations.Scheduler.Now);
         await AttachMissionDungeonsAsync();
     }

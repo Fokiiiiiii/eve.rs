@@ -108,6 +108,39 @@ public class EpicArcDialogueTests
         Assert.Equal(9104, catalog.SelectedBranch(catalog.Mission(9102)!, reopened).MissionId);
     }
 
+    [AgentsPgFact]
+    public async Task A_remote_mission_is_turned_in_away_from_its_agent_and_another_is_not()
+    {
+        var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "arcremote_" + Guid.NewGuid().ToString("N")[..12];
+        await using var cleanup = new Cleanup(source, schema);
+        await AgentMissionStore.MigrateAsync(source, schema);
+        var store = new AgentMissionStore(source, schema);
+        var catalog = MissionStaticCatalog.FromRows(1, [], []);
+        var turnedIn = new List<long>();
+        var sources = new AgentDialogueSources(store, (_, _, _, _, _) => ValueTask.FromResult(new AgentStandings(0, 0, 0)),
+            (_, _, _) => ValueTask.FromResult(0), _ => 0, (_, _, _) => ValueTask.FromResult<AgentMissionContent?>(null),
+            () => Start,
+            OnMissionTurnIn: (_, agentId, _) => { turnedIn.Add(agentId); return ValueTask.FromResult<long?>(null); },
+            CanCompleteRemotely: mission => catalog.CanCompleteRemotely(mission.Content.MissionId));
+        var machine = new AgentDialogueMachine(sources);
+        foreach (var (agentId, missionId, remote) in new[] { (Agent, 14117L, true), (Agent + 1, 14118L, false) })
+        {
+            var agent = new AgentMissionAgentData(agentId, 10, 22, 1, 100, 200, false, false, null, true,
+                "", "", null, null, null, 300, null, null, null);
+            await store.OfferAsync(Pilot, agentId, new(missionId, 0, "Step", "", true), Start, $"offer:{agentId}");
+            await store.AcceptAsync(Pilot, agentId, Start, $"accept:{agentId}");
+            await store.MarkObjectiveCompletedAsync(Pilot, agentId, Start, $"objective:{agentId}");
+
+            var away = await machine.DoActionAsync(Pilot, agent, PyNone.Instance, false, default);
+            Assert.Equal(remote, away.Actions.Any(action => action.ButtonType == AgentDialogueButton.CompleteRemotely));
+            var present = await machine.DoActionAsync(Pilot, agent, PyNone.Instance, true, default);
+            Assert.Contains(present.Actions, action => action.ButtonType == AgentDialogueButton.Complete);
+            await machine.DoActionAsync(Pilot, agent, new PyInt(AgentDialogueToken.CompleteReady), false, default);
+        }
+        Assert.Equal([Agent], turnedIn);
+    }
+
     private static MissionStaticCatalog BranchCatalog() => MissionStaticCatalog.FromRows(1,
         new long[] { 9101, 9102, 9104 }.Select(id => new SdeRow(id, JsonSerializer.SerializeToElement(new { name = new { en = $"Step {id}" } }))).ToArray(),
         [new SdeRow(9001, JsonDocument.Parse(Arc.Replace("[9102]", "[9102,9104]", StringComparison.Ordinal)).RootElement.Clone())],

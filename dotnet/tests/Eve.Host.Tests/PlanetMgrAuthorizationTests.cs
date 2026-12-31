@@ -76,6 +76,8 @@ public sealed class PlanetMgrAuthorizationTests
             ("GMConvertCommandCenter", service.GMConvertCommandCenter),
             ("GMGetSynchedServerState", service.GMGetSynchedServerState),
             ("GMGetLocalDistributionReport", service.GMGetLocalDistributionReport),
+            ("GMRunDepletionSim", service.GMRunDepletionSim),
+            ("GMCreateNuggetLayer", call => ValueTask.FromResult(service.GMCreateNuggetLayer(call))),
         };
 
         foreach (var (name, invoke) in methods)

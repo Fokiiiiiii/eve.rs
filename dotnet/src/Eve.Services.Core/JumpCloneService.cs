@@ -110,6 +110,12 @@ public interface IJumpCloneSpace
     /// <summary>The clone bay of a structure for the character (a medical or jump clone service it has, and the docking right); null when none.</summary>
     ValueTask<StructureCloneBay?> StructureBayAsync(long characterId, long structureId, CancellationToken cancellationToken);
 
+    /// <summary>The structure's name, for the text of a refusal.</summary>
+    ValueTask<string> StructureNameAsync(long structureId, CancellationToken cancellationToken) => ValueTask.FromResult(structureId.ToString());
+
+    /// <summary>Whether the clone lies in Pochven, which no clone can be jumped into from outside.</summary>
+    ValueTask<bool> IsInPochvenAsync(JumpCloneRecord clone, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+
     /// <summary>The active, in-space ship destination and its authoritative pose; null when the ship is unavailable.</summary>
     ValueTask<ShipCloneDestination?> ShipDestinationAsync(long shipId, CancellationToken cancellationToken) =>
         ValueTask.FromResult<ShipCloneDestination?>(null);
@@ -491,6 +497,8 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         var current = DockedLocation(call.Session);
         if (call.Session.CharacterId is not { } characterId || characterId <= 0 || current == 0)
             throw MachoErrors.ThrowUserError("NotAtStation");
+        if (!IsStationDock(call.Session))
+            await RequireStructureBayAsync(characterId, current, call.Cancellation);
         var destination = Number(call.Arg(0)) ?? 0;
         var cloneId = Number(call.Arg(1)) ?? 0;
         var confirmed = call.Arg(3) is PyBool { Value: true };
@@ -499,20 +507,19 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
             ?? throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Jump clone not found")));
         var now = Py.FileTimeFromUnixMs(nowUnixMs());
         var cooldownHours = 0;
+        var targetBay = target.LocationKind == "structure"
+            ? await RequireStructureBayAsync(characterId, target.LocationId, call.Cancellation) : null;
         if (target.LocationId != current)
         {
+            if (spaceLink?.Space is { } space && await space.IsInPochvenAsync(target, call.Cancellation))
+                throw MachoErrors.ThrowUserError("CloneJumpTriglavianSpace");
             var level = await Store().SkillLevelAsync(characterId, CloneJumpRules.SynchronizingSkillId, call.Cancellation);
             cooldownHours = CloneJumpRules.CooldownHours(level);
             if (CloneJumpRules.CooldownActive(snapshot.TimeLastJumpFileTime, cooldownHours, now))
                 throw CloneJumpCooldown();
         }
-        if (target.LocationKind == "structure")
-        {
-            if (await Space().StructureBayAsync(characterId, target.LocationId, call.Cancellation) is not { } targetBay)
-                throw MachoErrors.ThrowUserError("StructureCloneBayDenied", ("structureName", new PyStr(target.LocationId.ToString())));
-            if (!confirmed)
-                throw MachoErrors.ThrowUserError("JumpCheckIntoStructure", ("structureID", new PyLong(targetBay.StructureId)));
-        }
+        if (targetBay is not null && !confirmed)
+            throw MachoErrors.ThrowUserError("JumpCheckIntoStructure", ("structureID", new PyLong(targetBay.StructureId)));
 
         var (fee, ownerCorporationId) = await CloneJumpFee(call);
         var approved = call.Arg(2) switch
@@ -586,6 +593,11 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         call.Session.SendNotification("OnJumpCloneTransitionCompleted", "clientID");
         return PyNone.Instance;
     }
+
+    private async ValueTask<StructureCloneBay> RequireStructureBayAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
+        await Space().StructureBayAsync(characterId, structureId, cancellationToken)
+            ?? throw MachoErrors.ThrowUserError("StructureCloneBayDenied",
+                ("structureName", new PyStr(await Space().StructureNameAsync(structureId, cancellationToken))));
 
     private async Task TellImplantsChangedAsync(ClientSession session, long characterId, TrainingUpdate? learningUpdate)
     {

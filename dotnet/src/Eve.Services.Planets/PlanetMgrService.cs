@@ -405,6 +405,60 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         return Py.Tuple(new PyLong(duration), Py.KeyVal([("ownerID", new PyLong(owner)), .. fields]));
     }
 
+    /// <summary>
+    /// GMRunDepletionSim(typeID, info): the depletion pin window's points (longitude, latitude, amount, duration in minutes, headRadius)
+    /// extract from the planet's shared resource layer for info.totalDuration.
+    /// </summary>
+    [Method("GMRunDepletionSim")]
+    public async ValueTask<PyValue> GMRunDepletionSim(ServiceCall call)
+    {
+        RequireGameMaster(call);
+        static IReadOnlyList<KeyValuePair<PyValue, PyValue>> Fields(PyValue value) =>
+            [.. JsSemantics.DictEntries(value is PyObject obj ? obj.Args : value)];
+        static PyValue? Read(IReadOnlyList<KeyValuePair<PyValue, PyValue>> fields, string name) =>
+            fields.FirstOrDefault(pair => JsSemantics.StringValue(pair.Key) == name).Value;
+        var info = Fields(call.Arg(1));
+        var total = Integral(Read(info, "totalDuration")) ?? 0;
+        var rows = Read(info, "points") switch { PyList list => list.Items, PyTuple tuple => tuple.Items, _ => [] };
+        var points = new List<(Head Head, double Amount, long Duration, double HeadRadius)>();
+        foreach (var row in rows.Take(PlanetRules.EcuMaxHeads * 10))
+        {
+            var fields = Fields(row);
+            var (longitude, latitude) = (Number(Read(fields, "longitude")), Number(Read(fields, "latitude")));
+            var (amount, minutes, radius) = (Number(Read(fields, "amount")), Number(Read(fields, "duration")), Number(Read(fields, "headRadius")));
+            if (double.IsFinite(longitude) && double.IsFinite(latitude) && double.IsFinite(amount) && amount > 0 &&
+                minutes is >= 1 and <= 525_600 && double.IsFinite(radius))
+                points.Add((new Head(points.Count, latitude, longitude), amount, (long)minutes * TimeSpan.TicksPerMinute,
+                    Math.Clamp(radius, PlanetRules.RadiusMin, PlanetRules.RadiusMax)));
+        }
+        var planetId = PlanetOf(call);
+        var body = await BodyAsync(planetId, call.Cancellation);
+        if (Integral(call.Arg(0)) is not (> 0 and <= int.MaxValue and { } type) || !PlanetSurvey.ResourcesOf(body.TypeId).Contains((int)type) ||
+            total is <= 0 or > 3650 * TimeSpan.TicksPerDay || points.Count == 0)
+            return PyNone.Instance;
+
+        await using var connection = await source.OpenConnectionAsync(call.Cancellation);
+        await using var transaction = await connection.BeginTransactionAsync(call.Cancellation);
+        var depleted = new ResourceDepletion(field, planetId, Ticks());
+        depleted.Load(await store.LockDepletionAsync(connection, transaction, planetId, call.Cancellation));
+        depleted.Simulate((int)type, catalog.TypesInGroup(PlanetGroups.Ecu).MinBy(extractor => extractor.TypeId)!, total, points);
+        if (depleted.Changed)
+            await store.SaveDepletionAsync(connection, transaction, planetId, depleted.Events, call.Cancellation);
+        await transaction.CommitAsync(call.Cancellation);
+        return PyNone.Instance;
+    }
+
+    /// <summary>
+    /// GMCreateNuggetLayer(planetID, typeID): the client shows the layer with GMGetCompleteResource right after. The resource field already
+    /// holds its rich spots, so nothing is generated.
+    /// </summary>
+    [Method("GMCreateNuggetLayer")]
+    public PyValue GMCreateNuggetLayer(ServiceCall call)
+    {
+        RequireGameMaster(call);
+        return PyNone.Instance;
+    }
+
     private static void RequireGameMaster(ServiceCall call)
     {
         if (!GameMasterRoles.Has(call.Session, GameMasterRoles.Gml))

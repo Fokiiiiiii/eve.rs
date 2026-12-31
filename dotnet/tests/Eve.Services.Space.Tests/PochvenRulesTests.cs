@@ -11,10 +11,10 @@ public sealed class PochvenRulesTests
     private const int ConcordFaction = 500_006, SerpentisFaction = 500_020;
 
     [Fact]
-    public void The_capital_groups_are_the_six_the_sde_names_and_no_other()
+    public void The_capital_groups_are_the_eight_the_sde_names_and_no_other()
     {
-        var capitals = Enumerable.Range(0, 2_000).Where(PochvenRules.IsCapitalGroup).ToArray();
-        Assert.Equal([30, 485, 547, 659, 883, 1538], capitals);
+        var capitals = Enumerable.Range(0, 6_000).Where(PochvenRules.IsCapitalGroup).ToArray();
+        Assert.Equal([30, 485, 547, 659, 883, 1538, 4594, 5120], capitals);
     }
 
     [Fact]

@@ -21,7 +21,12 @@ internal sealed partial class CharacterServicesComposition
     private void LinkJumpCloneSpace()
     {
         jumpCloneSpace.StaffAudit = new Eve.Host.Persistence.StaffAuditStore(source, accounts.Schema).RunAsync;
-        jumpCloneSpace.Space = new HostJumpCloneSpace(spaceSessions, ships, dogma, characterSessions, StructureCloneBayAsync, items);
+        jumpCloneSpace.Space = new HostJumpCloneSpace(spaceSessions, ships, dogma, characterSessions, StructureCloneBayAsync, items, stations,
+            async (structureId, token) =>
+            {
+                await using var connection = await source.OpenConnectionAsync(token);
+                return await structureStore.GetAsync(connection, null, structureId, false, token);
+            });
         jumpCloneSpace.LearningChanged = (characterId, update) => announcer.AnnounceLearningChangedAsync(characterId, update);
     }
 

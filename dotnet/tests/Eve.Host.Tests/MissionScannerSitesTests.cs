@@ -18,6 +18,7 @@ public sealed class MissionScannerSitesTests
     [Theory]
     [InlineData(4091, 32365, 32367, true, 0)]
     [InlineData(4092, 32366, 32369, false, 0)]
+    [InlineData(3684, 30778, 30779, true, 0)]
     [InlineData(2054, 2595, 64880, false, 1)]
     [InlineData(2059, 27059, 27278, true, 2)]
     public void Hacking_mission_contents_resolve_to_rooms_in_the_installed_dungeon(

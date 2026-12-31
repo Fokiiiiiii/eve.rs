@@ -228,6 +228,8 @@ public sealed partial class SpaceSessions
     {
         if (await _ships.MissingBoardingSkillsAsync(characterId, shipId, cancellationToken) is { } missing)
             throw await BoardingSkillErrorAsync(missing, cancellationToken);
+        if (await _ships.IncompleteStrategicCruiserAsync(shipId, ownerId: null, cancellationToken) is not null)
+            throw Notify("A strategic cruiser requires a valid Core, Defensive, Offensive, and Propulsion subsystem fit before it can be boarded.");
     }
 
     private async ValueTask<MachoWrappedException> BoardingSkillErrorAsync(BoardingSkillDeficit result, CancellationToken cancellationToken)
@@ -499,6 +501,8 @@ public sealed partial class SpaceSessions
                     return new Eve.Services.Dogma.DogmaInfo(_statics).ActivationState(active, FileTimeNow());
                 throw MachoErrors.ThrowUserError("ShipNotInHangar");
             }
+            if (await _ships.IncompleteStrategicCruiserAsync(shipId, characterId, cancellationToken) is { } incomplete)
+                throw Notify(incomplete);
 
             PyValue? dockedState = null;
             var boarding = await _transitions.ExecuteAsync(

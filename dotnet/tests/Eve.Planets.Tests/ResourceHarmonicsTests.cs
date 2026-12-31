@@ -73,4 +73,24 @@ public class ResourceHarmonicsTests
         recovered.Load(depletion.Events);
         Assert.Equal(before, Quote(recovered));
     }
+
+    [Fact]
+    public void A_staff_simulation_runs_back_to_back_programs_that_end_now()
+    {
+        const int resource = 3;
+        const long planet = 2, now = 1_000 * PlanetRules.Hour, day = 24 * PlanetRules.Hour;
+        var extractor = new TypeInfo(1, PlanetGroups.Ecu, 0, 0, null, new Dictionary<int, double> { [PlanetAttr.EcuMaxVolume] = 10 });
+        var head = new Head(0, Math.PI / 2, Math.PI / 4);
+        var depletion = new ResourceDepletion(new DirectionalField(), planet, now);
+
+        depletion.Simulate(resource, extractor, 3 * day, [(head, 500, day, PlanetRules.RadiusMax)]);
+
+        Assert.True(depletion.Changed);
+        Assert.Equal([now - 2 * day, now - day, now], depletion.Events.Select(entry => entry.ExpiryTime));
+        Assert.True(depletion.PressureAt(planet, resource, Math.Tau - head.Longitude, head.Latitude) > depletion.Events[2].Strength);
+
+        var tooShort = new ResourceDepletion(new DirectionalField(), planet, now);
+        tooShort.Simulate(resource, extractor, day - 1, [(head, 500, day, PlanetRules.RadiusMax)]);
+        Assert.False(tooShort.Changed);
+    }
 }

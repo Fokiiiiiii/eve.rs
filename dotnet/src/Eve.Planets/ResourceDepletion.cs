@@ -28,11 +28,40 @@ public sealed class ResourceDepletion(IResourceField baseline, long planetId, lo
         if (ecu.ProgramType is not { } resource || ecu.ExpiryTime is not { } expiry || ecu.Heads.Count == 0)
             return;
 
-        var radius = Math.Clamp(ecu.HeadRadius * Math.Max(1, type.Attr(PlanetAttr.ExtractorDepletionRange, 5)), ecu.HeadRadius, 0.45);
+        Add(resource, expiry, ecu.HeadRadius, ecu.QtyPerCycle, [.. ecu.Heads], type);
+        Changed = true;
+        Rebuild();
+    }
+
+    /// <summary>
+    /// Staff simulation: one head at each point extracts <c>Amount</c> per program, program after program, over the whole duration,
+    /// which ends now.
+    /// </summary>
+    public void Simulate(int resource, TypeInfo extractor, long totalDuration, IEnumerable<(Head Head, double Amount, long Duration, double HeadRadius)> points)
+    {
+        var programs = new List<(long Expiry, Head Head, double Amount, double HeadRadius)>();
+        foreach (var (head, amount, duration, headRadius) in points)
+        {
+            var count = totalDuration / duration;
+            // only the last ones can stay in the layer's history
+            for (var left = Math.Min(count, LayerHistory) - 1; left >= 0; left--)
+                programs.Add((time - totalDuration % duration - left * duration, head, amount, headRadius));
+        }
+        foreach (var program in programs.OrderBy(program => program.Expiry))
+        {
+            Add(resource, program.Expiry, program.HeadRadius, program.Amount, [program.Head], extractor);
+            Changed = true;
+        }
+        Rebuild();
+    }
+
+    private void Add(int resource, long expiry, double headRadius, double quantity, Head[] heads, TypeInfo type)
+    {
+        var radius = Math.Clamp(headRadius * Math.Max(1, type.Attr(PlanetAttr.ExtractorDepletionRange, 5)), headRadius, 0.45);
         var rate = Math.Max(0.1, type.Attr(PlanetAttr.ExtractorDepletionRate, 1));
-        var capacity = Math.Max(1, PressureScale * type.Attr(PlanetAttr.EcuMaxVolume) * ecu.Heads.Count);
-        var strength = Math.Clamp(0.16 * rate * ecu.QtyPerCycle / capacity, 0.01, 0.2);
-        _events.Add(new(resource, expiry, radius, strength, [.. ecu.Heads]));
+        var capacity = Math.Max(1, PressureScale * type.Attr(PlanetAttr.EcuMaxVolume) * heads.Length);
+        var strength = Math.Clamp(0.16 * rate * quantity / capacity, 0.01, 0.2);
+        _events.Add(new(resource, expiry, radius, strength, heads));
         var excess = _events.Count(entry => entry.ResourceTypeId == resource) - LayerHistory;
         for (var i = 0; excess > 0 && i < _events.Count; i++)
         {
@@ -40,8 +69,6 @@ public sealed class ResourceDepletion(IResourceField baseline, long planetId, lo
             _events.RemoveAt(i--);
             excess--;
         }
-        Changed = true;
-        Rebuild();
     }
 
     private double Remaining(DepletionEvent entry) => Math.Exp(-Math.Max(0d, time - (double)entry.ExpiryTime) / RecoveryTime);

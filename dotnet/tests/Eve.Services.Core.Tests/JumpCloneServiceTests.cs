@@ -181,6 +181,28 @@ public sealed class JumpCloneServiceTests
         Assert.Equal((100L, 0L), observedLocation!.Value);
     }
 
+    [Theory]
+    [InlineData(true, false, "CloneJumpTriglavianSpace")]
+    [InlineData(false, true, "StructureCloneBayDenied")]
+    public async Task Clone_jump_is_refused_into_Pochven_and_from_a_structure_without_a_clone_bay(bool pochven, bool closedOrigin, string expected)
+    {
+        var store = new SettlingStore();
+        var service = new JumpCloneService(() => 1_700_000_000_000, store,
+            new JumpCloneSpaceLink { Space = new CloneSpace { Pochven = pochven, BayClosed = closedOrigin } });
+        var session = new ClientSession(new Sink()) { SessionId = 1, CharacterId = 42 };
+        session.Set(closedOrigin ? "structureid" : "stationid", new PyLong(100));
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => ((IService)service).CallAsync(new ServiceCall
+        {
+            Session = session,
+            Method = "CloneJump",
+            Args = [new PyLong(200), new PyLong(900), new PyReal(900_000), PyBool.True],
+        }).AsTask());
+
+        Assert.Equal(expected, error.Error.UserErrorMessage);
+        Assert.False(store.JumpCommitted);
+    }
+
     [Fact]
     public async Task Successful_ship_clone_jump_sends_one_empty_transition_notice_after_settlement()
     {
@@ -267,13 +289,16 @@ public sealed class JumpCloneServiceTests
         public decimal Fee { get; set; } = 1250m;
         public ShipCloneDestination? ShipDestination { get; init; }
         public ClientSession? Captain { get; init; }
+        public bool Pochven { get; init; }
+        public bool BayClosed { get; init; }
 
+        public ValueTask<bool> IsInPochvenAsync(JumpCloneRecord clone, CancellationToken cancellationToken) => ValueTask.FromResult(Pochven);
         public ValueTask<ShipCloneBay?> ActiveShipAsync(ClientSession session, CancellationToken cancellationToken) => ValueTask.FromResult<ShipCloneBay?>(null);
         public ValueTask<double?> DistanceAsync(ClientSession first, long firstShipId, ClientSession second, long secondShipId, CancellationToken cancellationToken) => ValueTask.FromResult<double?>(null);
         public ClientSession? SessionOf(long characterId) => null;
         public ClientSession? PilotOf(long shipId) => ShipDestination?.ShipId == shipId ? Captain : null;
         public ValueTask<StructureCloneBay?> StructureBayAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<StructureCloneBay?>(new StructureCloneBay(structureId, 99, Fee));
+            ValueTask.FromResult(BayClosed ? null : new StructureCloneBay(structureId, 99, Fee));
         public ValueTask<ShipCloneDestination?> ShipDestinationAsync(long shipId, CancellationToken cancellationToken) =>
             ValueTask.FromResult(ShipDestination?.ShipId == shipId ? ShipDestination : null);
         public async Task<string?> RelocateForCloneJumpAsync(ClientSession session, ShipCloneDestination destination,

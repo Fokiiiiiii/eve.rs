@@ -20,8 +20,9 @@ public static class PochvenRules
     /// <summary>The NPC corporation each faction names in the SDE (<c>factions.corporationID</c>).</summary>
     public const int DrifterCorporationId = 1_000_274, RogueDroneCorporationId = 1_000_287, TriglavianCorporationId = 1_000_298, EdencomCorporationId = 1_000_297;
 
-    /// <summary>The capital ship groups (SDE): Titan 30, Dreadnought 485, Carrier 547, Supercarrier 659, Force Auxiliary 1538, Capital Industrial Ship 883.</summary>
-    public const int TitanGroupId = 30, DreadnoughtGroupId = 485, CarrierGroupId = 547, SupercarrierGroupId = 659, ForceAuxiliaryGroupId = 1_538, CapitalIndustrialGroupId = 883;
+    /// <summary>The capital ship groups (SDE): Titan 30, Dreadnought 485, Carrier 547, Supercarrier 659, Force Auxiliary 1538, Capital Industrial Ship 883, Lancer Dreadnought 4594, Command Carrier 5120.</summary>
+    public const int TitanGroupId = 30, DreadnoughtGroupId = 485, CarrierGroupId = 547, SupercarrierGroupId = 659, ForceAuxiliaryGroupId = 1_538, CapitalIndustrialGroupId = 883,
+        LancerDreadnoughtGroupId = 4_594, CommandCarrierGroupId = 5_120;
 
     public const string CapitalStargateRefusal = "Capital ships cannot use this stargate.";
 
@@ -30,7 +31,8 @@ public static class PochvenRules
     public static bool IsPochvenRegion(int regionId) => regionId == RegionId;
 
     public static bool IsCapitalGroup(int groupId) =>
-        groupId is TitanGroupId or DreadnoughtGroupId or CarrierGroupId or SupercarrierGroupId or ForceAuxiliaryGroupId or CapitalIndustrialGroupId;
+        groupId is TitanGroupId or DreadnoughtGroupId or CarrierGroupId or SupercarrierGroupId or ForceAuxiliaryGroupId or CapitalIndustrialGroupId
+            or LancerDreadnoughtGroupId or CommandCarrierGroupId;
 
     /// <summary>The refusal of a stargate jump by a ship of this group in this region, or null when this rule allows it. Capital ships cannot use stargates
     public static string? StargateRefusal(int regionId, int shipGroupId) =>

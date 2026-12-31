@@ -262,6 +262,19 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         return await MissingBoardingSkillsAsync(type, () => skills.ForCharacterAsync(characterId, cancellationToken));
     }
 
+    /// <summary>What a Strategic Cruiser of this owner lacks before it can be boarded, or null for a complete one and for every other hull.</summary>
+    public async Task<string?> IncompleteStrategicCruiserAsync(long shipId, long? ownerId, CancellationToken cancellationToken)
+    {
+        if (await items.GetAsync(shipId, cancellationToken) is not { } ship || ownerId is { } owner && ship.OwnerId != owner)
+            return null;
+        await statics.EnsureTypesAsync([ship.TypeId], cancellationToken);
+        if (statics.Type(ship.TypeId)?.GroupId != StrategicCruisers.GroupId)
+            return null;
+        var contents = await items.InLocationAsync(ship.Id, ship.OwnerId, cancellationToken);
+        await statics.EnsureTypesAsync(contents.Select(item => item.TypeId), cancellationToken);
+        return StrategicCruisers.IncompleteFit(contents.Where(item => IsSubsystem(item.TypeId)).Select(item => item.Flag));
+    }
+
     private static async Task<BoardingSkillDeficit?> MissingBoardingSkillsAsync(
         TypeDef type, Func<Task<IReadOnlyList<CharacterSkill>>> readSkills)
     {

@@ -247,7 +247,7 @@ sealed class PersistenceInsuranceWriteModel(
         Eve.Services.Core.InsuranceCancellationCommand command,
         CancellationToken cancellationToken)
     {
-        if (command.ShipId <= 0 || command.RequestedAtFileTime <= 0 || !command.Actor.IsDocked || command.Actor.CharacterId <= 0)
+        if (command.ShipId <= 0 || command.RequestedAtFileTime <= 0 || command.Actor.CharacterId <= 0)
             return Result(Eve.Services.Core.InsuranceMutationStatus.InvalidRequest);
 
         await _gate.WaitAsync(cancellationToken);
@@ -255,8 +255,7 @@ sealed class PersistenceInsuranceWriteModel(
         {
             await using var connection = await source.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-            var ship = await items.LockAndGetAsync(connection, transaction, command.ShipId, cancellationToken);
-            if (ship is null || !await AtInsuranceLocationAsync(connection, transaction, ship, command.Actor, cancellationToken))
+            if (await items.LockAndGetAsync(connection, transaction, command.ShipId, cancellationToken) is null)
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible);
 
             await LockInsuranceContractsAsync(connection, transaction, cancellationToken);

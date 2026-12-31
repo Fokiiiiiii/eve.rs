@@ -537,7 +537,7 @@ private readonly IInsuranceWriteModel? _writeModel;
         EnsureBoundObject(call);
         var shipId = PositiveId(call.Arg(0));
         var actor = Actor(call.Session);
-        if (shipId == 0 || !actor.IsDocked || actor.CharacterId <= 0)
+        if (shipId == 0 || actor.CharacterId <= 0)
         {
             throw Eve.Services.MachoErrors.ThrowUserError("InsCouldNotFindItem");
         }

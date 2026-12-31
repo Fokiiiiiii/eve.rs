@@ -3,7 +3,9 @@ using Eve.Inventory;
 using Eve.Services;
 using Eve.Services.Core;
 using Eve.Services.Space;
+using Eve.Services.Space.Pochven;
 using Eve.Ships;
+using Eve.Universe;
 
 namespace Eve.Host;
 
@@ -12,7 +14,8 @@ namespace Eve.Host;
 /// distance of two ships in the scene, the online sessions, and the structures' clone bays.
 /// </summary>
 internal sealed class HostJumpCloneSpace(SpaceSessions? space, CharacterShips ships, DogmaStatic dogma, CharacterSessions sessions,
-    Func<long, long, CancellationToken, ValueTask<StructureCloneBay?>> structureBay, PgItemStore items) : IJumpCloneSpace
+    Func<long, long, CancellationToken, ValueTask<StructureCloneBay?>> structureBay, PgItemStore items,
+    StationCatalog stations, Func<long, CancellationToken, ValueTask<Eve.Structures.StructureRecord?>> structureOf) : IJumpCloneSpace
 {
 
     private const int CloneVatBayI = 23735;
@@ -93,4 +96,17 @@ internal sealed class HostJumpCloneSpace(SpaceSessions? space, CharacterShips sh
 
     public ValueTask<StructureCloneBay?> StructureBayAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
         structureBay(characterId, structureId, cancellationToken);
+
+    public async ValueTask<string> StructureNameAsync(long structureId, CancellationToken cancellationToken) =>
+        await structureOf(structureId, cancellationToken) is { Name.Length: > 0 } structure ? structure.Name : structureId.ToString();
+
+    public async ValueTask<bool> IsInPochvenAsync(JumpCloneRecord clone, CancellationToken cancellationToken)
+    {
+        if (clone.LocationKind == "station")
+            return stations.Get(clone.LocationId) is { } station && PochvenRules.IsPochvenRegion(station.RegionId);
+        var system = clone.LocationKind == "structure"
+            ? (await structureOf(clone.LocationId, cancellationToken))?.SolarSystemId
+            : (await items.GetAsync(clone.LocationId, cancellationToken))?.LocationId;
+        return system is > 0 and <= int.MaxValue && space?.RegionOfSystem((int)system) is { } region && PochvenRules.IsPochvenRegion(region);
+    }
 }

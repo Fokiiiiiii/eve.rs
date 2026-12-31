@@ -284,7 +284,7 @@ public sealed class WarsInfoMgrServiceTests
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
-            var offer = await store.CreateAsync(connection, transaction, 101, 1, 1001, 1002, 1003, 1002,
+            var offer = await store.CreateAsync(connection, transaction, 101, 2, 1001, 1002, 1003, 1002,
                 100m, 1000, "", 42, Py.FileTimeFromUnixMs(rig.Now));
             negotiationId = offer.Id;
             await transaction.CommitAsync();

@@ -14,6 +14,7 @@ public static class AgentDialogueButton
     public const int Accept = 3;
     public const int AcceptRemotely = 5;
     public const int Complete = 6;
+    public const int CompleteRemotely = 7;
     public const int Continue = 8;
     public const int Decline = 9;
     public const int Defer = 10;
@@ -100,7 +101,8 @@ public sealed record AgentDialogueSources(
     Func<long, long, IReadOnlyList<MissionStatic>>? DialogueBranches = null,
     Func<long, AgentMissionAgentData, bool, bool>? AtConversationLocation = null,
     Func<long, int[], CancellationToken, ValueTask<IReadOnlyDictionary<int, int>>>? ReadAccessSkillLevels = null,
-    Func<AgentMissionRecord, bool>? CanAcceptRemotely = null);
+    Func<AgentMissionRecord, bool>? CanAcceptRemotely = null,
+    Func<AgentMissionRecord, bool>? CanCompleteRemotely = null);
 
 
 public sealed record AgentDialogueReply(PyValue AgentSays, IReadOnlyList<(long ActionId, int ButtonType)> Actions, PyDict LastActionInfo)
@@ -230,7 +232,7 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                 }
                 break;
 
-            case AgentDialogueButton.Complete when mission?.State == AgentMissionState.Accepted:
+            case AgentDialogueButton.Complete or AgentDialogueButton.CompleteRemotely when mission?.State == AgentMissionState.Accepted:
                 long? loyaltyPointsPaid = null;
                 try
                 {
@@ -243,7 +245,7 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                     // where the agent is, so the agent's place is asked only of the other missions
                     else if (sources.OnMissionTurnIn is { } turnIn && (IsFetch(mission)
                         ? stationId > 0 && stationId == agent.BaseLocationId
-                        : atAgentLocation && mission.ObjectiveCompleted))
+                        : (atAgentLocation || AllowsRemoteTurnIn(mission)) && mission.ObjectiveCompleted))
                     {
                         loyaltyPointsPaid = await turnIn(characterId, agent.AgentId, cancellationToken);
                     }
@@ -356,6 +358,8 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
     /// <summary>Whether the mission's objective is items brought to the agent (a fetch).</summary>
     private bool IsFetch(AgentMissionRecord mission) => sources.IsFetchMission?.Invoke(mission.Content.MissionId) == true;
 
+    private bool AllowsRemoteTurnIn(AgentMissionRecord mission) => sources.CanCompleteRemotely?.Invoke(mission) == true;
+
     private static bool CanQuit(AgentMissionRecord mission, bool atAgentLocation) =>
         atAgentLocation || AgentMissionKindRules.MissionKindOf(mission.Content.MissionTypeLabel) == "courier";
 
@@ -398,13 +402,16 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
         if (mission?.State == AgentMissionState.Accepted)
         {
             var heldActions = new List<(long ActionId, int ButtonType)>();
+            var remote = AllowsRemoteTurnIn(mission) &&
+                !(sources.AtConversationLocation?.Invoke(characterId, agent, atAgentLocation) ?? atAgentLocation);
             var canAttemptTurnIn = sources.CourierTurnInStation?.Invoke(mission) is { } destination
                 ? stationId == destination && sources.OnCourierTurnIn is not null
                 : sources.OnMissionTurnIn is not null && (IsFetch(mission)
                     ? stationId > 0 && stationId == agent.BaseLocationId
-                    : atAgentLocation);
+                    : atAgentLocation || AllowsRemoteTurnIn(mission));
             if (actionResponse || canAttemptTurnIn)
-                heldActions.Add((actionResponse ? AgentDialogueToken.Complete : AgentDialogueToken.CompleteReady, AgentDialogueButton.Complete));
+                heldActions.Add((actionResponse ? AgentDialogueToken.Complete : AgentDialogueToken.CompleteReady,
+                    remote ? AgentDialogueButton.CompleteRemotely : AgentDialogueButton.Complete));
             if (CanQuit(mission, atAgentLocation))
                 heldActions.Add((actionResponse ? AgentDialogueToken.Quit : AgentDialogueToken.QuitReady, AgentDialogueButton.Quit));
             var message = mission.ObjectiveCompleted

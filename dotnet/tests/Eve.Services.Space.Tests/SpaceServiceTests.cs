@@ -94,7 +94,7 @@ public class SpaceServiceTests
     }
 
     [PgFact]
-    public async Task A_saved_tengu_fitting_swaps_a_removable_rig_only_when_the_replacement_fits()
+    public async Task A_saved_tengu_fitting_keeps_the_rig_that_is_already_fitted()
     {
         const int tenguType = 29_984;
         const int originalType = 31_790;
@@ -117,15 +117,13 @@ public class SpaceServiceTests
                 Py.KeyVal(("modulesByFlag", new PyDict([new(new PyInt(rigFlag), new PyInt(item.TypeId))]))),
                 new PyDict([]), PyBool.True]);
 
-        Assert.Single(Assert.IsType<PyList>(await FitAsync(wrongSize)).Items);
-        Assert.Equal(tengu.Id, (await rig.Items.GetAsync(original.Id))!.LocationId);
-        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(wrongSize.Id))!.LocationId);
-
-        Assert.Empty(Assert.IsType<PyList>(await FitAsync(replacement)).Items);
-        var returned = (await rig.Items.GetAsync(original.Id))!;
-        var fitted = (await rig.Items.GetAsync(replacement.Id))!;
-        Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (returned.LocationId, returned.Flag));
-        Assert.Equal((tengu.Id, rigFlag), (fitted.LocationId, fitted.Flag));
+        foreach (var candidate in new[] { wrongSize, replacement })
+        {
+            Assert.Empty(Assert.IsType<PyList>(await FitAsync(candidate)).Items);
+            var kept = (await rig.Items.GetAsync(original.Id))!;
+            Assert.Equal((tengu.Id, rigFlag), (kept.LocationId, kept.Flag));
+            Assert.Equal(Rig.Station, (await rig.Items.GetAsync(candidate.Id))!.LocationId);
+        }
     }
 
     [PgFact]
@@ -1143,13 +1141,41 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task Boarding_a_strategic_cruiser_needs_one_subsystem_of_each_class()
+    {
+        var (rig, character, session) = await DockedAsync();
+        await using var _ = rig;
+        const int tengu = 29984;
+        (int Type, int Flag)[] subsystems = [(45625, 125), (45589, 126), (45601, 127), (45613, 128)];
+        await rig.Statics.EnsureTypesAsync([tengu, .. subsystems.Select(subsystem => subsystem.Type)]);
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, tengu);
+        var ship = (await rig.Ships.GrantAsync(character.CharacterId, tengu, 1, singleton: true))!.Single().After;
+        var oid = await rig.BindShipAsync(session);
+
+        var denied = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(
+            session, "Board", oid, new PyLong(ship.Id), new PyLong(character.ShipId)));
+        Assert.Equal("CustomNotify", denied.Error.UserErrorMessage);
+        Assert.Equal(character.ShipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            foreach (var (type, flag) in subsystems)
+                await rig.Items.CreateAsync(connection, transaction, new Eve.Inventory.NewItem(type, character.CharacterId, ship.Id, flag, 1, true));
+            await transaction.CommitAsync();
+        }
+        await rig.ShipCallAsync(session, "Board", oid, new PyLong(ship.Id), new PyLong(character.ShipId));
+        Assert.Equal(ship.Id, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
+    }
+
+    [PgFact]
     public async Task Boarding_a_ship_is_refused_until_its_published_skill_requirements_are_trained()
     {
         var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
-        const int tenguTypeId = 29984;
-        await rig.Statics.EnsureTypesAsync([tenguTypeId], CancellationToken.None);
-        var shipType = rig.Statics.Type(tenguTypeId)!;
+        const int cruiserTypeId = 621;
+        await rig.Statics.EnsureTypesAsync([cruiserTypeId], CancellationToken.None);
+        var shipType = rig.Statics.Type(cruiserTypeId)!;
         var required = Eve.Fitting.FittingRules.RequiredSkills(shipType).ToArray();
         Assert.NotEmpty(required);
 
@@ -1160,7 +1186,7 @@ public class SpaceServiceTests
             await transaction.CommitAsync();
         }
 
-        var ship = (await rig.Ships.GrantAsync(character.CharacterId, tenguTypeId, 1, singleton: true))!.Single().After;
+        var ship = (await rig.Ships.GrantAsync(character.CharacterId, cruiserTypeId, 1, singleton: true))!.Single().After;
         var oid = await rig.BindShipAsync(session);
         var denied = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(
             session, "Board", oid, new PyLong(ship.Id), new PyLong(character.ShipId)));
@@ -1168,7 +1194,7 @@ public class SpaceServiceTests
         var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(denied.Error.Payload).Header).Items[1]);
         var parameters = Assert.IsType<PyDict>(args.Items[1]).Entries.ToDictionary(
             pair => Assert.IsType<PyStr>(pair.Key).Value, pair => pair.Value);
-        Assert.Equal(new PyInt(tenguTypeId), parameters["item"]);
+        Assert.Equal(new PyInt(cruiserTypeId), parameters["item"]);
         Assert.Equal(new PyInt(required.Length), parameters["skillCount"]);
         Assert.Contains($" : Level {required[0].Level}", Assert.IsType<PyStr>(parameters["requiredSkills"]).Value);
         Assert.Equal(character.ShipId, session.GetInt("shipid"));
@@ -1176,7 +1202,7 @@ public class SpaceServiceTests
         Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar),
             ((await rig.Items.GetAsync(ship.Id))!.LocationId, (await rig.Items.GetAsync(ship.Id))!.Flag));
 
-        await TrainBoardingSkillsAsync(rig, character.CharacterId, tenguTypeId);
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, cruiserTypeId);
 
         var boarded = Assert.IsType<PyTuple>(await rig.ShipCallAsync(
             session, "Board", oid, new PyLong(ship.Id), new PyLong(character.ShipId)));
@@ -3221,15 +3247,21 @@ public class SpaceServiceTests
             return Task.CompletedTask;
         };
 
-        foreach (var reason in new[] { "TARGET_NOT_FOUND", "WARP_DISTANCE_TOO_CLOSE" })
+        foreach (var (reason, text) in new[]
+        {
+            ("WARP_DISTANCE_TOO_CLOSE", "You are already close enough. Approach instead of warping."),
+            ("WARP_BLOCKED", "You cannot warp there right now."),
+        })
         {
             rig.Sim.WarpAnswer = new CommandReply(false, 0, reason);
             var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.BeyonceCallAsync(session, "CmdWarpToStuff", oid, new PyStr("item"), new PyInt(99999999)));
             Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
             var values = (PyDict)((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items[1];
-            Assert.Equal("You cannot warp there right now.", // The recorded warp refusal uses this text.
-                JsSemantics.StringValue(values.Entries.Single().Value));
+            Assert.Equal(text, JsSemantics.StringValue(values.Entries.Single().Value));
         }
+        rig.Sim.WarpAnswer = new CommandReply(false, 0, "TARGET_NOT_FOUND");
+        var gone = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.BeyonceCallAsync(session, "CmdWarpToStuff", oid, new PyStr("item"), new PyInt(99999999)));
+        Assert.Equal("WarpDestinationGone", gone.Error.UserErrorMessage);
         Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnInvulnCancelled"); // a warp that was refused costs the pilot nothing
 
         var beforeNegativeRange = rig.Sim.Heard.Count;
@@ -3245,12 +3277,12 @@ public class SpaceServiceTests
             Assert.Equal("CustomNotify", refused.Error.UserErrorMessage);
         }
         await Assert.ThrowsAsync<MachoWrappedException>(() => rig.BeyonceCallAsync(session, "CmdWarpToStuff", oid, new PyStr("item"), new PyStr("planet")));
-        Assert.Equal(before + 2, rig.Sim.Heard.Count);
+        Assert.Equal(before + 3, rig.Sim.Heard.Count);
         Assert.Empty(recordedWarps);
 
         // not from an object of this session
         Assert.Equal(PyNone.Instance, await rig.BeyonceCallAsync(session, "CmdWarpToStuff", null, new PyStr("item"), new PyInt(40491233)));
-        Assert.Equal(before + 2, rig.Sim.Heard.Count);
+        Assert.Equal(before + 3, rig.Sim.Heard.Count);
     }
 
 [Fact]
@@ -4256,6 +4288,28 @@ public class SpaceServiceTests
             new Dictionary<long, long>(), new Dictionary<long, int>(), new Dictionary<int, Eve.Universe.AlignmentToll>());
         AssertJumpReturnsNone(await JumpAsync(rig, session, oid, character.ShipId));
         Assert.Contains(rig.Sim.Heard, m => m is SimCommand { Code: SimCommands.Jump });
+    }
+
+    [PgFact]
+    public async Task A_capital_ship_cannot_take_a_gate_into_high_security()
+    {
+        const int rorqual = 28352, jita = 30000142;
+        using var timers = CooldownElapsedTimers();
+        await using var rig = await Rig.CreateAsync(localTimers: timers);
+        var character = await rig.NewCharacterAsync(shipTypeId: rorqual);
+        var session = await rig.SessionAsync(character);
+        await InSpaceSettledAsync(rig, session);
+        await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
+        var oid = await rig.BindBeyonceAsync(session);
+        rig.Space.GateRules = new Eve.Services.Space.Gates.GateRules(
+            new Dictionary<long, int>(), new Dictionary<int, IReadOnlySet<int>>(), new Dictionary<long, long> { [Gate] = NextGate },
+            new Dictionary<long, int>(), new Dictionary<int, Eve.Universe.AlignmentToll>(),
+            systemOfGate: new Dictionary<long, int> { [NextGate] = jita });
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => JumpAsync(rig, session, oid, character.ShipId));
+
+        Assert.Equal("CantEnterHighSec", error.Error.UserErrorMessage);
+        Assert.DoesNotContain(rig.Sim.Heard, m => m is SimCommand { Code: SimCommands.Jump });
     }
 
     [PgFact]

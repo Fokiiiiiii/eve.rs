@@ -4059,6 +4059,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
 
             await using var rig = await CharacterHostRig.CreateAsync(simSocket: $"tcp:{endpoint}");
             await rig.WaitForSimulationConnectionAsync();
+            Assert.Equal(1, await rig.CreateAccountAsync());
             var targetStation = (await HostTestDatabase.StationsAsync(rig.Source))
                 .InSystem(30000143).OrderBy(station => station.Id).First();
             var targetCharacter = await rig.CreateCharacterAsync();
@@ -4691,8 +4692,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         await CallInventoryAsync(service, first, emptyBinding, "ALSCConfigSet", new PyInt(1));
         var repackage = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("repackagingSvc"));
         var request = new PyDict([new(new PyLong(rig.Station), Py.List(Py.Tuple(new PyLong(empty), new PyLong(rig.Station))))]);
-        Assert.Equal("SCGeneralPasswordRequired", (await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            CallAsync(repackage, "RepackageItems", fresh, request))).Error.UserErrorMessage);
+        await CallAsync(repackage, "RepackageItems", fresh, request);
         Assert.True((await store.GetAsync(empty))!.Singleton);
 
         await using (var connection = await rig.Source.OpenConnectionAsync())

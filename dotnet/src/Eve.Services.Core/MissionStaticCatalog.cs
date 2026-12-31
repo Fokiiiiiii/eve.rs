@@ -168,6 +168,19 @@ public sealed class MissionStaticCatalog
             : steps.Where(step => IsOfferable(step.ArcId)).Select(step => step.Step.MissionId).Distinct().Order().ToArray();
 
 
+    // Observed on the live server for The Blood-Stained Stars (arc 29); the SDE has no field for either.
+    private const long BloodStainedStarsArcId = 29;
+    private static readonly HashSet<long> RemoteAcceptMissions = [14118, 14129, 14130, 14137, 14390, 14401, 14407, 14451];
+    private static readonly HashSet<long> RemoteCompleteMissions = [14117, 14128, 14129, 14135, 14389, 14399, 14406];
+
+    public bool CanAcceptRemotely(long missionId, string missionTypeLabel) =>
+        _stepByMission.ContainsKey(missionId) && MissionAvailability(missionId).ArcId == BloodStainedStarsArcId
+            ? RemoteAcceptMissions.Contains(missionId)
+            : !IsTalkStep(missionId) && Mission(missionId) is not { InitialAgentGiftTypeId: > 0 } &&
+              AgentMissionKindRules.MissionKindOf(missionTypeLabel) != "courier";
+
+    public bool CanCompleteRemotely(long missionId) => RemoteCompleteMissions.Contains(missionId);
+
     public bool IsEpicArcStep(long missionId) => _stepByMission.ContainsKey(missionId);
 
     public IReadOnlyList<MissionStatic> DialogueBranches(long missionId, long agentId)

@@ -89,7 +89,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             var endsAt = await accountDirectory.SubscriptionEndsAtAsync(accountId, cancellationToken)
                 ?? throw new InvalidOperationException($"Account {accountId} does not exist.");
             if (endsAt <= now)
-                throw new InvalidOperationException("Multiple Character Training can only be activated on an Omega clone.");
+                throw TrainingRefused("Multiple Character Training can only be activated on an Omega clone.");
 
             await using (var connection = await source.OpenConnectionAsync(cancellationToken))
             await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
@@ -122,12 +122,12 @@ public sealed partial class PersistenceNewEdenStoreRuntime
         RequireAccount(authenticatedUserId);
         var accountId = checked((uint)authenticatedUserId);
         var item = await items.GetAsync(itemId, cancellationToken)
-            ?? throw new InvalidOperationException("That item does not exist.");
+            ?? throw TrainingRefused("That item does not exist.");
         var owner = await characters.GetAsync(item.OwnerId, cancellationToken);
         if (owner is null || owner.AccountId != checked((int)authenticatedUserId))
-            throw new InvalidOperationException("That item is not held by a character of this account.");
+            throw TrainingRefused("That item is not held by a character of this account.");
         if (Array.IndexOf(TrainingCertificateTypeIds, item.TypeId) < 0)
-            throw new InvalidOperationException("That item is not a Multiple Character Training certificate.");
+            throw TrainingRefused("That item is not a Multiple Character Training certificate.");
 
         await _gate.WaitAsync(cancellationToken);
         try
@@ -136,14 +136,14 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             var endsAt = await accountDirectory.SubscriptionEndsAtAsync(accountId, cancellationToken)
                 ?? throw new InvalidOperationException($"Account {accountId} does not exist.");
             if (endsAt <= now)
-                throw new InvalidOperationException("Multiple Character Training can only be activated on an Omega clone.");
+                throw TrainingRefused("Multiple Character Training can only be activated on an Omega clone.");
 
             await using var connection = await source.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             var current = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
             if (current is null || current.OwnerId != owner.Id || current.TypeId != item.TypeId || current.Quantity < 1 ||
                 await items.IsInCustodyAsync(connection, transaction, current, cancellationToken))
-                throw new InvalidOperationException("That item is no longer there.");
+                throw TrainingRefused("That item is no longer there.");
             // One certificate is used from the stack; the rest of the stack stays in place.
             if (current.Quantity > 1)
                 await items.SetQuantityAsync(connection, transaction, itemId, current.Quantity - 1, cancellationToken);
@@ -162,4 +162,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             SkillNotifications.MultipleCharactersTrainingUpdated(session);
         return await GetActiveSlotsAsync(authenticatedUserId, cancellationToken);
     }
+
+    /// <summary>A refusal the client shows: activateMultiTraining.py catches only a UserError.</summary>
+    private static Exception TrainingRefused(string text) => MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(text)));
 }

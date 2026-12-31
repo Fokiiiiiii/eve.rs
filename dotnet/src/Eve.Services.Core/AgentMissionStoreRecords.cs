@@ -16,7 +16,7 @@ public sealed record EpicMissionHistory(JsonObject StepsByArc, IReadOnlySet<long
 public static class AgentMissionStoreRecords
 {
     /// <summary>The character's game-store record with the store's missions laid over its <c>missionsByAgentID</c>.</summary>
-    public static JsonObject Overlay(JsonObject? character, IReadOnlyList<AgentMissionRecord> stored)
+    public static JsonObject Overlay(JsonObject? character, IReadOnlyList<AgentMissionRecord> stored, MissionStaticCatalog? catalog = null)
     {
         var merged = character?.DeepClone() as JsonObject ?? new JsonObject();
         if (merged["missionsByAgentID"] is not JsonObject missions)
@@ -30,7 +30,16 @@ public static class AgentMissionStoreRecords
             var key = record.AgentId.ToString(CultureInfo.InvariantCulture);
             if (StatusOf(record.State) is { } status)
             {
-                missions[key] = Record(record, status, missions[key] as JsonObject);
+                var row = Record(record, status, missions[key] as JsonObject);
+                if (catalog is not null)
+                {
+                    row["remoteCompletable"] = catalog.CanCompleteRemotely(record.Content.MissionId);
+                    row["clientMissionRecord"] = new JsonObject
+                    {
+                        ["remoteOfferable"] = catalog.CanAcceptRemotely(record.Content.MissionId, record.Content.MissionTypeLabel),
+                    };
+                }
+                missions[key] = row;
             }
             else
             {

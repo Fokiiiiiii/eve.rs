@@ -16,6 +16,7 @@ internal sealed partial class CharacterServicesComposition
     {
         (4091, 32365) => new(32367, 32365, true, 0, "signature-4091"),
         (4092, 32366) => new(32369, 32366, false, 0, "signature-4092"),
+        (3684, 30778) => new(30779, 30778, true, 0, "dungeon.hacking"),
         (_, 2595) => new(64880, 2595, false, 1, "dungeon.hacking"),
         (_, 27059) => new(27278, 27059, true, 2, "dungeon.hacking"),
         _ => null,

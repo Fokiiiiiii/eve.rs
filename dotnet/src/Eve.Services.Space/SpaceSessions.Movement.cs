@@ -374,6 +374,14 @@ public sealed partial class SpaceSessions
         {
             throw Notify("Your capacitor does not have enough charge to enter warp.");
         }
+        if (reply.Reason == "TARGET_NOT_FOUND")
+        {
+            throw MachoErrors.ThrowUserError("WarpDestinationGone");
+        }
+        if (reply.Reason == "WARP_DISTANCE_TOO_CLOSE")
+        {
+            throw Notify("You are already close enough. Approach instead of warping.");
+        }
         throw Notify("You cannot warp there right now.");
     }
 
@@ -569,6 +577,11 @@ public sealed partial class SpaceSessions
         if (GateRules is not null && !GateRules.ShipAllowed(gateId, group))
         {
             throw Notify("Capital ships cannot use this stargate.");
+        }
+        if (PochvenRules.IsCapitalGroup(group) && GateRules?.DestinationOf(gateId) is { } exit && GateRules.SolarSystemOf(exit) is { } next
+            && _systems.Get(next) is { } nextSystem && Security.IsHighSecOrHigher(Security.ClassFromLevel(nextSystem.Security)))
+        {
+            throw MachoErrors.ThrowUserError("CantEnterHighSec", ("typeID", new PyInt(pilot.TypeId)));
         }
         var now = _nowUnixMs();
         if (_emanationLocks.Active(pilot.CharacterId, pilot.SolarSystemId, now) is { } gateLock && gateLock.GateId != gateId)

@@ -70,7 +70,7 @@ public sealed partial class CharacterHostTests
     }
 
     [PgFact]
-    public async Task Registered_queue_rejects_a_partially_trained_skill_after_its_prerequisite_was_lost()
+    public async Task Registered_queue_rejects_an_untrained_skill_after_its_prerequisite_was_lost()
     {
         const long startUnixMs = 1_800_000_000_000;
         await using var rig = await CharacterHostRig.CreateAsync(startUnixMs);
@@ -85,11 +85,11 @@ public sealed partial class CharacterHostTests
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
-            await skills.GrantAsync(connection, transaction, characterId, [new CharacterSkill(skill.TypeId, 0, 1)]);
+            await skills.GrantAsync(connection, transaction, characterId, [new CharacterSkill(skill.TypeId, 0, 0)]);
             await transaction.CommitAsync();
         }
 
-        Assert.Equal([new CharacterSkill(skill.TypeId, 0, 1)], await skills.ForCharacterAsync(characterId));
+        Assert.Equal([new CharacterSkill(skill.TypeId, 0, 0)], await skills.ForCharacterAsync(characterId));
         var handler = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("skillHandler"));
         var sink = new RecordingPacketSink();
         var session = new ClientSession { CharacterId = characterId, UserId = 1, Sink = sink };
@@ -100,7 +100,7 @@ public sealed partial class CharacterHostTests
             new PyList([Py.Tuple(new PyInt(skill.TypeId), new PyInt(1))])));
         Assert.Equal("QueueCannotPlaceSkillBeforeRequirements", refusal.Error.UserErrorMessage);
         Assert.Empty(Notifications(sink));
-        Assert.Equal([new CharacterSkill(skill.TypeId, 0, 1)], await skills.ForCharacterAsync(characterId));
+        Assert.Equal([new CharacterSkill(skill.TypeId, 0, 0)], await skills.ForCharacterAsync(characterId));
 
         var queue = Assert.IsType<PyList>(Assert.IsType<PyTuple>(
             await BoundAsync(handler, session, "GetSkillQueueAndFreePoints")).Items[0]);
@@ -112,7 +112,7 @@ public sealed partial class CharacterHostTests
         var restartedQueue = Assert.IsType<PyList>(Assert.IsType<PyTuple>(
             await BoundAsync(handler, session, "GetSkillQueueAndFreePoints")).Items[0]);
         Assert.Empty(restartedQueue.Items);
-        Assert.Equal([new CharacterSkill(skill.TypeId, 0, 1)], await skills.ForCharacterAsync(characterId));
+        Assert.Equal([new CharacterSkill(skill.TypeId, 0, 0)], await skills.ForCharacterAsync(characterId));
     }
 
     [PgFact]

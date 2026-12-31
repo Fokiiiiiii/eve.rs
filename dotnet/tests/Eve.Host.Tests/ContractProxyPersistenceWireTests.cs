@@ -771,7 +771,7 @@ public partial class HostServerTests
             var names = new List<string>();
             await using (var reader = await notifications.ExecuteReaderAsync())
                 while (await reader.ReadAsync()) names.Add(reader.GetString(0));
-            Assert.Equal(["OnContractCompleted", "OnContractFailed", "OnContractRejected", "OnContractRejected"], names);
+            Assert.Equal(["OnContractCompleted", "OnContractFailed", "OnContractRejected"], names);
         }
         finally
         {

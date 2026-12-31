@@ -8,6 +8,75 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
+    public async Task Asset_safety_allows_docked_pilots_to_store_assets_and_wrap_name_lookup_does_not_advance_delivery()
+    {
+        const long characterId = 900001;
+        const long systemId = 30000142;
+        const long structureId = 7000001;
+        var callbacks = new WireAssetSafetyReadCallbacks(systemId, 6000001);
+        var notices = new List<string>();
+        var service = new StructureAssetSafetyService(callbacks, (_, _, _, name, _) => notices.Add(name));
+        var session = new ClientSession { CharacterId = characterId };
+        session.Set("structureid", new PyLong(structureId));
+
+        ValueTask<PyValue> Call(string method, params PyValue[] args) =>
+            service.CallAsync(new ServiceCall { Session = session, Method = method, Args = args });
+
+        Assert.Same(PyNone.Instance, await Call("MovePersonalAssetsToSafety", new PyLong(systemId), new PyLong(structureId)));
+        Assert.Equal("OnAssetSafetyCreated", Assert.Single(notices));
+        var deliveries = callbacks.AutomaticDeliveryChecks;
+
+        var names = Assert.IsType<PyDict>(await Call("GetWrapNames", new PyList([new PyLong(callbacks.PersonalWrapId)])));
+        Assert.Equal("Personal safety wrap", T(Assert.Single(names.Entries).Value));
+        Assert.Equal(deliveries, callbacks.AutomaticDeliveryChecks);
+    }
+
+    [Theory]
+    [InlineData("MovePersonalAssetsToSafety")]
+    [InlineData("MoveCorpAssetsToSafety")]
+    public async Task Asset_ejection_does_not_report_that_a_safety_wrap_was_created(string method)
+    {
+        const long systemId = 31000001;
+        var callbacks = new WireAssetSafetyReadCallbacks(systemId, 6000001) { EjectItems = true };
+        var notices = new List<string>();
+        var service = new StructureAssetSafetyService(callbacks, (_, _, _, name, _) => notices.Add(name));
+        var session = new ClientSession { CharacterId = 900001 };
+        session.Set("corpid", new PyLong(980001));
+
+        Assert.Same(PyNone.Instance, await service.CallAsync(new ServiceCall
+        {
+            Session = session,
+            Method = method,
+            Args = [new PyLong(systemId), new PyLong(7000001)],
+        }));
+        Assert.Empty(notices);
+    }
+
+    [Fact]
+    public async Task Asset_safety_timer_command_ignores_requests_that_cannot_change_a_wrap()
+    {
+        var callbacks = new WireAssetSafetyReadCallbacks(30000142, 6000001);
+        var service = new StructureAssetSafetyService(callbacks);
+        var session = new ClientSession { CharacterId = 900001 };
+        ValueTask<PyValue> Shift(long wrapId) => service.CallAsync(new ServiceCall
+        {
+            Session = session,
+            Method = "MoveEjectTimeGM",
+            Args = [new PyLong(wrapId), new PyInt(30)],
+        });
+
+        Assert.Same(PyNone.Instance, await Shift(callbacks.PersonalWrapId));
+        Assert.Equal(5, callbacks.PersonalWrapEjectDays);
+
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        session.Set("role", new PyLong(GameMasterRoles.Gml));
+        Assert.Same(PyNone.Instance, await Shift(callbacks.PersonalWrapId + 1));
+        Assert.Equal(5, callbacks.PersonalWrapEjectDays);
+        Assert.Same(PyNone.Instance, await Shift(callbacks.PersonalWrapId));
+        Assert.Equal(30, callbacks.PersonalWrapEjectDays);
+    }
+
+    [Fact]
     public async Task Structure_asset_safety_remote_calls_cross_the_registered_host_with_client_shapes()
     {
         const long characterId = 900001;
@@ -109,6 +178,8 @@ public partial class HostServerTests
         public long PersonalWrapId => 8000001;
         public long CorporationWrapId => 8000002;
         public int PersonalWrapEjectDays { get; private set; } = 5;
+        public int AutomaticDeliveryChecks { get; private set; }
+        public bool EjectItems { get; init; }
         public (long WrapId, long DestinationId) DeliveredWrap { get; private set; }
 
         private static PyDict Entry(params (string Key, PyValue Value)[] values) => new([
@@ -158,6 +229,8 @@ public partial class HostServerTests
         {
             if (requestedSystemId != systemId || structureId <= 0)
                 return ValueTask.FromResult(AssetSafetyActionState.StructureUnavailable);
+            if (EjectItems)
+                return ValueTask.FromResult(AssetSafetyActionState.ItemsEjected);
             _wraps.Add(new WireAssetSafetyWrap(PersonalWrapId, call.Session!.CharacterId!.Value, false, systemId, "Personal safety wrap"));
             return ValueTask.FromResult(AssetSafetyActionState.PersonalWrapCreated);
         }
@@ -166,6 +239,8 @@ public partial class HostServerTests
         {
             if (requestedSystemId != systemId || structureId <= 0)
                 return ValueTask.FromResult(AssetSafetyActionState.StructureUnavailable);
+            if (EjectItems)
+                return ValueTask.FromResult(AssetSafetyActionState.ItemsEjected);
             _wraps.Add(new WireAssetSafetyWrap(CorporationWrapId, call.Session!.GetInt("corpid")!.Value, true, systemId, "Corporation safety wrap"));
             return ValueTask.FromResult(AssetSafetyActionState.CorporationWrapCreated);
         }
@@ -188,7 +263,11 @@ public partial class HostServerTests
             return ValueTask.FromResult(true);
         }
 
-        public ValueTask ProcessDueAutomaticDeliveriesAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public ValueTask ProcessDueAutomaticDeliveriesAsync(CancellationToken cancellationToken)
+        {
+            AutomaticDeliveryChecks++;
+            return ValueTask.CompletedTask;
+        }
 
         private sealed class WireAssetSafetyWrap(long id, long ownerId, bool corporation, long systemId, string name)
         {

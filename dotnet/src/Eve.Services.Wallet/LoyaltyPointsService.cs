@@ -19,7 +19,7 @@ public sealed class LoyaltyPointsService(
     Func<long, long, CancellationToken, ValueTask<bool>>? isBrandManager = null) : IService
 {
     private static readonly string[] BalanceColumns = ["issuerCorpID", "loyaltyPoints"];
-    private const long EvermarkIssuerCorporationId = 1_000_419; // V24.01 appConst.corpHeraldry
+    internal const long EvermarkIssuerCorporationId = 1_000_419; // V24.01 appConst.corpHeraldry
 
     public string Name => "LPSvc";
 

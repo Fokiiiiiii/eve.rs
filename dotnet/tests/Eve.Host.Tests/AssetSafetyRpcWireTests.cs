@@ -22,6 +22,44 @@ public partial class HostServerTests
     }
 
     [PgFact]
+    public async Task Asset_safety_while_docked_leaves_the_active_ship_and_its_cargo_in_place()
+    {
+        await using var rig = await AssetSafetyPgRig.CreateAsync();
+        const long characterId = 910002;
+        var systemId = rig.SameSystemStation.SolarSystemId;
+        var structureId = rig.AddStructure(systemId, "Asset safety source");
+        var hangarItem = await rig.AddAssetAsync(characterId, structureId, 10);
+        long shipId;
+        long cargoId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            shipId = await rig.Items.CreateAsync(connection, transaction,
+                new Eve.Inventory.NewItem(587, characterId, structureId, Eve.Inventory.ItemFlags.Hangar, 1, Singleton: true));
+            cargoId = await rig.Items.CreateAsync(connection, transaction,
+                new Eve.Inventory.NewItem(rig.AssetTypeId, characterId, shipId, Eve.Inventory.ItemFlags.Cargo, 1));
+            await transaction.CommitAsync();
+        }
+
+        var session = new ClientSession { CharacterId = characterId };
+        session.Set("structureid", new PyLong(structureId));
+        session.Set("shipid", new PyLong(shipId));
+        var service = new StructureAssetSafetyService(rig.Store);
+        var result = await service.CallAsync(new ServiceCall
+        {
+            Session = session,
+            Method = "MovePersonalAssetsToSafety",
+            Args = [new PyLong(systemId), new PyLong(structureId)],
+        });
+
+        Assert.Same(PyNone.Instance, result);
+        var wrapId = await rig.WrapIdAsync(characterId, 1, structureId);
+        Assert.Equal(1, await rig.ItemLocationCountAsync(hangarItem, wrapId, characterId));
+        Assert.Equal(1, await rig.ItemLocationCountAsync(shipId, structureId, characterId));
+        Assert.Equal(1, await rig.ItemLocationCountAsync(cargoId, shipId, characterId));
+    }
+
+    [PgFact]
     public async Task Asset_safety_client_rpcs_reach_the_real_host_and_persist_wire_visible_state()
     {
         await using var rig = await AssetSafetyPgRig.CreateAsync();
@@ -137,6 +175,7 @@ public partial class HostServerTests
         var earlyError = Encoding.ASCII.GetString(earlyDelivery.Payload.Span);
         Assert.Equal(15, ((PyInt)((PyTuple)((PyObject)MarshalCodec.Decode(earlyDelivery.Payload)).Args).Items[0]).Value);
         Assert.Contains("eveexceptions.UserError", earlyError);
+        Assert.Contains("That asset safety wrap is not ready for manual delivery yet.", earlyError);
 
         rig.Now += 10 * AssetSafetyPgRig.DayMs + 1;
         var delivered = await SendCall(7, "MoveSafetyWrapToStructure",

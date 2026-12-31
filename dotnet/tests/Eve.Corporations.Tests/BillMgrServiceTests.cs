@@ -147,6 +147,67 @@ public sealed class BillMgrServiceTests
     }
 
     [PgFact]
+    public async Task Corporate_bill_shortfall_reports_the_bill_amount_and_selected_division_balance()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var founder = await rig.CharacterAsync("T" + Guid.NewGuid().ToString("N")[..10]);
+        var creditor = await rig.CharacterAsync("T" + Guid.NewGuid().ToString("N")[..10]);
+        var corporation = await rig.Store.CreateAsync(founder, new("Bill Payment Corporation", "BPC", "", "", 0), "bill-payment");
+        const int division = 1002;
+        const decimal balance = 175.25m;
+        const decimal rent = 10_000m;
+        const int billAmount = 500;
+        const long stationId = 60_000_001;
+        var account = new Eve.Wallet.WalletAccount(corporation.Id, division);
+        var office = await rig.OfficeStore.WriteAsync(async (connection, transaction) =>
+        {
+            await rig.Transactions.AdjustAsync(connection, transaction, account, balance, 0, 17,
+                "Test balance", rig.Now, "seed:bill-payment", "test");
+            await rig.OfficeStore.LockStationAsync(connection, transaction, stationId);
+            var folder = await rig.Items.CreateAsync(connection, transaction,
+                new Eve.Inventory.NewItem(CorporationOfficeStore.OfficeFolderTypeId, corporation.Id, stationId, Eve.Inventory.ItemFlags.Hangar, Singleton: true));
+            return await rig.OfficeStore.RentAsync(connection, transaction, corporation.Id, folder,
+                new CorporationOfficeStation(stationId, 1, creditor, 30_000_142, 0.9), rent, rig.Now, creditorId: creditor);
+        });
+        var officeBill = Assert.Single(await rig.OfficeStore.BillsForCorporationAsync(corporation.Id));
+        Assert.Equal(office.OfficeId, officeBill.OfficeId);
+
+        await using var insert = rig.Source.CreateCommand($"""
+            INSERT INTO {rig.CorporationSchema}.corporation_bills
+                (bill_type_id,amount_isk,interest,debtor_id,creditor_id,due_filetime,external_id,external_id2,
+                 operation_key,request_fingerprint)
+            VALUES (1,$1,0,$2,$3,$4,-1,-1,'test:bill-payment','test:bill-payment')
+            RETURNING bill_id
+            """);
+        insert.Parameters.AddWithValue((decimal)billAmount);
+        insert.Parameters.AddWithValue(corporation.Id);
+        insert.Parameters.AddWithValue(creditor);
+        insert.Parameters.AddWithValue(Py.FileTimeFromUnixMs(rig.Now + 60_000));
+        var billId = Assert.IsType<long>(await insert.ExecuteScalarAsync());
+
+        var service = new BillMgrService(rig.Store, rig.OfficeStore, rig.Transactions, _ => creditor, () => rig.Now);
+        var session = new ClientSession { CharacterId = founder };
+        session.Set("corpid", new PyLong(corporation.Id));
+
+        foreach (var (id, expectedAmount) in new[] { (officeBill.BillId, rent), (billId, (decimal)billAmount) })
+        {
+            var refused = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+                await service.CallAsync(Call("PayCorporationBill", session, new PyLong(id), new PyInt(division))));
+            Assert.Equal("NotEnoughMoney", refused.Error.UserErrorMessage);
+            var payload = Assert.IsType<PyObjectEx>(refused.Error.Payload);
+            var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(payload.Header).Items[1]);
+            var values = Assert.IsType<PyDict>(args.Items[1]).Entries.ToDictionary(entry =>
+                Assert.IsType<PyStr>(entry.Key).Value, entry => Assert.IsType<PyReal>(entry.Value).Value);
+            Assert.Equal((double)expectedAmount, values["amount"]);
+            Assert.Equal((double)balance, values["balance"]);
+        }
+
+        Assert.Equal(balance, await rig.Transactions.AccountBalanceAsync(account));
+        Assert.Equal(officeBill.BillId, Assert.Single(await rig.OfficeStore.BillsForCorporationAsync(corporation.Id)).BillId);
+        Assert.Equal(billId, Assert.Single(await rig.Store.CorporationBillsAsync(corporation.Id)).BillId);
+    }
+
+    [PgFact]
     public async Task Bill_wallet_authority_is_locked_until_the_transaction_ends()
     {
         await using var rig = await Rig.CreateAsync();

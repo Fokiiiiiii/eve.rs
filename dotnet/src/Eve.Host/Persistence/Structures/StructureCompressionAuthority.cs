@@ -69,18 +69,21 @@ public sealed class StructureCompressionAuthority
     /// <c>CompressItemInStructure</c>: the ore, ice or moon ore becomes its compressed form, the same number of units. Returns the six values of the reply and
     /// the item changes the pilot is told.
     /// </summary>
-    public async Task<StructureCompressionOutcome> CompressAsync(ServiceCall call, long itemId, CancellationToken cancellationToken = default)
+    public async Task<StructureCompressionOutcome?> CompressAsync(ServiceCall call, long itemId, CancellationToken cancellationToken = default)
     {
         var (characterId, structureId, shipId) = PlaceOf(call);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await GateAsync(connection, transaction, structureId, cancellationToken);
-        var item = await SourceItemAsync(call, connection, transaction, characterId, structureId, shipId, itemId, cancellationToken);
+        if (await OnlineStructureAsync(connection, transaction, structureId, cancellationToken) is null ||
+            await SourceItemAsync(call, connection, transaction, characterId, structureId, shipId, itemId, cancellationToken) is not { } item)
+        {
+            return null;
+        }
         await _dogma.EnsureTypesAsync([item.TypeId], cancellationToken);
         if (!await _dogma.TypeListNamesAsync(CompressionTypeList, item.TypeId, cancellationToken)
             || await _dogma.CompressedTypeOfAsync(item.TypeId, cancellationToken) is not { } compressedTypeId)
         {
-            throw MachoErrors.Notice("That item cannot be compressed in a structure.");
+            return null;
         }
         return await AnnounceAsync(call, await ReplaceAsync(connection, transaction, item, compressedTypeId, item.Quantity, cancellationToken), item, structureId, cancellationToken);
     }
@@ -89,17 +92,20 @@ public sealed class StructureCompressionAuthority
     /// <c>DecompressGasInStructure</c>: a compressed gas becomes gas of its source type, with the structure's and the pilot's efficiency: the output is the floor of
     /// the quantity times the total (capped at one). Less than one unit left removes the item, and the reply has no output.
     /// </summary>
-    public async Task<StructureCompressionOutcome> DecompressAsync(ServiceCall call, long itemId, CancellationToken cancellationToken = default)
+    public async Task<StructureCompressionOutcome?> DecompressAsync(ServiceCall call, long itemId, CancellationToken cancellationToken = default)
     {
         var (characterId, structureId, shipId) = PlaceOf(call);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        var structure = await GateAsync(connection, transaction, structureId, cancellationToken);
-        var item = await SourceItemAsync(call, connection, transaction, characterId, structureId, shipId, itemId, cancellationToken);
+        if (await OnlineStructureAsync(connection, transaction, structureId, cancellationToken) is not { } structure ||
+            await SourceItemAsync(call, connection, transaction, characterId, structureId, shipId, itemId, cancellationToken) is not { } item)
+        {
+            return null;
+        }
         await _dogma.EnsureTypesAsync([item.TypeId], cancellationToken);
         if (await GasSourceOfAsync(item.TypeId, cancellationToken) is not { } gasTypeId)
         {
-            throw MachoErrors.Notice("That item is not compressed gas.");
+            return null;
         }
         var total = Math.Min(1.0, await StructureEfficiencyAsync(structure.TypeId, cancellationToken) + await CharacterEfficiencyAsync(connection, transaction, characterId, cancellationToken));
 
@@ -139,18 +145,14 @@ public sealed class StructureCompressionAuthority
     private static bool ReprocessingOnline(IReadOnlyDictionary<int, int> services) =>
         services.GetValueOrDefault(StructureServiceIds.Reprocessing) == ServiceState.Online;
 
-    /// <summary>Opens the gate: docked at a structure that exists and is not gone, its Reprocessing service online. Returns the structure's record.</summary>
-    private async Task<StructureRecord> GateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken)
+    /// <summary>Reads and locks the docked structure while checking that its Reprocessing service is online.</summary>
+    private async Task<StructureRecord?> OnlineStructureAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken)
     {
         if (structureId <= 0 || await _store.GetAsync(connection, transaction, structureId, true, cancellationToken) is not { } record || record.Snapshot.DestroyedMs > 0)
         {
-            throw MachoErrors.Notice("You must be docked at a structure to compress here.");
+            return null;
         }
-        if (!ReprocessingOnline(await _store.ServicesAsync(connection, transaction, structureId, cancellationToken)))
-        {
-            throw MachoErrors.Notice("The reprocessing service of this structure is offline.");
-        }
-        return record;
+        return ReprocessingOnline(await _store.ServicesAsync(connection, transaction, structureId, cancellationToken)) ? record : null;
     }
 
     /// <summary>
@@ -158,13 +160,13 @@ public sealed class StructureCompressionAuthority
 
     /// <c>itemIsInDockableCorpOfficeWithTakeAccess</c>).
     /// </summary>
-    private async Task<Item> SourceItemAsync(ServiceCall call, NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long structureId, long shipId, long itemId, CancellationToken cancellationToken)
+    private async Task<Item?> SourceItemAsync(ServiceCall call, NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long structureId, long shipId, long itemId, CancellationToken cancellationToken)
     {
         var corporationId = call.Session.CorporationId;
         if (await _items.LockAndGetAsync(connection, transaction, itemId, cancellationToken) is not { } item || item.Singleton || item.Quantity <= 0
             || (item.OwnerId != characterId && (corporationId <= 0 || item.OwnerId != corporationId)))
         {
-            throw MachoErrors.Notice("That item is not yours or cannot be used here.");
+            return null;
         }
         if (item.OwnerId == characterId)
         {
@@ -184,7 +186,7 @@ public sealed class StructureCompressionAuthority
         {
             return item;
         }
-        throw MachoErrors.Notice("That item is not in your hangar or your ship at this structure.");
+        return null;
     }
 
     /// <summary>The compressed type's source in the SDE (<c>compressibleTypes</c>, read backwards), loaded once.</summary>

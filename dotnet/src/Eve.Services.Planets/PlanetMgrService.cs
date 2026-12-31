@@ -334,7 +334,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             var commands = new List<ColonyCommand>();
             foreach (var change in changes) commands.Add(await DecodeAsync(change, colony, context, call.Cancellation));
             return commands;
-        }, call.Cancellation, session: call.Session, returnSnapshot: true);
+        }, call.Cancellation, session: call.Session, returnSnapshot: true, sendMajorUpdate: false);
         return Py.KeyVal([.. snapshot.Snapshot]);
     }
 
@@ -522,7 +522,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 Payload = new LaunchPlacementPayload(owner, launch with { LaunchId = launchId }),
             }, call.Cancellation);
             return balance;
-        });
+        }, sendMajorUpdate: false);
         // The scheduler may run the job immediately; start it only after the client's RPC response is on the wire.
         call.Session.AfterResponse(scheduler.Wake);
         return new PyLong(launchTime);
@@ -585,7 +585,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         {
             times = colony.ExpeditedTransfer(path, commodities);
             return Task.FromResult<List<ColonyCommand>>([]);
-        }, call.Cancellation);
+        }, call.Cancellation, sendMajorUpdate: false);
         return Py.Tuple(new PyLong(times.Item1), new PyLong(times.Item2));
     }
 
@@ -622,11 +622,11 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     /// </summary>
     private async Task<ChangeResult> ChangeAsync(long owner, long planetId, Func<Colony, ChangeContext, Task<List<ColonyCommand>>> build,
         CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, long, Task<decimal?>>? extra = null, ClientSession? session = null,
-        bool returnSnapshot = false)
+        bool returnSnapshot = false, bool sendMajorUpdate = true)
     {
         try
         {
-            return await ChangeCoreAsync(owner, planetId, build, cancellationToken, extra, session, returnSnapshot);
+            return await ChangeCoreAsync(owner, planetId, build, cancellationToken, extra, session, returnSnapshot, sendMajorUpdate);
         }
         catch (PlanetRefusal refusal)
         {
@@ -636,7 +636,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
 
     private async Task<ChangeResult> ChangeCoreAsync(long owner, long planetId, Func<Colony, ChangeContext, Task<List<ColonyCommand>>> build,
         CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, long, Task<decimal?>>? extra, ClientSession? session,
-        bool returnSnapshot)
+        bool returnSnapshot, bool sendMajorUpdate)
     {
         var body = await BodyAsync(planetId, cancellationToken);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -716,7 +716,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             try { await RestoreCustomsOrbitalAsync(office.Id, cancellationToken); }
             catch (Exception error) { Console.Error.WriteLine($"eve-host: customs office placement failed after planet {planetId} committed: {error.Message}"); }
         }
-        if (hadPins || hasPins)
+        if (sendMajorUpdate && (hadPins || hasPins))
         {
             try
             {

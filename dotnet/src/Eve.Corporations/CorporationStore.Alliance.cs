@@ -1418,12 +1418,12 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         return bills;
     }
 
-    public async Task<bool> PayCorporationBillAsync(long billId,long corporationId,long paidByOwnerId,int accountKey,long paidAtMs,CancellationToken token = default,
+    public async Task<BillPaymentResult> PayCorporationBillAsync(long billId,long corporationId,long paidByOwnerId,int accountKey,long paidAtMs,CancellationToken token = default,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? authorize = null,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? payOtherBill = null)
     {
         if (billId <= 0 || corporationId <= 0 || paidByOwnerId <= 0 || accountKey is < 1000 or > 1006 || paidAtMs < 0)
-            return false;
+            return new(false, "BILL_NOT_PAYABLE");
         await using var connection = await _source.OpenConnectionAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(token);
         if (authorize is not null) await authorize(connection, transaction, token);
@@ -1434,15 +1434,16 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             if (!await reader.ReadAsync(token))
             {
                 await reader.CloseAsync();
-                if (payOtherBill is null || !await payOtherBill(connection, transaction, token)) return false;
+                if (payOtherBill is null || !await payOtherBill(connection, transaction, token))
+                    return new(false, "BILL_NOT_PAYABLE");
                 await transaction.CommitAsync(token);
-                return true;
+                return new(true, null);
             }
             bill = ReadCorporationBill(reader);
         }
         if (bill.BillTypeId == WarDeclarationBillTypeId && WarBillPayable is { } payable &&
             !await payable(connection, transaction, bill, token))
-            return false;
+            return new(false, "BILL_NOT_PAYABLE");
         Eve.Wallet.WalletSettlement settlement;
         try
         {
@@ -1454,10 +1455,14 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                 $"corporation-bill:{billId}:payment","bill_payment",token,
                 referenceId: isWarDeclarationFee ? bill.ExternalId : null);
         }
-        catch (Exception error) when (error is Eve.Wallet.InsufficientFundsException or Eve.Wallet.MoneyLimitException or
+        catch (Eve.Wallet.InsufficientFundsException error)
+        {
+            return new(false, "INSUFFICIENT_FUNDS", bill.AmountIsk, error.AvailableBalance);
+        }
+        catch (Exception error) when (error is Eve.Wallet.MoneyLimitException or
             Eve.Wallet.WalletNotFoundException or Eve.Wallet.WalletOperationConflictException)
         {
-            return false;
+            return new(false, "BILL_NOT_PAYABLE");
         }
         var paidFiletime = checked((paidAtMs+11_644_473_600_000L)*10_000L);
         await using var mark = Command(connection,transaction,$"UPDATE {_schema}.corporation_bills SET paid=true,paid_filetime=$2,paid_by_owner_id=$3 WHERE bill_id=$1 AND NOT paid AND processing_status IS NULL",billId,paidFiletime,paidByOwnerId);
@@ -1468,7 +1473,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         if (!settlement.Replayed)
             foreach (var entry in settlement.Entries.GroupBy(entry => (entry.OwnerId,entry.AccountKey)).Select(group => group.Last()))
                 _wallets.AnnounceCommitted(new Eve.Wallet.WalletBalanceChange(entry.OwnerId,entry.AccountKey,entry.Balance));
-        return true;
+        return new(true, null, bill.AmountIsk);
     }
 
     public const string BillPaidTopic = "corporation.bill.paid";

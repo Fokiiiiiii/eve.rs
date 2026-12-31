@@ -85,8 +85,7 @@ public partial class HostServerTests
                 var created = new PlanetMgrService(source, planets, catalog, new DeterministicResourceField(), items, wallets, skills,
                     () => nowMs, (_, _) =>
                     {
-                        if (Interlocked.Increment(ref planetNotificationAttempts) == 1)
-                            throw new IOException("injected colony notification failure after commit");
+                        Interlocked.Increment(ref planetNotificationAttempts);
                         return Task.CompletedTask;
                     },
                     _ =>
@@ -135,7 +134,7 @@ public partial class HostServerTests
                 failures.Add($"launch RPC returned Macho type {responseType}, expected success; recent host log: {string.Join(" | ", _log.TakeLast(3))}; wire: {System.Text.Encoding.Latin1.GetString(launchReply.Payload.Span)}");
             if (launches.Count != 1) failures.Add($"database has {launches.Count} committed launch rows, expected one");
             if (saved.Pins.Single().Contents.GetValueOrDefault(commodityTypeId) != 2) failures.Add("committed colony quantity was not decremented once");
-            if (planetNotificationAttempts != 1) failures.Add("the post-commit colony notification was not attempted");
+            if (planetNotificationAttempts != 0) failures.Add("the launch sent a full colony refresh before its reply");
             if (launchNotifications != 0) failures.Add("launch notification ran before the launch can was placed");
             if (placement.PlacedWrecks.Count != 0) failures.Add("simulation accepted a can placement despite the injected failure");
             Assert.True(failures.Count == 0, string.Join("\n", failures));

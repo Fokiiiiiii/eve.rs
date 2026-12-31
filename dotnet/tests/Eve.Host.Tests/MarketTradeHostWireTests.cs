@@ -1048,6 +1048,26 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
 
         await AcceptTradeAsync(trade, targetSession, targetObject, 8);
         Assert.Equal("open", await TradeStatusAsync(source, tradeId));
+        var transactions = new WalletTransactions(source, Schema("EVE_WALLET_SCHEMA"));
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        await transactions.TransferAndCommitAsync(new WalletAccount(target), new WalletAccount(actor), 10_000m,
+            10, "Test transfer", now, $"spend:{tradeId}", "trade-test");
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            AcceptTradeAsync(trade, actorSession, actorObject, 20));
+        Assert.Equal("CustomNotify", refused.Error.UserErrorMessage);
+        var payload = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(refused.Error.Payload).Header).Items;
+        var values = Assert.IsType<PyDict>(Assert.IsType<PyTuple>(payload[1]).Items[1]);
+        Assert.Equal(new PyStr("One pilot no longer has enough ISK to complete the trade."), Assert.Single(values.Entries).Value);
+        Assert.Equal("open", await TradeStatusAsync(source, tradeId));
+        foreach (var sink in new[] { actorSink, targetSink })
+        {
+            var reset = NotificationArguments(NamedNotifications(sink, "OnTradeOffer")[^1]);
+            Assert.All(Assert.IsType<PyList>(reset.Items[1]).Items, state => Assert.IsType<PyNone>(state));
+            Assert.Empty(NamedNotifications(sink, "OnTradeComplete"));
+        }
+        await transactions.TransferAndCommitAsync(new WalletAccount(actor), new WalletAccount(target), 10_000m,
+            10, "Test transfer", now, $"restore:{tradeId}", "trade-test");
+        await AcceptTradeAsync(trade, targetSession, targetObject, 21);
         await AcceptTradeAsync(trade, actorSession, actorObject, 9);
         Assert.Equal("completed", await TradeStatusAsync(source, tradeId));
         Assert.Single(NamedNotifications(actorSink, "OnTradeComplete"));

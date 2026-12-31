@@ -69,10 +69,12 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
             throw Refusal(refused);
         }
 
-        TrackClose(view.TradeId, initiator, target);
-
         var moniker = Moniker(view.TradeId);
-        target.SendNotification("OnTradeInitiate", "charid", new PyInt(initiatorCharacterId), moniker);
+        if (TrackClose(view.TradeId, initiator, target))
+        {
+            var recipient = view.TargetId == targetCharacterId ? target : initiator;
+            recipient.SendNotification("OnTradeInitiate", "charid", new PyInt(view.InitiatorId), moniker);
+        }
         return moniker;
     }
 
@@ -256,9 +258,12 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
             case TradeOfferOutcome.Pending:
                 await AnnounceAsync(outcome.Change, call.Cancellation, announceOffer: true).ConfigureAwait(false);
                 return PyBool.True;
+            case TradeOfferOutcome.InsufficientFunds:
             case TradeOfferOutcome.Refused:
                 await AnnounceAsync(outcome.Change, call.Cancellation, announceOffer: true).ConfigureAwait(false);
-                throw MachoErrors.ThrowUserError("ItemExchangeFailed");
+                throw outcome.Outcome == TradeOfferOutcome.InsufficientFunds && outcome.Reason is { } reason
+                    ? MachoErrors.Notice(reason)
+                    : MachoErrors.ThrowUserError("ItemExchangeFailed");
             default:
                 UntrackClose(view.TradeId);
                 await AnnounceCompletedAsync(outcome, call.Cancellation).ConfigureAwait(false);
@@ -362,7 +367,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
             sessions.Of(traderId)?.SendNotification("OnTradeCancel", "clientID", new PyLong(tradeId));
     }
 
-    private void TrackClose(long tradeId, ClientSession initiator, ClientSession target)
+    private bool TrackClose(long tradeId, ClientSession initiator, ClientSession target)
     {
         void OnClose()
         {
@@ -373,6 +378,9 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
 
         lock (_closeGate)
         {
+            if (_detachCloseHandlers.ContainsKey(tradeId))
+                return false;
+
             _detachCloseHandlers.Add(tradeId, () =>
             {
                 initiator.Closed -= OnClose;
@@ -384,6 +392,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
 
         // A session can close while the trade is being opened.
         if (initiator.IsClosed || target.IsClosed) OnClose();
+        return true;
     }
 
     private void UntrackClose(long tradeId)

@@ -262,9 +262,7 @@ public sealed partial class PersistenceContractWriteModel(
             "Contract deposit", $"{operationPrefix}:deposit", contractId, nowMs, transaction, connection, cancellationToken);
         if (expiryJobs is not null)
             await expiryJobs.ScheduleAsync(connection, transaction, contractId, expiry, cancellationToken);
-        await PublishNotificationAsync(connection, transaction,
-            request.IsCorporationIssued ? 0 : request.IssuerCharacterId,
-            request.IsCorporationIssued ? request.IssuerCorporationId : 0, 0,
+        await PublishNotificationAsync(connection, transaction, request.IssuerCharacterId, 0, 0,
             "OnContractCreated", contractId, cancellationToken);
         if (request.Availability is 1 or 2 or 3 && request.AssigneeId > 0)
             await PublishNotificationAsync(connection, transaction,
@@ -483,8 +481,8 @@ public sealed partial class PersistenceContractWriteModel(
             command.Parameters.AddWithValue(acceptForCorporation); command.Parameters.AddWithValue(walletKey);
             if (await command.ExecuteNonQueryAsync(cancellationToken) != 1) throw new ContractUserErrorException("ConContractNotAvailable");
         }
-        await PublishNotificationAsync(connection, transaction, isCorporationIssued ? 0 : issuerId,
-            isCorporationIssued ? issuerCorporationId : 0, 0, "OnContractAccepted", contractId, cancellationToken);
+        await PublishNotificationAsync(connection, transaction, issuerId, 0, 0,
+            "OnContractAccepted", contractId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         if (acceptorBalance is not null)
             wallets.AnnounceCommitted(new WalletBalanceChange(acceptorBalance.OwnerId, acceptorBalance.AccountKey, acceptorBalance.Balance));
@@ -587,8 +585,8 @@ public sealed partial class PersistenceContractWriteModel(
         }
         if (expiryJobs is not null)
             await expiryJobs.CancelAsync(connection, transaction, contractId, cancellationToken);
-        await PublishNotificationAsync(connection, transaction, isCorporationIssued ? 0 : issuerId,
-            isCorporationIssued ? issuerCorporationId : 0, 0, "OnContractAccepted", contractId, cancellationToken);
+        await PublishNotificationAsync(connection, transaction, issuerId, 0, 0,
+            "OnContractAccepted", contractId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         wallets.AnnounceSettlements(collateralSettlement);
         events?.Wake();
@@ -631,10 +629,9 @@ public sealed partial class PersistenceContractWriteModel(
         if (targetStatus == 6)
         {
             long expiredIssuerId, expiredIssuerCorporationId, assigneeId, expired;
-            bool expiredIsCorporationIssued;
             short expiredStatus;
             await using (var command = new NpgsqlCommand($"""
-                SELECT status, issuer_id, issuer_corporation_id, assignee_id, date_expired_filetime, is_corporation_issued
+                SELECT status, issuer_id, issuer_corporation_id, assignee_id, date_expired_filetime
                 FROM {_schema}.contract_records WHERE contract_id = $1 FOR UPDATE
                 """, connection, transaction))
             {
@@ -646,7 +643,6 @@ public sealed partial class PersistenceContractWriteModel(
                 expiredIssuerCorporationId = reader.GetInt64(2);
                 assigneeId = reader.GetInt64(3);
                 expired = reader.GetInt64(4);
-                expiredIsCorporationIssued = reader.GetBoolean(5);
             }
             var rejectedAt = Eve.Services.Py.FileTimeFromUnixMs(nowUnixMs());
             var assignedToActor = assigneeId == characterId ||
@@ -668,13 +664,8 @@ public sealed partial class PersistenceContractWriteModel(
                 if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
                     throw new ContractUserErrorException("ConContractNotAvailable");
             }
-            await PublishNotificationAsync(connection, transaction,
-                expiredIsCorporationIssued ? 0 : expiredIssuerId,
-                expiredIsCorporationIssued ? expiredIssuerCorporationId : 0, 0,
+            await PublishNotificationAsync(connection, transaction, expiredIssuerId, 0, 0,
                 "OnContractRejected", contractId, cancellationToken);
-            if (characterId != expiredIssuerId)
-                await PublishNotificationAsync(connection, transaction, characterId, 0, 0,
-                    "OnContractRejected", contractId, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             events?.Wake();
             return true;
@@ -804,8 +795,8 @@ public sealed partial class PersistenceContractWriteModel(
         }
         var notifyIssuer = targetStatus == 4 || actorIsAcceptor;
         await PublishNotificationAsync(connection, transaction,
-            notifyIssuer ? (isCorporationIssued ? 0 : issuerId) : (acceptorIsCorporation ? 0 : acceptorId),
-            notifyIssuer ? (isCorporationIssued ? issuerCorporationId : 0) : (acceptorIsCorporation ? acceptorId : 0),
+            notifyIssuer ? issuerId : (acceptorIsCorporation ? 0 : acceptorId),
+            !notifyIssuer && acceptorIsCorporation ? acceptorId : 0,
             0, targetStatus == 4 ? "OnContractCompleted" : "OnContractFailed", contractId, cancellationToken);
         if (expiryJobs is not null)
             await expiryJobs.CancelAsync(connection, transaction, contractId, cancellationToken);

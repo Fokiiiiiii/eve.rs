@@ -4,7 +4,9 @@ using Eve.Data;
 using Eve.Events;
 using Eve.Inventory;
 using Eve.Market;
+using Eve.Marshal;
 using Eve.Scheduler;
+using Eve.Services;
 using Eve.Services.Core;
 using Eve.Sde;
 using Eve.Skills;
@@ -696,7 +698,7 @@ public sealed class IndustryJobPersistenceTests
     }
 
     [Fact]
-    public async Task Cancelling_an_already_delivered_job_returns_industry_job_already_completed()
+    public async Task Cancelling_an_already_delivered_job_reports_that_it_cannot_be_cancelled()
     {
         await using var rig = await IndustryRig.CreateAsync();
         var owner = await rig.Owner();
@@ -706,13 +708,14 @@ public sealed class IndustryJobPersistenceTests
         rig.Now += (ManufacturingTimeSeconds + 1) * 1000L;
         await rig.Complete(owner, jobId);
 
-        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Cancel(owner, jobId));
-
-        Assert.Equal("IndustryJobAlreadyCompleted", error.MessageKey);
+        await AssertCancellationRefusalAsync(rig, owner, jobId);
+        Assert.Equal(IndustryReadyJobs.StatusDelivered, (await rig.JobRow(jobId)).Status);
     }
 
-    [Fact]
-    public async Task Cancelling_a_ready_job_succeeds()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_elapsed_job_remains_deliverable_when_cancelled_from_a_stale_view(bool schedulerRan)
     {
         await using var rig = await IndustryRig.CreateAsync();
         var owner = await rig.Owner();
@@ -720,11 +723,25 @@ public sealed class IndustryJobPersistenceTests
         await rig.Give(owner, Material, 86);
         var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
         rig.Now += (ManufacturingTimeSeconds + 1) * 1000L;
-        await rig.RestartAndRunDueAsync();
+        if (schedulerRan)
+            await rig.RestartAndRunDueAsync();
 
-        await rig.Cancel(owner, jobId);
+        await AssertCancellationRefusalAsync(rig, owner, jobId);
+        Assert.Equal(schedulerRan ? IndustryReadyJobs.StatusReady : IndustryReadyJobs.StatusInstalled,
+            (await rig.JobRow(jobId)).Status);
 
-        Assert.Equal(102, (await rig.JobRow(jobId)).Status);
+        await rig.Complete(owner, jobId);
+        Assert.Equal(IndustryReadyJobs.StatusDelivered, (await rig.JobRow(jobId)).Status);
+        Assert.NotEmpty(await rig.Items(owner, Product));
+    }
+
+    private static async Task AssertCancellationRefusalAsync(IndustryRig rig, long owner, long jobId)
+    {
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Cancel(owner, jobId));
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(error.Error.Payload).Header);
+        var values = Assert.IsType<PyDict>(Assert.IsType<PyTuple>(header.Items[1]).Items[1]);
+        Assert.Equal(new PyStr("That industry job can no longer be cancelled."), Assert.Single(values.Entries).Value);
     }
 
     [Fact]

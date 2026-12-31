@@ -918,13 +918,14 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 Int(row["stationID"]), cancellationToken))
             throw new IndustryJobUserErrorException("IndustryJobAccessDenied");
         var status = Int(row["status"]);
-        if (status == 102)
+        if (status == IndustryReadyJobs.StatusCancelled)
         {
             await transaction.CommitAsync(cancellationToken);
             return;
         }
-        if (status >= 100)
-            throw new IndustryJobUserErrorException("IndustryJobAlreadyCompleted");
+        if (status != IndustryReadyJobs.StatusPaused &&
+            (status != IndustryReadyJobs.StatusInstalled || Long(row["endDate"]) <= FileTime(_nowUnixMs())))
+            throw MachoErrors.Notice("That industry job can no longer be cancelled.");
         if (Long(row["solarSystemID"]) != request.SolarSystemId)
             throw InvalidJob();
 

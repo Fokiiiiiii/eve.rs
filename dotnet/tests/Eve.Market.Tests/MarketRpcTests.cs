@@ -1050,7 +1050,10 @@ public class MarketRpcTests
         var error = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await seat.Proxy.GetCorporationOrders(Call(seat.Session, "GetCorporationOrders", 11)));
 
-        Assert.Equal("CustomInfo", UserError(error).Label);
+        var (label, arguments) = UserError(error);
+        Assert.Equal("CrpAccessDenied", label);
+        var reason = Assert.IsType<PyTuple>(Field(arguments, "reason"));
+        Assert.Equal<PyValue>([new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles")], reason.Items);
     }
 
     [PgFact]

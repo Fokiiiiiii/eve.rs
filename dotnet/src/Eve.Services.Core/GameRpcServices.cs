@@ -641,7 +641,13 @@ public sealed partial class ContractProxyService(
         var store = readModel ?? throw new InvalidOperationException("contract read model is not wired");
         var itemId = ContractLong(call.Arg(0));
         var contract = await store.GetCourierContractFromItemIdAsync(itemId, call.Cancellation);
-        return contract is null ? PyNone.Instance : BuildContractRow(contract);
+        if (contract is not { Status: 1, AcceptorId: > 0 } || call.Session.CharacterId is not > 0)
+            return PyNone.Instance;
+        if (contract.AcceptorId == call.Session.CharacterId)
+            return BuildContractRow(contract);
+
+        var (corporationId, _) = await ReadCurrentOrganizationIdsAsync(call);
+        return contract.AcceptorId == corporationId ? BuildContractRow(contract) : PyNone.Instance;
     }
 
     [Method("DeleteNotification")]

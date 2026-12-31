@@ -511,7 +511,11 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
                 && !await IsCorporationExecutiveAsync(connection, transaction, characterId, corporationId, cancellationToken))
                 return await FinishReceiptAsync(connection, transaction, operationKey, Eve.Services.Core.AssetSafetyActionState.NotAuthorized, 0, cancellationToken);
 
-            var (state, markerId) = await WrapItemsAsync(connection, transaction, solarSystemId, structureId, scope, ownerId, corporationId, cancellationToken);
+            var activeShipId = scope == Personal && call.Session.DockedLocationId == structureId
+                ? call.Session.GetInt("shipid")
+                : null;
+            var (state, markerId) = await WrapItemsAsync(connection, transaction, solarSystemId, structureId, scope, ownerId,
+                corporationId, cancellationToken, activeShipId: activeShipId);
             return await FinishReceiptAsync(connection, transaction, operationKey, state, markerId, cancellationToken);
         }
         catch (System.OperationCanceledException)
@@ -538,7 +542,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         long ownerId,
         long corporationId,
         System.Threading.CancellationToken cancellationToken,
-        bool includeDestroyed = false)
+        bool includeDestroyed = false,
+        long? activeShipId = null)
     {
         // An owner who asks for the wrap leaves the locked items where they are; when the place goes away they go too.
         var leaveLockedItems = !includeDestroyed;
@@ -559,7 +564,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             await RequeueDeliveredWrapsAsync(connection, transaction, structureId, ownerId, cancellationToken);
 
         var contents = (await LockItemTreeAsync(connection, transaction, structureId, ownerId, cancellationToken)).ToArray();
-        contents = WithoutLockedTrees(contents, structureId, leaveLockedItems);
+        contents = WithoutLockedTrees(contents, structureId, leaveLockedItems, activeShipId);
         var roots = contents.Where(i => i.LocationId == structureId && i.OwnerId == ownerId).ToArray();
         if (roots.Length == 0)
             return (Eve.Services.Core.AssetSafetyActionState.NoItemsToMove, 0);
@@ -626,7 +631,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
     }
 
     /// <summary>The items at the location without the trees that hold a locked blueprint or a raffle's prize.</summary>
-    private static Eve.Inventory.Item[] WithoutLockedTrees(Eve.Inventory.Item[] contents, long locationId, bool leaveLockedItems)
+    private static Eve.Inventory.Item[] WithoutLockedTrees(Eve.Inventory.Item[] contents, long locationId,
+        bool leaveLockedItems, long? activeShipId)
     {
         var byId = contents.ToDictionary(item => item.Id);
         long RootOf(Eve.Inventory.Item item)
@@ -637,7 +643,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         }
         var held = contents.Where(item => item.Flag == ItemFlags.AssetSafety
             || item.LocationId == locationId &&
-                (StructureUnanchorDropAuthority.IsAttachedFlag(item.Flag) || StructureUnanchorDropAuthority.IsRigFlag(item.Flag))
+                (item.Id == activeShipId || StructureUnanchorDropAuthority.IsAttachedFlag(item.Flag)
+                    || StructureUnanchorDropAuthority.IsRigFlag(item.Flag))
             || leaveLockedItems && (item.BlueprintLocked || item.Flag == ItemFlags.RaffleEscrow)).Select(RootOf).ToHashSet();
         return held.Count == 0 ? contents : contents.Where(item => !held.Contains(RootOf(item))).ToArray();
     }

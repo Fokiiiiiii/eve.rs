@@ -60,15 +60,14 @@ public partial class HostServerTests
             }
 
             ClientSession? liveSession = null;
-            var stateAtPlanetNotification = new List<(long? ItemQuantity, int PinCount)>();
+            var majorUpdates = 0;
             var service = new PlanetMgrService(source, planets, catalog, new DeterministicResourceField(), items, null!, skills,
                 () => FixedNowMs,
-                async (recipient, changedPlanet) =>
+                (_, changedPlanet) =>
                 {
-                    var savedItem = await items.GetAsync(stackItemId);
-                    var savedColony = await planets.ReadAsync(recipient, planetId);
-                    stateAtPlanetNotification.Add((savedItem?.Quantity, savedColony?.Pins.Count ?? 0));
+                    majorUpdates++;
                     liveSession!.SendNotification("OnMajorPlanetStateUpdate", "clientID", changedPlanet ?? PyNone.Instance, PyValue.Of(false));
+                    return Task.CompletedTask;
                 },
                 _ => Task.CompletedTask,
                 inventorySchema,
@@ -134,12 +133,6 @@ public partial class HostServerTests
             }
             Assert.IsType<PyNone>(itemChangeArgs.Items[2]);
 
-            var planetNotice = Assert.IsType<Send>(await front.ReceiveAsync());
-            var planetNoticeWire = MarshalCodec.Decode(planetNotice.Payload);
-            var planetNoticePacket = Assert.IsType<MachoPacket>(MachoPacket.Decode(planetNoticeWire));
-            Assert.Equal(MachoMessage.Notification, planetNoticePacket.Type);
-            Assert.Equal("OnMajorPlanetStateUpdate", planetNoticePacket.Dest.BroadcastId);
-
             var updateReply = Assert.IsType<Send>(await front.ReceiveAsync());
             var updateWire = MarshalCodec.Decode(updateReply.Payload);
             var updatePacket = Assert.IsType<MachoPacket>(MachoPacket.Decode(updateWire));
@@ -156,7 +149,7 @@ public partial class HostServerTests
             var persisted = Assert.IsType<ColonyDocument>(await new PlanetStore(source, planetSchema).ReadAsync(owner, planetId));
             var placedPin = Assert.Single(persisted.Pins);
             Assert.Equal((stackItemId, commandCenterTypeId), (placedPin.Id, placedPin.TypeId));
-            Assert.Equal((remainingQuantity, 1), Assert.Single(stateAtPlanetNotification));
+            Assert.Equal(0, majorUpdates);
 
             var duplicateCreate = Py.Tuple(new PyInt(1), Py.Tuple(
                 new PyLong(duplicateItemId), new PyInt(commandCenterTypeId), new PyReal(0.75), new PyReal(0.75)));
@@ -168,7 +161,7 @@ public partial class HostServerTests
             Assert.Equal(2L, Assert.IsType<Item>(await items.GetAsync(duplicateItemId)).Quantity);
             Assert.Equal(remainingQuantity, (await items.GetAsync(stackItemId))?.Quantity);
             Assert.Single((await new PlanetStore(source, planetSchema).ReadAsync(owner, planetId))!.Pins);
-            Assert.Single(stateAtPlanetNotification);
+            Assert.Equal(0, majorUpdates);
         }
         finally
         {

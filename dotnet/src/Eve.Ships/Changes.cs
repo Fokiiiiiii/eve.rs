@@ -78,6 +78,8 @@ public enum ShipRefusal
     NotEnoughBankCharges,
 
     MaintenanceBayCargoRestricted,
+
+    DeliveryRecipientNotCorporationMember,
 }
 
 public abstract record ShipOutcome;

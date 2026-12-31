@@ -16,7 +16,7 @@ namespace Eve.Host.Tests;
 
 /// <summary>
 /// <c>structureCompressionMgr</c> on the real stores and the pinned static data (skipped without EVE_PG_URL; skipped is not passed): a compression in a structure's
-/// hangar, the join with a stack of the output, the named refusals, gas decompression with the structure's and the pilot's share, and the removal of a stack
+/// hangar, the join with a stack of the output, requests that leave inventory untouched, gas decompression with the structure's and the pilot's share, and the removal of a stack
 /// that gives nothing.
 /// </summary>
 public sealed class StructureCompressionTests
@@ -163,15 +163,6 @@ public sealed class StructureCompressionTests
         return ids;
     }
 
-    /// <summary>The message of a refusal: the client's <c>CustomNotify</c> error and the text it shows.</summary>
-    private static string Notice(Exception exception)
-    {
-        var error = Assert.IsType<MachoWrappedException>(exception).Error;
-        Assert.Equal("CustomNotify", error.UserErrorMessage);
-        var arguments = ((PyTuple)((PyTuple)((PyObjectEx)error.Payload).Header).Items[1]).Items;
-        return ((PyStr)((PyDict)arguments[1]).Entries.Single(e => JsSemantics.StringValue(e.Key) == "notify").Value).Value;
-    }
-
     private static string PgUrl() => Environment.GetEnvironmentVariable("EVE_PG_URL") ?? throw new InvalidOperationException("EVE_PG_URL is not set");
 
     [PgFact]
@@ -183,6 +174,7 @@ public sealed class StructureCompressionTests
         route.Session.Set("structureid", new PyLong(Structure));
 
         var outcome = await route.Authority.CompressAsync(route.Call(), ore);
+        Assert.NotNull(outcome);
 
         Assert.Equal(ore, outcome.SourceItemId);
         Assert.Equal(Veldspar, outcome.SourceTypeId);
@@ -206,6 +198,7 @@ public sealed class StructureCompressionTests
         route.Session.Set("structureid", new PyLong(Structure));
 
         var outcome = await route.Authority.CompressAsync(route.Call(), ore);
+        Assert.NotNull(outcome);
 
         Assert.Equal(stack, outcome.OutputItemId);
         Assert.Equal(1500, (await route.Items.GetAsync(stack))!.Quantity);
@@ -238,6 +231,7 @@ public sealed class StructureCompressionTests
         Assert.True(blocked, "Compression did not wait for the destination stack.");
         await transaction.CommitAsync();
         var outcome = await pending;
+        Assert.NotNull(outcome);
         Assert.NotEqual(stack, outcome.OutputItemId);
         var moved = (await route.Items.GetAsync(stack))!;
         Assert.Equal((Corporation, Station, CorporationDivisionOne, 500L), (moved.OwnerId, moved.LocationId, moved.Flag, moved.Quantity));
@@ -247,29 +241,27 @@ public sealed class StructureCompressionTests
     }
 
     [PgFact]
-    public async Task Each_refusal_is_a_named_notice_and_changes_nothing()
+    public async Task Unavailable_compression_returns_no_result_and_changes_nothing()
     {
         await using var route = await Route.CreateAsync(PgUrl());
         await route.AnchorAsync(reprocessingOnline: false);
         var ore = await route.GiveAsync(Veldspar, Structure, quantity: 1000);
 
         route.Session.Set("structureid", new PyLong(Structure));
-        Assert.Equal("The reprocessing service of this structure is offline.",
-            Notice(await Assert.ThrowsAsync<MachoWrappedException>(() => route.Authority.CompressAsync(route.Call(), ore))));
+        Assert.Null(await route.Authority.CompressAsync(route.Call(), ore));
 
         await route.AnchorAsync(reprocessingOnline: true);
         var notDocked = new ClientSession(new Sink());
         notDocked.Set("charid", new PyInt(Character));
-        Assert.Equal("You must be docked at a structure to compress here.",
-            Notice(await Assert.ThrowsAsync<MachoWrappedException>(() => route.Authority.CompressAsync(route.Call(notDocked), ore))));
+        Assert.Null(await route.Authority.CompressAsync(route.Call(notDocked), ore));
 
         var mineral = await route.GiveAsync(Tritanium, Structure, quantity: 1000);
-        Assert.Equal("That item cannot be compressed in a structure.",
-            Notice(await Assert.ThrowsAsync<MachoWrappedException>(() => route.Authority.CompressAsync(route.Call(), mineral))));
+        Assert.Null(await route.Authority.CompressAsync(route.Call(), mineral));
+        Assert.Null(await route.Authority.DecompressAsync(route.Call(), mineral));
 
         var atStation = await route.GiveAsync(Veldspar, Station, quantity: 1000);
-        Assert.Equal("That item is not in your hangar or your ship at this structure.",
-            Notice(await Assert.ThrowsAsync<MachoWrappedException>(() => route.Authority.CompressAsync(route.Call(), atStation))));
+        Assert.Null(await route.Authority.CompressAsync(route.Call(), atStation));
+        Assert.Empty(ItemChangeNotices(route.Packets));
 
         Assert.Equal(1000, (await route.Items.GetAsync(ore))!.Quantity);
         Assert.Equal(1000, (await route.Items.GetAsync(mineral))!.Quantity);
@@ -286,6 +278,7 @@ public sealed class StructureCompressionTests
         Assert.Equal((0.8, 0.0), await route.Authority.EfficiencyAsync(route.Call(method: "GetMyGasDecompressionEfficiency")));
         var gas = await route.GiveAsync(CompressedCytoserocin, Structure, quantity: 1000);
         var outcome = await route.Authority.DecompressAsync(route.Call(), gas);
+        Assert.NotNull(outcome);
         Assert.Equal((Cytoserocin, 800L), (outcome.OutputTypeId, outcome.OutputQuantity));
         var output = await route.Items.GetAsync(outcome.OutputItemId);
         Assert.Equal((Cytoserocin, 800L, Structure), (output!.TypeId, output.Quantity, output.LocationId));
@@ -295,6 +288,7 @@ public sealed class StructureCompressionTests
         await route.SetSkillAsync(3);
         Assert.Equal((0.8, 0.03), await route.Authority.EfficiencyAsync(route.Call(method: "GetMyGasDecompressionEfficiency")));
         var next = await route.Authority.DecompressAsync(route.Call(), second);
+        Assert.NotNull(next);
         Assert.Equal(830L, next.OutputQuantity);
     }
 
@@ -307,6 +301,7 @@ public sealed class StructureCompressionTests
         var gas = await route.GiveAsync(CompressedCytoserocin, Structure, quantity: 1);
 
         var outcome = await route.Authority.DecompressAsync(route.Call(), gas);
+        Assert.NotNull(outcome);
 
         Assert.Equal((0L, 0L), (outcome.OutputItemId, outcome.OutputQuantity));
         Assert.Null(await route.Items.GetAsync(gas));
@@ -331,6 +326,7 @@ public sealed class StructureCompressionTests
         route.Session.Set("corpid", new PyInt(Corporation));
 
         var outcome = await route.Authority.CompressAsync(route.Call(), ore);
+        Assert.NotNull(outcome);
 
         var output = await route.Items.GetAsync(outcome.OutputItemId);
         Assert.NotNull(output);
@@ -348,13 +344,12 @@ public sealed class StructureCompressionTests
         var ore = await route.GiveAsync(Veldspar, Structure, CorporationDivisionOne, 1000, owner: Corporation);
         route.Session.Set("structureid", new PyLong(Structure));
         route.Session.Set("corpid", new PyInt(Corporation));
-        const string refusal = "That item is not in your hangar or your ship at this structure.";
 
         route.Corporate.Take = false;
-        Assert.Equal(refusal, Notice(await Assert.ThrowsAsync<MachoWrappedException>(() => route.Authority.CompressAsync(route.Call(), ore))));
+        Assert.Null(await route.Authority.CompressAsync(route.Call(), ore));
         route.Corporate.Take = true;
         route.Corporate.Office = false;
-        Assert.Equal(refusal, Notice(await Assert.ThrowsAsync<MachoWrappedException>(() => route.Authority.CompressAsync(route.Call(), ore))));
+        Assert.Null(await route.Authority.CompressAsync(route.Call(), ore));
 
         Assert.Equal(1000, (await route.Items.GetAsync(ore))!.Quantity);
     }

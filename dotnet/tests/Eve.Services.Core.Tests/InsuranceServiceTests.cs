@@ -10,6 +10,12 @@ public sealed class InsuranceServiceTests
 {
     private const long NowUnixMs = 1_800_000_000_000;
 
+    private sealed class Capture : IPacketSink
+    {
+        public List<PyValue> Packets { get; } = [];
+        public void Send(PyValue packet) => Packets.Add(packet);
+    }
+
     [Fact]
     public async Task Released_insurance_monikers_do_not_accumulate_session_close_callbacks()
     {
@@ -501,15 +507,17 @@ public sealed class InsuranceServiceTests
     {
         var writer = new FakeInsuranceWriteModel();
         IService service = Create(new FakeInsuranceReadModel(), writer);
-        var session = Session(
-            ("charid", new PyInt(100)),
-            ("corpid", new PyInt(200)),
-            ("stationid", new PyInt(300)),
-            ("solarsystemid2", new PyInt(400)));
+        var capture = new Capture();
+        var session = new ClientSession(capture) { ClientId = 1, UserId = 100, CharacterId = 100 };
+        session.Set("corpid", new PyInt(200));
+        session.Set("stationid", new PyInt(300));
+        session.Set("solarsystemid2", new PyInt(400));
 
         var result = await service.CallAsync(Call(session, "UnInsureShip", new PyInt(500)));
+        session.RunAfterResponse();
 
         Assert.Same(PyNone.Instance, result);
+        Assert.Empty(capture.Packets);
         Assert.Equal(new InsuranceCancellationCommand(
             new InsuranceActorSnapshot(100, 200, 0, 300, 0, 400),
             500,

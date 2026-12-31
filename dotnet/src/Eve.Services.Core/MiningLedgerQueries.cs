@@ -61,9 +61,18 @@ public static class MiningLedgerQueries
             Where = "owner_kind = 'observer' AND owner_id = $1 AND observer_corporation_id = $2 AND visible_after <= $3 AND event_date >= $4",
             OrderBy = "event_date DESC, entry_id DESC",
         })
-        .Register(new RowsetQuery(Observers, "{space}.mining_ledger_observers h LEFT JOIN {structures}.structures s ON s.structure_id = h.item_id", ObserverColumns)
+        .Register(new RowsetQuery(Observers, """
+            {space}.mining_ledger_observers h
+            LEFT JOIN {structures}.structures s ON s.structure_id = h.item_id
+            JOIN LATERAL (
+                SELECT 1 FROM {space}.mining_ledger_entries e
+                WHERE e.owner_kind = 'observer' AND e.owner_id = h.item_id
+                    AND e.visible_after <= $2 AND e.event_date >= $3
+                LIMIT 1
+            ) visible ON true
+            """, ObserverColumns)
         {
-            Where = "corporation_id = $1 AND first_visible_after <= $2 AND last_event_date >= $3",
-            OrderBy = "\"itemName\", item_id",
+            Where = "h.corporation_id = $1",
+            OrderBy = "\"itemName\", h.item_id",
         });
 }

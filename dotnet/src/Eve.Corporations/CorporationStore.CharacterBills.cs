@@ -66,7 +66,7 @@ public sealed partial class CorporationStore
         return bill;
     }
 
-    public async Task<CharacterBillPaymentResult> PayCharacterBillAsync(
+    public async Task<BillPaymentResult> PayCharacterBillAsync(
         long billId, long characterId, long paidAtMs, CancellationToken token = default)
     {
         if (billId <= 0 || characterId <= 0 || paidAtMs < 0)
@@ -140,7 +140,7 @@ public sealed record CharacterBill(
     long CreditorId, long DueFiletime, long ExternalId, long ExternalId2, bool Paid,
     long? PaidFiletime, long? PaidByOwnerId, string OperationKey);
 
-public sealed record CharacterBillPaymentResult(bool Paid, string? Error, decimal Amount = 0m, decimal? Balance = null);
+public sealed record BillPaymentResult(bool Paid, string? Error, decimal Amount = 0m, decimal? Balance = null);
 
 public static class CharacterBillEvents
 {

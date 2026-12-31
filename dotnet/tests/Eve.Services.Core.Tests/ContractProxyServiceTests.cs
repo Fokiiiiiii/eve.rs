@@ -7,6 +7,33 @@ namespace Eve.Services.Core.Tests;
 
 public sealed class ContractProxyServiceTests
 {
+    [Theory]
+    [InlineData(1, 42, true)]
+    [InlineData(1, 84, true)]
+    [InlineData(1, 85, false)]
+    [InlineData(4, 42, false)]
+    public async Task Courier_wrap_shortcut_shows_only_an_active_contract_to_its_acceptor(
+        int status, long acceptor, bool visible)
+    {
+        var reader = new RecordingReadModel();
+        var original = (await reader.GetContractAsync(1234, default))!.Contract;
+        reader.DetailOverride = original with { Type = 3, Status = (short)status, AcceptorId = acceptor };
+        var service = new ContractProxyService(reader,
+            readCurrentOrganizationIds: (_, _) => ValueTask.FromResult((84L, 0L)));
+        var session = new ClientSession { CharacterId = 42 };
+        session.Set("corpid", new PyInt(85));
+
+        var result = await service.GetCourierContractFromItemId(new ServiceCall
+        {
+            Session = session, Method = "GetCourierContractFromItemID", Args = [new PyLong(900)],
+        });
+
+        if (visible)
+            Assert.Equal(new PyInt(1234), Value(Assert.IsType<PyObject>(result), "contractID"));
+        else
+            Assert.Same(PyNone.Instance, result);
+    }
+
     [Fact]
     public async Task Corporate_bid_and_accept_require_take_on_the_selected_division()
     {
@@ -888,7 +915,7 @@ public sealed class ContractProxyServiceTests
         }
 
         public ValueTask<ContractReadSnapshot?> GetCourierContractFromItemIdAsync(long itemId, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<ContractReadSnapshot?>(Contract());
+            ValueTask.FromResult(DetailOverride);
 
         public ValueTask<ContractLoginInfo> GetLoginInfoAsync(
             long characterId, long corporationId, long allianceId, long nowFileTime, CancellationToken cancellationToken)

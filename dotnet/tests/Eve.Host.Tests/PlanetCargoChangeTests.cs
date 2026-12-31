@@ -27,6 +27,7 @@ public sealed class PlanetCargoChangeTests : IAsyncLifetime
     private PlanetMgrService _service = null!;
     private long _nowMs;
     private readonly List<(long Owner, long Planet, bool StillPresent)> _presenceNotices = [];
+    private readonly List<(long Owner, PyValue? Planet)> _majorUpdates = [];
 
     public async Task InitializeAsync()
     {
@@ -45,7 +46,11 @@ public sealed class PlanetCargoChangeTests : IAsyncLifetime
         _nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         _colony = new Colony(catalog, field, Planet, body.TypeId, body.Radius, Owner) { CurrentSimTime = Py.FileTimeFromUnixMs(_nowMs) };
         _service = new PlanetMgrService(_source, _store, catalog, field, _items, null!, new PgSkillStore(_source, SkillsSchema),
-            () => _nowMs, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, InventorySchema,
+            () => _nowMs, (owner, planet) =>
+            {
+                _majorUpdates.Add((owner, planet));
+                return Task.CompletedTask;
+            }, _ => Task.CompletedTask, InventorySchema,
             notifyColonyPresence: async (owner, planet) =>
             {
                 var id = Assert.IsType<PyInt>(planet).Value;
@@ -150,6 +155,7 @@ public sealed class PlanetCargoChangeTests : IAsyncLifetime
         var source = saved.Pins.Single(pin => pin.Id == 1);
         var transferTime = Py.FileTimeFromUnixMs(_nowMs);
         Assert.Empty(_presenceNotices);
+        Assert.Empty(_majorUpdates);
         Assert.Equal(transferTime, saved.CurrentSimTime);
         Assert.Collection(result.Items, time => Assert.Equal(new PyLong(transferTime), time),
             time => Assert.Equal(new PyLong(source.LastRunTime!.Value), time));

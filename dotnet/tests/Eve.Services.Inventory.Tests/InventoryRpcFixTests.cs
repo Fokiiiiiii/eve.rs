@@ -1272,6 +1272,18 @@ public class InventoryRpcFixTests
         Assert.Single(observerSink.Packets, packet => Named(packet, "OnItemChange"));
     }
 
+    [Fact]
+    public async Task DeliverToCorpMember_ignores_an_empty_selection()
+    {
+        var service = new InvBrokerService(null!, null!, null!, null!, null!, () => 0);
+        var result = await service.DeliverToCorpMember(new ServiceCall
+        {
+            Method = "DeliverToCorpMember", Session = new ClientSession(),
+            Args = [new PyLong(900002), new PyLong(6000001), new PyList([])],
+        });
+        Assert.Same(PyNone.Instance, result);
+    }
+
     [PgFact]
     public async Task DeliverToCorpMember_checks_membership_and_splits_the_requested_stack_to_the_recipients_hangar()
     {
@@ -1299,7 +1311,11 @@ public class InventoryRpcFixTests
             Args = [new PyLong(recipient), new PyLong(station.Id), new PyList([new PyLong(stack)]), new PyInt(3),
                 new PyLong(Rig.Corporation), new PyInt(ItemFlags.CorpSAG1)],
         };
-        await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
+        Assert.Equal("CustomNotify", refusal.Error.UserErrorMessage);
+        var payload = ((PyTuple)((PyTuple)((PyObjectEx)refusal.Error.Payload).Header).Items[1]).Items;
+        Assert.Equal(new PyStr("That character is not a member of your corporation."),
+            Assert.Single(Assert.IsType<PyDict>(payload[1]).Entries).Value);
         Assert.Empty(recipientSink.Packets);
         Assert.Equal(10, (await rig.Items.GetAsync(stack))!.Quantity);
 

@@ -17,10 +17,14 @@ public sealed partial class CharacterShips
         var second = characterId == recipientId ? first
             : await characters.LockAndGetAsync(connection, transaction, Math.Max(characterId, recipientId), cancellationToken);
         var sender = firstId == characterId ? first : second;
-        if (first?.CorporationId != corporationId || second?.CorporationId != corporationId ||
-            sender is null || (sender.StructureId ?? sender.StationId) != stationId ||
+        if (sender is null || sender.CorporationId != corporationId ||
+            (sender.StructureId ?? sender.StationId) != stationId ||
             sender.StructureId is not null && sourceFlag != ItemFlags.CorpDeliveries)
             return new NothingHappened();
+
+        var recipient = firstId == recipientId ? first : second;
+        if (recipient?.CorporationId != corporationId)
+            return new ShipRefused(ShipRefusal.DeliveryRecipientNotCorporationMember);
 
         var changes = new List<ItemChanged>();
         foreach (var id in itemIds.Order())

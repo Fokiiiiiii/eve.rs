@@ -43,6 +43,38 @@ public class LpStoreMgrServiceTests
         Assert.Equal(2, attempts);
     }
 
+    [Fact]
+    public async Task The_heraldry_store_only_accepts_purchases_from_the_character_wallet()
+    {
+        const long heraldry = 1_000_419;
+        var sink = new Sink();
+        var session = new ClientSession(sink) { CharacterId = Character };
+        session.Set("corpid", new PyInt(PayerCorporation));
+        session.Set("stationid", new PyInt(Station));
+        var payers = new List<long>();
+        var service = new LpStoreMgrService(null!, null!, (_, _, _) => ValueTask.FromResult(true),
+            (_, _, _) => ValueTask.FromResult(true), takePurchase: (request, _) =>
+            {
+                payers.Add(request.PayerCorporationId);
+                return Task.FromResult(new LpStorePurchaseReceipt("purchase", 1, 0, []));
+            });
+
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call(
+            "TakeOfferForCorporation", session, new PyInt(heraldry), new PyInt(Offer), new PyInt(1))).AsTask());
+        Assert.Equal("CustomNotify", refusal.Error.UserErrorMessage);
+        var payload = Assert.IsType<PyObjectEx>(refusal.Error.Payload);
+        var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(payload.Header).Items[1]);
+        var argument = Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries);
+        Assert.Equal("notify", Assert.IsType<PyStr>(argument.Key).Value);
+        Assert.Equal("That LP store is not available.", Assert.IsType<PyStr>(argument.Value).Value);
+        Assert.Empty(payers);
+        Assert.Empty(sink.Packets);
+
+        Assert.Equal(PyBool.True, await service.CallAsync(Call(
+            "TakeOfferForCharacter", session, new PyInt(heraldry), new PyInt(Offer), new PyInt(1))));
+        Assert.Equal(0L, Assert.Single(payers));
+    }
+
     [LpPgFact]
     public async Task The_offers_are_answered_as_the_reference_rows()
     {

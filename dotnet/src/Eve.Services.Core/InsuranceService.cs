@@ -555,7 +555,6 @@ private readonly IInsuranceWriteModel? _writeModel;
         if (result.Status != InsuranceMutationStatus.Applied)
             throw Eve.Services.MachoErrors.ThrowUserError("InsCouldNotFindItem");
 
-        call.Session.AfterResponse(() => call.Session.SendNotification("OnShipInsured", "clientID"));
         return PyNone.Instance;
     }
 

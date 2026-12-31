@@ -23,7 +23,7 @@ namespace Eve.Host.Tests;
 
 /// <summary>
 /// <c>StartNewExtraction</c> through the moon service and the Host's authority, on the real stores and the pinned SDE (skipped without EVE_PG_URL): the start and its
-/// notice to the pilot, each named refusal (the gate of the structure and the drill, the moon, the duration, Pochven), the running extraction answered as it is, and the
+/// notice to the pilot, access and duration refusals, an unavailable moon profile, the running extraction answered as it is, and the
 /// record read back by the moon service in the client's shape.
 /// </summary>
 public sealed class MoonExtractionStartHostTests
@@ -579,7 +579,7 @@ public sealed class MoonExtractionStartHostTests
     }
 
     [PgFact]
-    public async Task Each_refusal_is_a_named_notice_and_changes_nothing()
+    public async Task Unavailable_starts_leave_the_extraction_state_unchanged()
     {
         await using var route = await Route.CreateAsync(PgUrl());
         await route.RefineryAsync(drillOnline: false);
@@ -599,8 +599,8 @@ public sealed class MoonExtractionStartHostTests
 
         Assert.Equal("An online Standup Moon Drill is required.", Notice(await Assert.ThrowsAsync<MachoWrappedException>(() =>
             route.Moon.CallAsync(route.Start()).AsTask())));
-        Assert.Equal("This structure has no moon to mine.", Notice(await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            route.Moon.CallAsync(route.Start(route.DockedAt(Structure + 1), new PyLong(Structure + 1))).AsTask())));
+        Assert.Same(PyNone.Instance, await route.Moon.CallAsync(
+            route.Start(route.DockedAt(Structure + 1), new PyLong(Structure + 1))));
         Assert.Equal("Moon mining is not available in Pochven.", Notice(await Assert.ThrowsAsync<MachoWrappedException>(() =>
             route.Moon.CallAsync(route.Start(route.DockedAt(Structure + 2), new PyLong(Structure + 2))).AsTask())));
         Assert.Equal("MoonminingEventTooShort", Assert.IsType<MachoWrappedException>(await Assert.ThrowsAsync<MachoWrappedException>(() =>

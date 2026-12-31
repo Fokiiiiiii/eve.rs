@@ -647,7 +647,6 @@ public sealed class StructureAssetSafetyService(
                 var wrapIds = WireRead.PositiveIds(call.Arg(0));
                 if (wrapIds.Count == 0)
                     return new PyDict([]);
-                await _read.ProcessDueAutomaticDeliveriesAsync(call.Cancellation);
                 return await _read.GetWrapNamesAsync(characterId, corporationId, wrapIds, call.Cancellation);
             }
 
@@ -670,17 +669,13 @@ public sealed class StructureAssetSafetyService(
                 var solarSystemId = WireRead.Positive(call.Arg(0));
                 var structureId = WireRead.Positive(call.Arg(1));
                 RequireAssetSafetyRequest(characterId, solarSystemId, structureId);
-                if (call.Session?.GetInt("stationid") == structureId || call.Session?.GetInt("structureid") == structureId)
-                    throw Eve.Services.MachoErrors.ThrowUserError(
-                        "CustomNotify",
-                        ("notify", new PyWString(
-                            "You cannot move personal assets to Asset Safety while docked at the source structure.")));
                 await _read.ProcessDueAutomaticDeliveriesAsync(call.Cancellation);
                 var result = await _read.MovePersonalAssetsToSafetyAsync(
                     call, solarSystemId, structureId, call.Cancellation);
                 RequireSuccessfulAction(result, AssetSafetyActionState.PersonalWrapCreated, allowEjection: true);
-                _notifyOwner?.Invoke(call.Session!, characterId, false, "OnAssetSafetyCreated",
-                    [new PyLong(characterId), new PyLong(solarSystemId), new PyLong(structureId)]);
+                if (result == AssetSafetyActionState.PersonalWrapCreated)
+                    _notifyOwner?.Invoke(call.Session!, characterId, false, "OnAssetSafetyCreated",
+                        [new PyLong(characterId), new PyLong(solarSystemId), new PyLong(structureId)]);
                 return PyNone.Instance;
             }
 
@@ -693,8 +688,9 @@ public sealed class StructureAssetSafetyService(
                 var result = await _read.MoveCorpAssetsToSafetyAsync(
                     call, solarSystemId, structureId, call.Cancellation);
                 RequireSuccessfulAction(result, AssetSafetyActionState.CorporationWrapCreated, allowEjection: true);
-                _notifyOwner?.Invoke(call.Session!, corporationId, true, "OnAssetSafetyCreated",
-                    [new PyLong(corporationId), new PyLong(solarSystemId), new PyLong(structureId)]);
+                if (result == AssetSafetyActionState.CorporationWrapCreated)
+                    _notifyOwner?.Invoke(call.Session!, corporationId, true, "OnAssetSafetyCreated",
+                        [new PyLong(corporationId), new PyLong(solarSystemId), new PyLong(structureId)]);
                 return PyNone.Instance;
             }
 
@@ -730,9 +726,8 @@ public sealed class StructureAssetSafetyService(
                 if (call.Session is null ||
                     !Eve.Services.GameMasterRoles.Has(call.Session, Eve.Services.GameMasterRoles.Gml) ||
                     assetWrapId <= 0 || days is not 5 and not 30)
-                    throw MoveEjectTimeDenied();
-                if (!await _read.MoveEjectTimeGMAsync(call, assetWrapId, (int)days, call.Cancellation))
-                    throw MoveEjectTimeDenied();
+                    return PyNone.Instance;
+                await _read.MoveEjectTimeGMAsync(call, assetWrapId, (int)days, call.Cancellation);
                 return PyNone.Instance;
             }
 
@@ -752,10 +747,6 @@ public sealed class StructureAssetSafetyService(
         return fields is not null && fields.Entries.Any(entry =>
             Eve.Macho.JsSemantics.StringValue(entry.Key) == "assetWrapID" && WireRead.Positive(entry.Value) == wrapId);
     });
-
-    private static Eve.Services.MachoWrappedException MoveEjectTimeDenied() =>
-        Eve.Services.MachoErrors.ThrowUserError(
-            "CustomInfo", ("info", new PyWString("This Asset Safety timer cannot be changed.")));
 
     private static void RequireAssetSafetyRequest(long characterId, long solarSystemId, long structureId)
     {
@@ -789,7 +780,7 @@ public sealed class StructureAssetSafetyService(
             AssetSafetyActionState.StructureUnavailable => "The Upwell structure is not available.",
             AssetSafetyActionState.SolarSystemMismatch => "The structure is not in the requested solar system.",
             AssetSafetyActionState.AssetSafetyUnavailable => "Asset Safety is unavailable in this solar system.",
-            AssetSafetyActionState.DeliveryNotReady => "This Asset Safety wrap is not ready for delivery.",
+            AssetSafetyActionState.DeliveryNotReady => "That asset safety wrap is not ready for manual delivery yet.",
             AssetSafetyActionState.InvalidDestination => "The delivery destination is not valid.",
             AssetSafetyActionState.DestinationAccessDenied => "You cannot deliver to that destination.",
             _ => "The Asset Safety operation was not committed.",

@@ -35,6 +35,25 @@ public sealed class TradeAuthorityTests
     }
 
     [PgFact]
+    public async Task Reopening_trade_with_the_same_pilot_reuses_the_existing_session()
+    {
+        await using var rig = await RigWithTwoPilotsAsync();
+        var opened = await Task.WhenAll(
+            rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142),
+            rig.Trades.InitiateAsync(Bob, Alice, TradeRig.Station, 30000142));
+        var original = opened[0];
+
+        Assert.Equal(original.TradeId, opened[1].TradeId);
+        var item = await rig.CreateItemAsync(Alice, TradeRig.Station, TradeRig.Hangar);
+        await rig.Trades.StageAsync(original.TradeId, Alice, item, 0);
+
+        var reopened = await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142);
+        Assert.Equal(original.TradeId, reopened.TradeId);
+        Assert.Equal((original.InitiatorId, original.TargetId), (reopened.InitiatorId, reopened.TargetId));
+        Assert.Equal(item, Assert.Single(reopened.Items).Id);
+    }
+
+    [PgFact]
     public async Task Stage_moves_a_whole_item_into_the_container_and_abort_returns_it_to_its_origin()
     {
         await using var rig = await RigWithTwoPilotsAsync();
@@ -302,7 +321,7 @@ public sealed class TradeAuthorityTests
         await rig.Transactions.TransferAndCommitAsync(new WalletAccount(Alice, 1000), new WalletAccount(9199, 1000), 400m, 1, "spent", rig.Tick(), "spend:1", "test");
 
         var refused = await rig.Trades.OfferAsync(view.TradeId, Bob, [400m, 0m], items);
-        Assert.Equal(TradeOfferOutcome.Refused, refused.Outcome);
+        Assert.Equal(TradeOfferOutcome.InsufficientFunds, refused.Outcome);
         Assert.Equal("One pilot no longer has enough ISK to complete the trade.", refused.Reason);
         Assert.True(refused.Change.View.IsOpen);
         Assert.Equal(Bob, (await rig.Items.GetAsync(item))!.OwnerId);

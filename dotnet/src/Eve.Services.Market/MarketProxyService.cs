@@ -384,9 +384,13 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
             if (corporation.IsNpc)
                 return OwnerOrderRowset([],true);
             if (!await corporations.CanReadCorporationMarketOrdersAsync(actor,call.Cancellation))
-                throw new Eve.Corporations.CorporationError("CORPORATION_ACCESS_DENIED");
+                throw MachoErrors.CorporationAccessDenied();
             var orders=await trading.OwnerOrdersAsync(actor,true,false,call.Cancellation);
             return ObjectCaching.MethodResult(OwnerOrderRowset(orders,true),now(),sessionInfo:"corpid");
+        }
+        catch (Eve.Corporations.CorporationError error) when (error.Message == "CORPORATION_ACCESS_DENIED")
+        {
+            throw MachoErrors.CorporationAccessDenied();
         }
         catch (Exception e) when (e is MarketError or Eve.Corporations.CorporationError) { throw Error(e); }
     }

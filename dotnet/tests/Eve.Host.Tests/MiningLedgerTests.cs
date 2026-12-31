@@ -99,6 +99,60 @@ public sealed class MiningLedgerTests
     }
 
     [Fact]
+    public async Task Observer_is_listed_only_while_it_has_a_visible_retained_entry()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL");
+        Assert.False(string.IsNullOrWhiteSpace(connectionString));
+        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(connectionString!));
+        var spaceSchema = "ml_visible_" + Guid.NewGuid().ToString("N")[..12];
+        var structuresSchema = spaceSchema + "_s";
+        var now = MiningLedgerStore.FileTimeOf(ClockMs);
+        var retention = MiningLedgerStore.RetentionFileTimeTicks;
+        var delay = TimeSpan.FromMinutes(10).Ticks;
+        const long corporationId = 98_000_001;
+        var ore = Fact(1001, 100) with
+        {
+            MoonExtractionId = 1,
+            MoonStructureId = 1_000_000_000_003,
+            MoonId = 40_000_001,
+            MoonOwnerCorporationId = corporationId,
+        };
+        try
+        {
+            await PgSpaceItemStore.MigrateAsync(source, spaceSchema);
+            await Eve.Structures.StructureStore.MigrateAsync(source, structuresSchema);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await MiningLedgerStore.RecordObserverAsync(connection, transaction, spaceSchema, 1, ore, now - retention - 1);
+                await MiningLedgerStore.RecordObserverAsync(connection, transaction, spaceSchema, 2, ore, now - 1);
+                await transaction.CommitAsync();
+            }
+
+            var reads = MiningLedgerQueries.Register(new Eve.ReadSide.ReadSide(source, new Dictionary<string, string>
+            {
+                [MiningLedgerQueries.SpaceSchema] = spaceSchema,
+                [MiningLedgerQueries.StructuresSchema] = structuresSchema,
+            }));
+            async Task<int> VisibleObserversAt(long timestamp) => (await reads.RowsAsync(
+                MiningLedgerQueries.Observers, [corporationId, timestamp, timestamp - retention])).Count;
+
+            Assert.Equal(1, await VisibleObserversAt(now - 1));
+            Assert.Equal(0, await VisibleObserversAt(now));
+            Assert.Equal(0, await VisibleObserversAt(now + delay - 2));
+            Assert.Equal(1, await VisibleObserversAt(now + delay - 1));
+        }
+        finally
+        {
+            foreach (var schema in new[] { spaceSchema, structuresSchema })
+            {
+                await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+                await command.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    [Fact]
     public async Task Entries_older_than_the_retention_are_pruned_when_a_newer_one_is_written_and_legacy_character_and_observer_rows_sharing_an_id_are_copied_once()
     {
         var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL");

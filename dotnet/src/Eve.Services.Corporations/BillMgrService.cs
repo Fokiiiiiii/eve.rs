@@ -57,9 +57,7 @@ public sealed class BillMgrService(
                 if (!payment.Paid)
                 {
                     if (payment.Error == "INSUFFICIENT_FUNDS")
-                        throw MachoErrors.ThrowUserError("NotEnoughMoney",
-                            ("amount", new PyReal((double)payment.Amount)),
-                            ("balance", new PyReal((double)(payment.Balance ?? 0m))));
+                        throw NotEnoughMoney(payment.Amount, payment.Balance);
                     throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(payment.Error ?? "BILL_PAYMENT_FAILED")));
                 }
                 return PyNone.Instance;
@@ -156,8 +154,15 @@ public sealed class BillMgrService(
               {
                   var creditorId = bill.CreditorId ?? stationOwnerOf(bill.StationId);
                   if (creditorId is not > 0) throw new CorporationError("BILL_NOT_PAYABLE");
-                  officeRentChanges = await OfficeRentSettlement.SettleAsync(wallets, connection, transaction, bill,
-                      new WalletAccount(authority.Corporation.Id, accountKey), creditorId.Value, paidAtMs, call.Cancellation);
+                  try
+                  {
+                      officeRentChanges = await OfficeRentSettlement.SettleAsync(wallets, connection, transaction, bill,
+                          new WalletAccount(authority.Corporation.Id, accountKey), creditorId.Value, paidAtMs, call.Cancellation);
+                  }
+                  catch (InsufficientFundsException error)
+                  {
+                      throw NotEnoughMoney(bill.AmountIsk, error.AvailableBalance);
+                  }
               },
               call.Cancellation, Authorize);
           if (!paid)
@@ -167,15 +172,22 @@ public sealed class BillMgrService(
                       ? (connection, transaction, token) => callback(connection, transaction, billId,
                           authority.Corporation.Id, actorId, accountKey, token).AsTask()
                       : null;
-              paid = await corporations.PayCorporationBillAsync(billId, authority.Corporation.Id,
+              var payment = await corporations.PayCorporationBillAsync(billId, authority.Corporation.Id,
                   actorId, accountKey, paidAtMs, call.Cancellation, Authorize, payOther);
+              if (payment.Error == "INSUFFICIENT_FUNDS")
+                  throw NotEnoughMoney(payment.Amount, payment.Balance);
+              if (!payment.Paid)
+                  throw new CorporationError("BILL_NOT_PAYABLE");
           }
-          if (!paid) throw new CorporationError("BILL_NOT_PAYABLE");
           if (officeRentChanges is not null)
               foreach (var change in officeRentChanges)
                   wallets.AnnounceCommitted(change);
           return PyNone.Instance;
       }
+
+    private static MachoWrappedException NotEnoughMoney(decimal amount, decimal? balance) =>
+        MachoErrors.ThrowUserError("NotEnoughMoney",
+            ("amount", new PyReal((double)amount)), ("balance", new PyReal((double)(balance ?? 0m))));
 
     private async ValueTask<IReadOnlyList<long>> AutomaticPayOwnerIdsAsync(
         CorporationAuthority authority, CancellationToken cancellationToken)

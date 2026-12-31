@@ -12,6 +12,10 @@ public sealed partial class InvBrokerService
     [Method("DeliverToCorpMember")]
     public async ValueTask<PyValue> DeliverToCorpMember(ServiceCall call)
     {
+        var rawIds = call.Arg(2) switch { PyList list => list.Items, PyTuple tuple => tuple.Items, _ => [] };
+        if (rawIds.Count == 0)
+            return None;
+
         if (call.Session.CharacterId is not { } characterId
             || DockedLocationOf(call.Session) is not { } stationId
             || WireRead.Integer(call.Arg(0)) is not { } recipientId || recipientId <= 0
@@ -39,7 +43,6 @@ public sealed partial class InvBrokerService
         if (flag is >= ItemFlags.CorpSAG1 and <= ItemFlags.CorpSAG7 && office is null)
             throw OfficeAccessDenied();
 
-        var rawIds = call.Arg(2) switch { PyList list => list.Items, PyTuple tuple => tuple.Items, _ => [] };
         var itemIds = rawIds.Select(WireRead.Integer).OfType<long>().Distinct().ToArray();
         var quantity = WireRead.Integer(call.Arg(3));
         if (itemIds.Length == 0 || itemIds.Any(id => id <= 0) || rawIds.Any(value => WireRead.Integer(value) is null)
@@ -47,8 +50,11 @@ public sealed partial class InvBrokerService
             || quantity is <= 0 || quantity is not null && itemIds.Length != 1)
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
 
-        if (await ships.DeliverCorporationItemsAsync(characterId, corporationId, recipientId, stationId, flag,
-            office?.OfficeId, office?.ItemId, itemIds, quantity, call.Cancellation) is not ShipChanged { Stacks: { } changes } moved)
+        var outcome = await ships.DeliverCorporationItemsAsync(characterId, corporationId, recipientId, stationId, flag,
+            office?.OfficeId, office?.ItemId, itemIds, quantity, call.Cancellation);
+        if (outcome is ShipRefused { Reason: ShipRefusal.DeliveryRecipientNotCorporationMember })
+            throw MachoErrors.Notice("That character is not a member of your corporation.");
+        if (outcome is not ShipChanged { Stacks: { } changes } moved)
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
 
         await SendDockedMoveAsync(call.Session, characterId, moved, office);

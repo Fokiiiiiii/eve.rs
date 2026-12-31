@@ -95,5 +95,12 @@ public partial class HostServerTests
         Assert.Equal(2, efficiencies.Items.Count);
         Assert.Equal(0.8, Assert.IsType<PyReal>(efficiencies.Items[0]).Value);
         Assert.Equal(0.0, Assert.IsType<PyReal>(efficiencies.Items[1]).Value);
+
+        var staleCompression = await Call(4, "CompressItemInStructure", [new PyLong(ore)]);
+        Assert.IsType<PyNone>(staleCompression.Reply);
+        Assert.Equal(0, staleCompression.Notifications);
+        var staleDecompression = await Call(5, "DecompressGasInStructure", [new PyLong(gas)]);
+        Assert.IsType<PyNone>(staleDecompression.Reply);
+        Assert.Equal(0, staleDecompression.Notifications);
     }
 }

@@ -80,7 +80,8 @@ public sealed class LpStoreMgrService(
         await RequireStructureLoyaltyStoreAccessAsync(call);
         await RequirePochvenStationStandingAsync(call);
         var storeCorporationId = WireRead.Positive(Arg(call, 0));
-        if (storeCorporationId == 0) throw Refusal("INVALID_STORE");
+        if (storeCorporationId is 0 or LoyaltyPointsService.EvermarkIssuerCorporationId)
+            throw Refusal("INVALID_STORE");
         var characterId = call.Session.CharacterId ?? 0;
         var corporationId = call.Session.GetInt("corporationID") is > 0 and var corporation
             ? corporation

@@ -42,7 +42,9 @@ public enum TradeOfferOutcome
     Pending,
     /// <summary>Both accepted: the items and the ISK moved in one transaction.</summary>
     Completed,
-    /// <summary>Both accepted but the trade could not complete (a pilot no longer has the ISK); acceptance is cleared.</summary>
+    /// <summary>Both accepted, but a pilot no longer has the offered ISK.</summary>
+    InsufficientFunds,
+    /// <summary>Both accepted, but the receiving wallet could not hold the offered ISK.</summary>
     Refused,
 }
 
@@ -119,15 +121,24 @@ public sealed class TradeAuthority
     public async Task<TradeView?> OpenViewForAsync(long characterId, CancellationToken cancellationToken = default)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        return await ReadOpenViewAsync(connection, characterId, cancellationToken);
+    }
+
+    private async Task<TradeView?> ReadOpenViewAsync(NpgsqlConnection connection, long characterId, CancellationToken cancellationToken)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var command = new NpgsqlCommand(
             $"SELECT p.trade_id FROM {_schema}.participants p JOIN {_schema}.sessions s ON s.trade_id = p.trade_id WHERE p.character_id = $1 AND s.status = 'open'",
-            connection)
+            connection, transaction)
         {
             Parameters = { new() { Value = characterId } },
         };
         if (await command.ExecuteScalarAsync(cancellationToken) is not long tradeId)
             return null;
-        return await ViewAsync(tradeId, cancellationToken);
+
+        var view = await ReadViewAsync(connection, transaction, tradeId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return view is { IsOpen: true } ? view : null;
     }
 
     /// <summary>The staged roots and every contained item, in depth-first item order, for the client prime notification.</summary>
@@ -170,7 +181,7 @@ public sealed class TradeAuthority
         }
         try
         {
-            foreach (var character in new[] { initiatorId, targetId })
+            foreach (var character in new[] { initiatorId, targetId }.Order())
             {
                 await using var participant = new NpgsqlCommand(
                     $"INSERT INTO {_schema}.participants(character_id, trade_id) VALUES ($1, $2)", connection, transaction)
@@ -180,8 +191,13 @@ public sealed class TradeAuthority
                 await participant.ExecuteNonQueryAsync(cancellationToken);
             }
         }
-        catch (Npgsql.PostgresException error) when (error.SqlState == "23505")
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UniqueViolation)
         {
+            await transaction.RollbackAsync(cancellationToken);
+            var existing = await ReadOpenViewAsync(connection, initiatorId, cancellationToken);
+            if (existing is not null && existing.OtherOf(initiatorId) == targetId && existing.LocationId == locationId)
+                return existing;
+
             throw new TradeRefusedException("One of those pilots is already in another direct trade.");
         }
         var view = await ReadViewAsync(connection, transaction, tradeId, cancellationToken) ?? throw new InvalidOperationException("the trade was not stored");
@@ -417,10 +433,11 @@ public sealed class TradeAuthority
         {
             // the transaction above rolled back: clear the acceptances and report the refusal with the trade as it stands
             var change = await ClearAcceptanceChangeAsync(tradeId, cancellationToken);
-            var reason = error is MoneyLimitException
-                ? "The receiving pilot's wallet cannot hold that much ISK to complete the trade."
-                : "One pilot no longer has enough ISK to complete the trade.";
-            return new TradeOfferResult(TradeOfferOutcome.Refused, change, reason);
+            return error is InsufficientFundsException
+                ? new TradeOfferResult(TradeOfferOutcome.InsufficientFunds, change,
+                    "One pilot no longer has enough ISK to complete the trade.")
+                : new TradeOfferResult(TradeOfferOutcome.Refused, change,
+                    "The receiving pilot's wallet cannot hold that much ISK to complete the trade.");
         }
     }
 

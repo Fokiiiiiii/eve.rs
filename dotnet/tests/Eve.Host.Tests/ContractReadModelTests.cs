@@ -896,7 +896,7 @@ public sealed class ContractReadModelTests
                 """))
                 await catalog.ExecuteNonQueryAsync();
             var writer = new PersistenceContractWriteModel(source, itemStore, wallets, () => 1_800_000_000_000,
-                contractsSchema, events: events, sdeSchema: contractsSchema);
+                contractsSchema, events: events, sdeSchema: contractsSchema, hangarAccess: (_, _, _, _, _, _) => ValueTask.FromResult(true));
             var created = await writer.CreateContractAsync(new Eve.Services.Core.CreateItemExchangeRequest(
                 IssuerCharacterId: 100, IssuerCorporationId: 200, IsCorporationIssued: false, StartStationId: 600,
                 StartStationDivision: ItemFlags.Hangar, Availability: 0, AssigneeId: 0, ExpiryMinutes: 1440,
@@ -1011,8 +1011,9 @@ public sealed class ContractReadModelTests
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
+                await wallets.EnsureAsync(connection, transaction, 200);
                 await wallets.EnsureAsync(connection, transaction, 301);
-                await using var seedCorp = new NpgsqlCommand($"UPDATE {walletSchema}.balances SET isk=50000 WHERE owner_id=301 AND account_key=1000", connection, transaction);
+                await using var seedCorp = new NpgsqlCommand($"UPDATE {walletSchema}.balances SET isk=50000 WHERE owner_id IN (200,301) AND account_key=1000", connection, transaction);
                 await seedCorp.ExecuteNonQueryAsync();
                 await transaction.CommitAsync();
             }
@@ -1022,11 +1023,11 @@ public sealed class ContractReadModelTests
                 await using (var connection = await source.OpenConnectionAsync())
                 await using (var transaction = await connection.BeginTransactionAsync())
                 {
-                    id = await itemStore.CreateAsync(connection, transaction, new NewItem(35, 100, 600, ItemFlags.Hangar));
+                    id = await itemStore.CreateAsync(connection, transaction, new NewItem(35, 200, 600, ItemFlags.CorpSAG1));
                     await transaction.CommitAsync();
                 }
                 var contract = await writer.CreateContractAsync(new CreateItemExchangeRequest(
-                    100, 200, false, 600, ItemFlags.Hangar, 0, 0, 1440, 0, 5000, 0, 0, 0, 1000,
+                    100, 200, true, 600, ItemFlags.CorpSAG1, 0, 0, 1440, 0, 5000, 0, 0, 0, 1000,
                     "Corporate courier", "", [new ContractOfferedItem(id, 1)], 500,
                     ContractType: 3, EndStationId: 700, Collateral: 10000, NumDays: 7), CancellationToken.None);
                 await writer.AcceptContractAsync(contract.ContractId, 300, 301, 0, true, 1000, 600, CancellationToken.None);
@@ -1053,7 +1054,30 @@ public sealed class ContractReadModelTests
                 await transaction.CommitAsync();
             }
             Assert.True(await writer.CompleteContractAsync(corporateDelivery.ContractId, 4, 300, 301, 0, 700, false, CancellationToken.None));
-            Assert.Equal(100L, (await itemStore.GetAsync(corporateDelivery.EscrowItemIds.Single()))!.OwnerId);
+            Assert.Equal(200L, (await itemStore.GetAsync(corporateDelivery.EscrowItemIds.Single()))!.OwnerId);
+
+            foreach (var (contractId, terminalNotice) in new[]
+            {
+                (corporateFailure.ContractId, "OnContractFailed"),
+                (corporateDelivery.ContractId, "OnContractCompleted"),
+            })
+            {
+                await using var notices = source.CreateCommand($"""
+                    SELECT payload->>'name', (payload->>'characterId')::bigint, (payload->>'corporationId')::bigint
+                    FROM {eventsSchema}.outbox
+                    WHERE topic = $1 AND (payload->>'contractId')::bigint = $2 AND payload->>'name' <> 'OnItemChange'
+                    ORDER BY id
+                    """);
+                notices.Parameters.AddWithValue(ContractNotifications.Topic);
+                notices.Parameters.AddWithValue(contractId);
+                await using var reader = await notices.ExecuteReaderAsync();
+                foreach (var name in new[] { "OnContractCreated", "OnContractAccepted", terminalNotice })
+                {
+                    Assert.True(await reader.ReadAsync());
+                    Assert.Equal((name, 100L, 0L), (reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2)));
+                }
+                Assert.False(await reader.ReadAsync());
+            }
 
             long rejectedCorpContractId;
             var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(1_800_000_000_000);
@@ -1084,9 +1108,7 @@ public sealed class ContractReadModelTests
                 notices.Parameters.AddWithValue(rejectedCorpContractId);
                 await using var reader = await notices.ExecuteReaderAsync();
                 Assert.True(await reader.ReadAsync());
-                Assert.Equal("0:200", reader.GetString(0));
-                Assert.True(await reader.ReadAsync());
-                Assert.Equal("300:0", reader.GetString(0));
+                Assert.Equal("100:0", reader.GetString(0));
                 Assert.False(await reader.ReadAsync());
             }
         }

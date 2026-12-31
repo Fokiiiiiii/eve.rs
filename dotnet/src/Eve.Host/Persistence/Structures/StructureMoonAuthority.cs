@@ -120,7 +120,7 @@ public sealed class StructureMoonAuthority
             case MoonExtractions.StartOutcome.DrillOffline:
                 throw DrillRequired();
             case MoonExtractions.StartOutcome.NoMoonResources:
-                throw MachoErrors.Notice("This structure has no moon to mine.");
+                return PyNone.Instance;
         }
         await transaction.CommitAsync();
 

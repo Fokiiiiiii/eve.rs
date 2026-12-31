@@ -38,7 +38,8 @@ def run(program: tuple[str, Path, str]) -> tuple[bool, int]:
     done = subprocess.run([executable], cwd=package, env={**os.environ, "CARGO_MANIFEST_DIR": str(package)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     result = re.search(r"^test result: (.*)$", done.stdout, re.MULTILINE)
     # a program that ended without a result did not run its tests
-    passed = done.returncode == 0 and result is not None
+    count = re.search(r"(\d+) passed", result.group(1)) if result else None
+    passed = done.returncode == 0 and count is not None
     with output:
         print(f"::group::{name}: {result.group(1) if result else f'exit code {done.returncode}'} ({time.monotonic() - started:.0f} s)")
         print(done.stdout)
@@ -47,7 +48,7 @@ def run(program: tuple[str, Path, str]) -> tuple[bool, int]:
             print(done.stdout[done.stdout.find("\nfailures:"):] if "\nfailures:" in done.stdout else done.stdout[-4000:])
             print(f"::error::{name} failed")
         sys.stdout.flush()
-    return passed, int(re.search(r"(\d+) passed", result.group(1)).group(1)) if result else 0
+    return passed, int(count.group(1)) if count else 0
 
 
 def main() -> int:
@@ -64,13 +65,16 @@ def main() -> int:
     if not slow or not found:
         raise SystemExit("no test program compares with the reference")
     # the documentation tests go with the rest of the workspace
-    documentation_tests = ["cargo", "--version"] if args.reference_comparisons == "only" else ["cargo", "test", "--workspace", "--doc"]
+    documentation_tests = None if args.reference_comparisons == "only" else ["cargo", "test", "--workspace", "--doc"]
     with ThreadPoolExecutor(args.parallel) as pool:
-        documentation = pool.submit(subprocess.run, documentation_tests, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        documentation = pool.submit(subprocess.run, documentation_tests, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") if documentation_tests else None
         results = list(pool.map(run, found))
-    print(documentation.result().stdout)
-    print(f"{len(found)} of {len(every)} test programs, {sum(count for _, count in results)} tests passed, {sum(not passed for passed, _ in results)} programs failed; documentation tests: exit code {documentation.result().returncode}")
-    return 0 if all(passed for passed, _ in results) and documentation.result().returncode == 0 else 1
+    doc_result = documentation.result() if documentation else None
+    if doc_result is not None:
+        print(doc_result.stdout)
+    doc_summary = "skipped" if doc_result is None else f"exit code {doc_result.returncode}"
+    print(f"{len(found)} of {len(every)} test programs, {sum(count for _, count in results)} tests passed, {sum(not passed for passed, _ in results)} programs failed; documentation tests: {doc_summary}")
+    return 0 if all(passed for passed, _ in results) and (doc_result is None or doc_result.returncode == 0) else 1
 
 
 if __name__ == "__main__":

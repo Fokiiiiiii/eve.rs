@@ -62,12 +62,25 @@ def main() -> int:
     args = parser.parse_args()
     if args.count < 1 or not 0 <= args.index < args.count:
         parser.error("index must be within a positive shard count")
-    tests = listed_tests(args.test_list.read_text(encoding="utf-8"), args.split_methods)
+    listing = args.test_list.read_text(encoding="utf-8")
+    tests = listed_tests(listing, args.split_methods)
     selected = assign(tests, args.count, {})[args.index]
     if not selected:
         raise SystemExit(f"Shard {args.index} has no test groups")
     print(", ".join(f"{name} ({tests[name]} tests)" for name in selected), file=sys.stderr)
-    print("|".join(f"FullyQualifiedName={name}" if args.split_methods else f"FullyQualifiedName~{name}." for name in selected))
+    if args.split_methods:
+        filters = [f"FullyQualifiedName={name}" for name in selected]
+    else:
+        methods = listed_tests(listing, True)
+        filters = []
+        for name in selected:
+            prefix = (name + ".").casefold()
+            own = [method for method in methods if method.rpartition(".")[0] == name]
+            if any(prefix in method.casefold() and method.rpartition(".")[0] != name for method in methods):
+                filters.extend(f"FullyQualifiedName={method}" for method in sorted(own))
+            else:
+                filters.append(f"FullyQualifiedName~{name}.")
+    print("|".join(filters))
     return 0
 
 

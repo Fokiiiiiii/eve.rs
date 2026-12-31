@@ -441,7 +441,7 @@ public sealed partial class OfficeManagerService(
         if ((authority.Roles.AtAll & RentOfficeRole) == 0)
             throw ClientError("CrpAccessDenied");
         if (!await structures!.MayRentAsync(actor, site.StructureId, call.Cancellation))
-            throw ClientError("StructureCorpOfficesDenied");
+            throw MachoErrors.ThrowUserError("StructureCorpOfficesDenied", ("structureName", new PyStr(site.Name)));
         decimal rent = 0;
         var notificationType = await OfficeNotificationTypeAsync(call.Cancellation);
         var atStructure = now();

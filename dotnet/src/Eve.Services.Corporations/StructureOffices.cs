@@ -3,7 +3,7 @@ using Npgsql;
 namespace Eve.Services.Corporations;
 
 /// <summary>A structure as an office site: its type and system, the corporation that owns it, and whether it is gone (destroyed or unanchored).</summary>
-public sealed record StructureOfficeSite(long StructureId, int TypeId, long SolarSystemId, long OwnerCorporationId, bool Gone = false);
+public sealed record StructureOfficeSite(long StructureId, int TypeId, long SolarSystemId, long OwnerCorporationId, bool Gone = false, string Name = "");
 
 /// <summary>
 /// The structure side of <c>officeManager</c> (EVE.js officeManagerService structure branch): the site, and the access and rent of its Corporation Offices service.

@@ -21,7 +21,7 @@ internal sealed class StructureOfficeSites(
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         if (await structures.GetAsync(connection, null, structureId, false, cancellationToken) is not { } record || record.OwnerCorporationId <= 0)
             return null;
-        return new StructureOfficeSite(structureId, record.TypeId, record.SolarSystemId, record.OwnerCorporationId, record.Snapshot.DestroyedMs > 0);
+        return new StructureOfficeSite(structureId, record.TypeId, record.SolarSystemId, record.OwnerCorporationId, record.Snapshot.DestroyedMs > 0, record.Name);
     }
 
     public async Task<bool> MayRentAsync(long characterId, long structureId, CancellationToken cancellationToken) =>

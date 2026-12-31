@@ -219,7 +219,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
     /// The structure, and the owner's default profile: Corporation Office Rent (20) is <see cref="OwnerRent"/> for the owner and <see cref="OutsiderRent"/> for the
     /// members of the access group that names the Outsider corporation.
     /// </summary>
-    private async Task SeedAsync(NpgsqlDataSource source, long outsiderRent = OutsiderRent, bool profileOnly = false)
+    private async Task SeedAsync(NpgsqlDataSource source, long outsiderRent = OutsiderRent, bool profileOnly = false, bool grantAccess = true)
     {
         await using var store = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
         await store.EnsureSchemaAsync();
@@ -237,7 +237,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
             {
                 ["groupID"] = AccessGroup,
                 ["creatorID"] = Corporation,
-                ["members"] = new JsonArray(new JsonObject { ["memberID"] = Outsider, ["membershipType"] = 1 }),
+                ["members"] = new JsonArray(new JsonObject { ["memberID"] = grantAccess ? Outsider : Corporation, ["membershipType"] = 1 }),
             }).Success);
             await cache.FlushTableAsync("accessGroups");
         }
@@ -380,13 +380,13 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         return await condition();
     }
 
-    private async Task SeedWorldAsync(NpgsqlDataSource source, long renterMember, long renterRoles, decimal renterIsk)
+    private async Task SeedWorldAsync(NpgsqlDataSource source, long renterMember, long renterRoles, decimal renterIsk, bool grantAccess = true)
     {
         // the schemas the corporation rows go to exist before the host starts (the host migrates them again, which does nothing)
         await PgWalletStore.MigrateAsync(source, Schema("EVE_WALLET_SCHEMA"));
         await CorporationStore.MigrateAsync(source, Schema("EVE_CORPORATIONS_SCHEMA"));
         await CorporationOfficeStore.MigrateAsync(source, Schema("EVE_CORPORATIONS_SCHEMA"));
-        await SeedAsync(source);
+        await SeedAsync(source, grantAccess: grantAccess);
         await SeedCorporationAsync(source, Corporation, await SeedPilotAsync("Owner CEO", Corporation), 0, 0m);
         await SeedCorporationAsync(source, Outsider, renterMember, renterRoles, renterIsk);
     }
@@ -496,6 +496,29 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         {
             await host.ShutdownAsync();
         }
+    }
+
+    [PgFact]
+    public async Task Denied_structure_rental_names_the_structure_without_charging_or_creating_an_office()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
+        var actor = await SeedPilotAsync(_prefix + "1", Outsider);
+        await SeedWorldAsync(source, actor, CorporationRoles.RentOffice | CorporationRoles.Accountant, Balance, grantAccess: false);
+        var host = await HostComposition.BuildAsync(Settings());
+        try
+        {
+            var session = PilotAtStructure(actor, Outsider);
+            var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => host.Registry.Lookup("officeManager")!.CallAsync(
+                Call(session, "RentOffice", 3, new PyLong(OutsiderRent))).AsTask());
+            var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(refusal.Error.Payload).Header);
+            var args = Assert.IsType<PyTuple>(header.Items[1]);
+            Assert.Equal(new PyStr("StructureCorpOfficesDenied"), args.Items[0]);
+            Assert.Contains(Assert.IsType<PyDict>(args.Items[1]).Entries, pair =>
+                pair.Key.Equals(new PyStr("structureName")) && pair.Value.Equals(new PyStr("Office Structure")));
+            Assert.False(await OfficeActiveAsync(Outsider));
+            Assert.Equal(Balance, await BalanceAsync(Outsider));
+        }
+        finally { await host.ShutdownAsync(); }
     }
 
     [PgFact]

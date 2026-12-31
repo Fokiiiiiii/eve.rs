@@ -1713,7 +1713,7 @@ impl Scene {
         }
         let session = self.session_of(effect.target_id)?;
         if crate::npc::is_npc_session(session)
-            || !self.pilots.get(&session).is_some_and(|pilot| pilot.ship.spec.character_id > 0)
+            || self.pilots.get(&session).is_none_or(|pilot| pilot.ship.spec.character_id <= 0)
         {
             return None;
         }

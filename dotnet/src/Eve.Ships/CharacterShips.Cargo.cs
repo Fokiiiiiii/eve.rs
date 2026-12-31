@@ -155,14 +155,14 @@ public sealed partial class CharacterShips
                 UPDATE items AS item
                 SET flag = CASE item.flag WHEN 176 THEN 183 WHEN 177 THEN 176 ELSE 177 END
                 FROM items AS hull
-                JOIN sde.types AS hull_type ON hull_type.key = hull.type_id
-                JOIN sde.groups AS hull_group ON hull_group.key = (hull_type.doc->>'groupID')::integer,
+                JOIN sde.types AS hull_type ON hull_type.key = hull.type_id::text
+                JOIN sde.groups AS hull_group ON hull_group.key = hull_type.doc->>'groupID',
                 sde.types AS item_type
-                JOIN sde.groups AS item_group ON item_group.key = (item_type.doc->>'groupID')::integer
+                JOIN sde.groups AS item_group ON item_group.key = item_type.doc->>'groupID'
                 WHERE hull.id = item.location_id AND hull_group.doc->>'categoryID' = '6'
-                    AND item_type.key = item.type_id
-                    AND ((item.flag = 176 AND item_group.key = 1246)
-                      OR (item.flag = 177 AND item_group.key IN (303, 313, 712))
+                    AND item_type.key = item.type_id::text
+                    AND ((item.flag = 176 AND item_group.key = '1246')
+                      OR (item.flag = 177 AND item_group.key IN ('303', '313', '712'))
                       OR (item.flag = 183 AND item_group.doc->>'categoryID' = '32'))
                     AND NOT EXISTS (SELECT 1 FROM secure_container_protection(hull.id))
                 """),

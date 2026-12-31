@@ -108,7 +108,7 @@ public sealed partial class SpaceContainers
         {
             try
             {
-                theft = await SpaceLootTheftAsync(session, characterId, item, cancellationToken);
+                theft = await SpaceLootTheftAsync(session, characterId, item, cancellationToken, scooping: !secure);
             }
             catch (MachoWrappedException error) when (error.Error.UserErrorMessage == "LootTheftDeniedSafetyPreventsSuspect")
             {

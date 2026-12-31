@@ -1,5 +1,11 @@
 # Deviations from the reference server
 
+## Expeditions, insurgency and battlefields
+
+- EveJS sends `OnEscalatingPathMessage(instanceID)` after a grant with a journal entry (`dungeonUniverseSiteService.js:11636–11686`). For an award without an entry, eve.rs sends the client-supported `OnIncomingTransmission(transmission)` with the destination and Agency link. The client's journal and Telecom handlers are at `journal.py:186–195,254–287` and `transmissionMgr.py:45–63,98–133,184–199`.
+- EveJS returns zero system progress and provides five equal thresholds (`insurgencyGatewayService.js:32–67`). Eve.rs derives partial progress from required NPC casualties recorded by the campaign site's dungeon objectives. The campaign's scored point supplies full progress. The client computes stage by incrementing once per reached threshold (`pirateinsurgency/client/utils.py:8–17`).
+- For a battlefield with three capture points, the winning LP recipients are the union of the winning pilots on uncontested points at completion. EveJS captures and snapshots the eligible pilots at a single point (`fwOpenRuntime.js:210–230`). Sharing retains the battlefield's local pool and capacity.
+
 ## Required client data for world RPCs
 
 - `ship.StoreVessel` commits the hull's inventory move and the active capsule together. EveJS moves them separately and attempts to reboard if storage fails (`ship/ejectRuntime.js:1272-1336`). The SDE's maintenance-hold type list 11 and capital-industrial eligibility attribute 1891 govern deposits. The client's entry point is `menusvc.py:2866-2887`.

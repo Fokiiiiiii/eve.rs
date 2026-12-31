@@ -876,12 +876,14 @@ internal sealed partial class CharacterServicesComposition
                 siteNpcs = waves;
                 waves.Register(foundations.Events);
                 var expeditions = new SiteExpeditions(foundations.Content, dungeonWaves, templates, dungeonCatalog,
-                    stargateGraph, solarSystems, ReadExpeditionStarAsync, DungeonNameIdsAsync, now, (owner, instance) =>
+                    stargateGraph, solarSystems, ReadExpeditionStarAsync, DungeonNameIdsAsync, now, (owner, instance, transmission) =>
                     {
                         var session = characterSessions.Of(owner);
                         session?.SendNotification("OnEscalatingPathChange", "charid");
                         if (instance is { } id)
                             session?.SendNotification("OnEscalatingPathMessage", "charid", new PyLong(id));
+                        else if (transmission is not null)
+                            session?.SendNotification("OnIncomingTransmission", "charid", transmission);
                     });
                 expeditions.Register(foundations.Events);
                 spaceSessions.Expeditions = expeditions;

@@ -226,7 +226,13 @@ internal sealed class FwComplexSites(
 
     /// <summary>The pilots of a system within a radius of a point, with their war factions (the pilots with a ship in space and a position).</summary>
     public Task<IReadOnlyList<FwComplexPilot>> PilotsNearAsync(long solarSystemId, double[] at, double radius, CancellationToken cancellationToken) =>
-        BattlefieldPresenceAsync(solarSystemId, at, radius, sessionsInSystem((int)solarSystemId), canCapture, positionOf, pilotOfCharacter, cancellationToken);
+        BattlefieldPresenceAsync(solarSystemId, at, radius, sessionsInSystem((int)solarSystemId),
+            session => space.IsInPublicSystem(session, solarSystemId) && canCapture(session), positionOf, pilotOfCharacter, cancellationToken);
+
+    public async Task<IReadOnlyList<(long FactionId, double[] Position)>> BattlefieldNpcsAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, long solarSystemId, long instanceId, CancellationToken cancellationToken) =>
+        await space.DungeonNpcPositionsAsync((int)solarSystemId,
+            await sites.NpcShipsOfAsync(connection, transaction, instanceId, cancellationToken), cancellationToken);
 
     internal static async Task<IReadOnlyList<FwComplexPilot>> BattlefieldPresenceAsync(long solarSystemId, double[] at, double radius,
         IReadOnlyList<ClientSession> sessions, Func<ClientSession, bool> eligible,

@@ -19,7 +19,7 @@ public sealed class SiteExpeditions(
     Func<int, CancellationToken, Task<double[]?>> starPosition,
     Func<CancellationToken, Task<IReadOnlyDictionary<long, long>>> dungeonNameIds,
     Func<long> now,
-    Action<long, long?> notify)
+    Action<long, long?, PyValue?> notify)
 {
     public void Register(EventBus events)
     {
@@ -34,7 +34,7 @@ public sealed class SiteExpeditions(
                 var character = ended.GetProperty("owner").GetInt64();
                 context.AfterCommit(_ =>
                 {
-                    notify(character, null);
+                    notify(character, null, null);
                     return Task.CompletedTask;
                 });
             }
@@ -80,11 +80,26 @@ public sealed class SiteExpeditions(
         {
             context.AfterCommit(_ =>
             {
-                notify(character, info.JournalEntryTemplateId is > 0 ? started.Id : null);
+                if (info.JournalEntryTemplateId is > 0)
+                    notify(character, started.Id, null);
+                else
+                    notify(character, null, ExpeditionTransmission(started.Id, system, destinationName));
                 return Task.CompletedTask;
             });
         }
     }
+
+    // Telecom shows the destination and adds the Agency link for an escalation even without a journal entry.
+    private static PyValue ExpeditionTransmission(long instanceId, int systemId, long destinationNameId) =>
+        Py.KeyVal(
+            ("header", new PyLong(destinationNameId)),
+            ("text", new PyStr("")),
+            ("icon", new PyStr("")),
+            ("hasDungeonWarp", PyBool.True),
+            ("rec", Py.KeyVal(("rec", Py.KeyVal(
+                ("pathStep", new PyInt(1)),
+                ("instanceID", new PyLong(instanceId)),
+                ("solarSystemID", new PyInt(systemId)))))));
 
     public async ValueTask<PyValue?> ReadAsync(ClientSession session, CancellationToken token)
     {

@@ -288,7 +288,7 @@ internal static class HostComposition
                 await paintworks.RegisterExpiryAsync(foundations.Scheduler);
             }
             var insurgency = new Eve.Insurgency.InsurgencyStore(source, Env("EVE_INSURGENCY_SCHEMA", Eve.Insurgency.InsurgencyStore.DefaultSchema));
-            foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild, gatewayOmega, logoGateway, paintworks, insurgency))
+            foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild, gatewayOmega, logoGateway, paintworks, insurgency, foundations.Content.Schema))
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.StargateLockGateway.Handlers(character =>
                 characterSessions?.Of(character) is { } session ? space?.ActiveEmanationLock(session) : null))

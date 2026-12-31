@@ -431,6 +431,17 @@ public sealed partial class DungeonWaveDirector
     public async Task<long?> InstanceOfShipAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long shipId, CancellationToken cancellationToken = default) =>
         await Sql.ScalarAsync(connection, transaction, Q("SELECT instance_id FROM {schema}.dungeon_wave_npcs WHERE ship_id = $1"), cancellationToken, shipId) as long?;
 
+    public async Task<IReadOnlyList<long>> NpcShipsOfAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long instanceId, CancellationToken cancellationToken)
+    {
+        await using var command = Sql.Command(connection, transaction,
+            Q("SELECT ship_id FROM {schema}.dungeon_wave_npcs WHERE instance_id = $1"), instanceId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var ids = new List<long>();
+        while (await reader.ReadAsync(cancellationToken))
+            ids.Add(reader.GetInt64(0));
+        return ids;
+    }
+
     /// <summary>The dungeon an NPC's ship came in a wave of, or null.</summary>
     public async Task<long?> DungeonOfShipAsync(long shipId, CancellationToken cancellationToken = default) =>
         (await DataOfShipAsync(shipId, cancellationToken))?.DungeonID;

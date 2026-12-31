@@ -18,7 +18,7 @@ internal static class ClientReadGateway
     private const string ShipEntitlementGetAllResponse = "eve_public.entitlement.character.GetAllResponse";
 
     public static IReadOnlyDictionary<string, GatewayHandler> Handlers(long clientBuild, OmegaLicenses? omegaLicenses = null, ShipLogoGateway? shipLogos = null,
-        StructurePaintworkGateway? paintworks = null, InsurgencyStore? insurgency = null)
+        StructurePaintworkGateway? paintworks = null, InsurgencyStore? insurgency = null, string? contentSchema = null)
     {
         var handlers = new Dictionary<string, GatewayHandler>(StringComparer.Ordinal)
         {
@@ -28,8 +28,8 @@ internal static class ClientReadGateway
                 ? new GatewayAnswer(400, "no active character", StructurePaintworkGetResponse, [])
                 : new GatewayAnswer(404, "paintwork not found", StructurePaintworkGetResponse, [])),
             [ShipEntitlementGetAllRequest] = CharacterEmpty(ShipEntitlementGetAllResponse),
-            ["eve_public.pirate.corruption.api.GetSystemInfoRequest"] = SystemInfo("eve_public.pirate.corruption.api.GetSystemInfoResponse", Side.Pirate, insurgency),
-            ["eve_public.pirate.suppression.api.GetSystemInfoRequest"] = SystemInfo("eve_public.pirate.suppression.api.GetSystemInfoResponse", Side.Antipirate, insurgency),
+            ["eve_public.pirate.corruption.api.GetSystemInfoRequest"] = SystemInfo("eve_public.pirate.corruption.api.GetSystemInfoResponse", Side.Pirate, insurgency, contentSchema),
+            ["eve_public.pirate.suppression.api.GetSystemInfoRequest"] = SystemInfo("eve_public.pirate.suppression.api.GetSystemInfoResponse", Side.Antipirate, insurgency, contentSchema),
             ["eve_public.pirate.suppression.api.GetStageThresholdsRequest"] = StageThresholds("eve_public.pirate.suppression.api.GetStageThresholdsResponse"),
             ["eve_public.pirate.corruption.api.GetStageThresholdsRequest"] = StageThresholds("eve_public.pirate.corruption.api.GetStageThresholdsResponse"),
             ["eve_public.sovereignty.mercenaryden.activity.api.GetAllRequest"] = CharacterEmpty("eve_public.sovereignty.mercenaryden.activity.api.GetAllResponse"),
@@ -90,7 +90,7 @@ internal static class ClientReadGateway
         return new GatewayAnswer(200, "", responseType, payload.ToArray());
     };
 
-    private static GatewayHandler SystemInfo(string responseType, Side side, InsurgencyStore? insurgency) => async (request, ct) =>
+    private static GatewayHandler SystemInfo(string responseType, Side side, InsurgencyStore? insurgency, string? contentSchema) => async (request, ct) =>
     {
         if (request.CharacterId is null)
             return new GatewayAnswer(400, "no active character", responseType, []);
@@ -98,24 +98,35 @@ internal static class ClientReadGateway
         var systemId = system is { } identifier ? SkillPlanWire.VarintOf(identifier, 1) : 0;
         if (systemId is <= 0 or > int.MaxValue)
             return new GatewayAnswer(400, "invalid solar system", responseType, []);
-        var scored = insurgency is not null && await insurgency.IsSystemFullyScoredAsync(systemId, side, ct);
+        (ulong numerator, ulong denominator) = (0, 1);
+        if (insurgency is not null)
+        {
+            if (contentSchema is not null)
+                (numerator, denominator) = await insurgency.ReadSystemProgressAsync(systemId, side, contentSchema,
+                    Eve.Services.Space.Waves.DungeonWaveDirector.WaveObjectiveName, ct);
+            else if (await insurgency.IsSystemFullyScoredAsync(systemId, side, ct))
+                numerator = 1;
+        }
         var suppression = side == Side.Antipirate;
-        var eveProgress = InsurgencyFraction(scored);
+        var eveProgress = InsurgencyFraction(numerator, denominator);
         var payload = new ProtoWriter();
         payload.Message(1, eveProgress);
         payload.Message(suppression ? 3 : 2, eveProgress);
         payload.Message(suppression ? 4 : 3, InsurgencyFraction(false));
-        if (scored)
-            payload.Uint(suppression ? 2 : 4, 5);
+        var stage = (ulong)((UInt128)numerator * 5 / denominator);
+        if (stage > 0)
+            payload.Uint(suppression ? 2 : 4, stage);
         return new GatewayAnswer(200, "", responseType, payload.ToArray());
     };
 
-    internal static byte[] InsurgencyFraction(bool complete)
+    internal static byte[] InsurgencyFraction(bool complete) => InsurgencyFraction(complete ? 1UL : 0, 1);
+
+    private static byte[] InsurgencyFraction(ulong numerator, ulong denominator)
     {
         var fraction = new ProtoWriter();
-        if (complete)
-            fraction.Uint(1, 1);
-        fraction.Uint(2, 1);
+        if (numerator > 0)
+            fraction.Uint(1, numerator);
+        fraction.Uint(2, denominator);
         return fraction.ToArray();
     }
 

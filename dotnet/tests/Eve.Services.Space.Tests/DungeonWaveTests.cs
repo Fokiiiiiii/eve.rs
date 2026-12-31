@@ -131,13 +131,13 @@ public sealed class DungeonWaveTests
             ExpeditionAward = (template.ExpeditionAward ?? throw new InvalidDataException("The site has no award.")) with { Chance = 1 },
         };
         await using var rig = await WaveRig.CreateAsync(sourceSite, catalog);
-        var notifications = new List<(long Character, long? Instance)>();
+        var notifications = new List<(long Character, long? Instance, PyValue? Transmission)>();
         SiteExpeditions Reader() => new(rig.Content, rig.Director, new SiteTemplates([sourceSite]), catalog,
             new StargateGraph([(SystemId, destination)]),
             new SolarSystemCatalog([new SolarSystemInfo(destination, "Destination", 1, 1, 0.8)]),
             (_, _) => Task.FromResult<double[]?>(Origin),
             _ => Task.FromResult<IReadOnlyDictionary<long, long>>(new Dictionary<long, long>()),
-            () => rig.Scheduler.Now, (owner, instance) => notifications.Add((owner, instance)));
+            () => rig.Scheduler.Now, (owner, instance, transmission) => notifications.Add((owner, instance, transmission)));
         var expeditions = Reader();
         expeditions.Register(rig.Bus);
 
@@ -153,7 +153,17 @@ public sealed class DungeonWaveTests
             await rig.Bus.PublishAsync("npc.killed", new { characterId = Pilot, solarSystemId = SystemId, site });
         await rig.RunDueAndDeliverAsync();
 
-        Assert.Equal((Pilot, (long?)null), Assert.Single(notifications));
+        var notification = Assert.Single(notifications);
+        Assert.Equal(Pilot, notification.Character);
+        Assert.Null(notification.Instance);
+        static PyValue Field(PyValue? keyVal, string key) =>
+            Assert.IsType<PyDict>(Assert.IsType<PyObject>(keyVal).Args).Entries
+                .Single(pair => pair.Key.Equals(new PyStr(key))).Value;
+        Assert.Equal(sourceSite.ExpeditionAward!.DestinationNameId.GetValueOrDefault(),
+            Assert.IsType<PyLong>(Field(notification.Transmission, "header")).Value);
+        var popup = Field(Field(notification.Transmission, "rec"), "rec");
+        Assert.Equal(new PyInt(destination), Field(popup, "solarSystemID"));
+        Assert.Equal(new PyInt(1), Field(popup, "pathStep"));
         var owner = new ClientSession { CharacterId = Pilot };
         var other = new ClientSession { CharacterId = Pilot + 1 };
         static PyList Lines(PyValue? rowset) =>
@@ -165,6 +175,7 @@ public sealed class DungeonWaveTests
         var row = Assert.IsType<PyList>(Assert.Single(Lines(await expeditions.ReadAsync(owner, default)).Items));
         var instance = Assert.IsType<PyLong>(row.Items[0]).Value;
         Assert.Same(PyNone.Instance, row.Items[4]);
+        Assert.Equal(new PyLong(instance), Field(popup, "instanceID"));
         Assert.Empty(Lines(await expeditions.ReadAsync(other, default)).Items);
         Assert.NotNull(await expeditions.WarpAsync(Pilot, instance, destination, default));
         Assert.Null(await expeditions.WarpAsync(Pilot + 1, instance, destination, default));

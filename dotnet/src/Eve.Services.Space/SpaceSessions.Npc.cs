@@ -885,8 +885,10 @@ public sealed partial class SpaceSessions
             var distance = anchor.Exact ? 0 : NpcSpawnDistance(anchor.BaseDistance > 0 ? anchor.BaseDistance : Math.Max(1_000, profile.SpawnDistanceMeters), anchor.Window ?? Math.Min(6_000, 800 + profiles.Count * 600), NpcFormationSpacing, index, Random.Shared.NextDouble());
             var direction = RandomUnitVector();
             double[] place = [anchor.Origin[0] + direction[0] * distance, anchor.Origin[1] + direction[1] * distance, anchor.Origin[2] + direction[2] * distance];
+            var script = (behavior is null || behavior == NpcBehavior) &&
+                profile.Id.StartsWith("parity_homefront_operations_", StringComparison.Ordinal) ? "homefront rat" : behavior;
             var spawn = new SimSpawn(NextSpawnRequest(), SimSceneKey.SolarSystem(anchor.SolarSystemId), ship, anchor.ShipId, place, [0, 0, 0], RandomUnitVector(),
-                behavior ?? (type.TypeId switch
+                script ?? (type.TypeId switch
                 {
                     37472 => "wormhole avenger",
                     34495 or 37473 or 86498 => "wormhole drifter",

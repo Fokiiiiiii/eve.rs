@@ -63,6 +63,24 @@ public sealed partial class SpaceSessions
     public IReadOnlyList<ClientSession> SessionsInSystem(int solarSystemId) =>
         _pilots.Values.Where(pilot => pilot.SolarSystemId == solarSystemId).Select(pilot => pilot.Session).ToArray();
 
+    public async Task<IReadOnlyList<(long FactionId, double[] Position)>> DungeonNpcPositionsAsync(
+        int solarSystemId, IReadOnlyList<long> shipIds, CancellationToken cancellationToken)
+    {
+        var result = new List<(long, double[])>();
+        var observer = _pilots.Values.FirstOrDefault(pilot =>
+            !pilot.Session.IsClosed && IsInPublicSystem(pilot.Session, solarSystemId));
+        if (observer is null)
+            return result;
+        foreach (long shipId in shipIds)
+        {
+            if (_npcShips.TryGetValue(shipId, out var npc) && npc.SolarSystemId == solarSystemId &&
+                npc.Profile is { FactionId: > 0 } profile &&
+                await PositionOfAsync(observer.Session, shipId, cancellationToken) is { } at && at.SolarSystemId == solarSystemId)
+                result.Add((profile.FactionId, [at.X, at.Y, at.Z]));
+        }
+        return result;
+    }
+
     internal void WatchDungeonAttack(long shipId, Func<Task> attacked) => _firstAttacks[shipId] = attacked;
 
     internal async Task<bool> IsNearRoomAsync(long owner, int systemId, double[] point, double meters, CancellationToken token)

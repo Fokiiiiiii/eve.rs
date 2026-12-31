@@ -33,6 +33,10 @@ use crate::warp::PythonRandom;
 pub(crate) use rats::CONCORD_RESPONSE;
 pub(crate) const WORMHOLE_DRIFTER: &str = "wormhole drifter";
 pub(crate) const CAREER_MISSION_EVADER: &str = "career mission evader";
+const HOMEFRONT_RAT: &str = "homefront rat";
+
+// The Strategos dreadnought has its own pursuit limit in the NPC profile.
+const STRATEGOS_DREADNOUGHT: i32 = 88154;
 
 #[derive(Clone, Copy)]
 pub(super) enum Evasion {
@@ -107,9 +111,10 @@ struct Brain {
     /// The item id of the ship, and the entity group it belongs to.
     ship_id: i64,
     group_id: i64,
-    /// The spawn position of a belt rat that returns home after a chase.
-    home: Option<eve_destiny::Vec3>,
+    /// The spawn position and optional pursuit limit of an NPC that returns home after a chase.
+    home: Option<(eve_destiny::Vec3, Option<f64>)>,
     returning_home: bool,
+    returning_from_pursuit: bool,
     evasion: Option<Evasion>,
     /// What the tree raised (an exception in the client's tick), the latest last.
     faults: Vec<BehaviorError>,
@@ -267,7 +272,7 @@ impl Brains {
         };
         let tree = match behavior {
             Concord(offender) => rats::create_concord_response_behavior_tree(offender),
-            Scripted(BELT_RAT | "wormhole avenger") => rats::create_belt_rat_behavior_tree(),
+            Scripted(BELT_RAT | HOMEFRONT_RAT | "wormhole avenger") => rats::create_belt_rat_behavior_tree(),
             Scripted(WORMHOLE_DRIFTER) => rats::wormhole_drifter(),
             Scripted(CAREER_MISSION_EVADER) => {
                 eve_behaviors::trees::builder::Node::class("WaitAction").into_tree()
@@ -300,8 +305,13 @@ impl Brains {
             ..BehaviorContext::default()
         };
         self.insert(session, tree, ctx);
-        if matches!(behavior, Scripted(BELT_RAT)) {
-            self.brains.get_mut(&session).expect("new brain").home = Some(ship.position);
+        let pursuit_limit = match (ship.spec.type_id, behavior) {
+            (STRATEGOS_DREADNOUGHT, Scripted(_)) => Some(225_000.0),
+            (_, Scripted(HOMEFRONT_RAT)) => Some(250_000.0),
+            _ => None,
+        };
+        if pursuit_limit.is_some() || matches!(behavior, Scripted(BELT_RAT)) {
+            self.brains.get_mut(&session).expect("new brain").home = Some((ship.position, pursuit_limit));
         }
         if matches!(behavior, Scripted(CAREER_MISSION_EVADER)) {
             self.brains.get_mut(&session).expect("new brain").evasion = Some(Evasion::Approach);
@@ -349,6 +359,7 @@ impl Brains {
                 group_id,
                 home: None,
                 returning_home: false,
+                returning_from_pursuit: false,
                 evasion: None,
                 faults: Vec::new(),
             },
@@ -422,11 +433,18 @@ impl Brains {
                     }
                     continue;
                 }
+                if let Some((home, Some(limit))) = brain.home
+                    && (brain.returning_from_pursuit || world.rat_beyond_pursuit_limit(session, home, limit))
+                {
+                    brain.returning_from_pursuit = world.return_idle_rat(session, home, true, true);
+                    brain.returning_home = false;
+                    continue;
+                }
                 if let Err(error) = brain.tree.tick(&mut brain.ctx, shared, &mut world) {
                     fault(brain, shared, &mut world, error);
                 }
-                if let Some(home) = brain.home {
-                    brain.returning_home = world.return_idle_rat(session, home, brain.returning_home);
+                if let Some((home, _)) = brain.home {
+                    brain.returning_home = world.return_idle_rat(session, home, brain.returning_home, false);
                 }
             }
             ticks_done = std::time::Instant::now();

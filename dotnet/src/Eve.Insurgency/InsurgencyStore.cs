@@ -127,6 +127,34 @@ public sealed class InsurgencyStore
             """), cancellationToken, solarSystemId, side == Side.Pirate ? "pirate" : "antipirate") is true;
     }
 
+    /// <summary>Reads the strongest visible campaign's progress from its scored point or its persisted site casualties.</summary>
+    public async Task<(ulong Numerator, ulong Denominator)> ReadSystemProgressAsync(long solarSystemId, Side side,
+        string contentSchema, string waveObjectiveType, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        string content = Sql.QuoteSchema(contentSchema);
+        await using var command = Sql.Command(connection, null, Q($$"""
+            WITH progress AS (
+                SELECT 1::bigint AS numerator, 1::bigint AS denominator
+                FROM {schema}.insurgency_points p JOIN {schema}.insurgency_campaigns c USING (campaign_id)
+                WHERE p.solar_system_id = $1 AND p.side = $2 AND c.state IN (3, 4, 5, 6)
+                UNION ALL
+                SELECT LEAST(SUM(o.progress), SUM(o.target) - 1)::bigint, SUM(o.target)::bigint
+                FROM {schema}.insurgency_sites s JOIN {schema}.insurgency_campaigns c USING (campaign_id)
+                JOIN {{content}}.objectives o ON o.instance_id = s.instance_id
+                WHERE s.solar_system_id = $1 AND s.side = $2 AND c.state IN (3, 4, 5, 6)
+                  AND o.type = $3 AND o.required
+                GROUP BY s.instance_id
+            )
+            SELECT numerator, denominator FROM progress
+            ORDER BY numerator::numeric / denominator DESC, denominator LIMIT 1
+            """), solarSystemId, side == Side.Pirate ? "pirate" : "antipirate", waveObjectiveType);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? ((ulong)reader.GetInt64(0), (ulong)reader.GetInt64(1))
+            : (0, 1);
+    }
+
     public async Task<IReadOnlyList<(long SystemId, Side Side)>> SystemsLosingProgressAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long campaignId, CancellationToken cancellationToken)
     {

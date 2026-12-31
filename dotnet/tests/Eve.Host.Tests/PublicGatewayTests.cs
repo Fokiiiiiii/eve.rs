@@ -424,7 +424,9 @@ public sealed class PublicGatewayTests
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
         var schema = "system_info_" + Guid.NewGuid().ToString("N");
+        var contentSchema = schema + "_content";
         await Eve.Insurgency.InsurgencyStore.MigrateAsync(rig.Source, schema);
+        await Eve.Content.ContentRuntime.MigrateAsync(rig.Source, contentSchema);
         try
         {
             const long system = 30_000_001;
@@ -438,32 +440,47 @@ public sealed class PublicGatewayTests
                 var campaign = await store.InsertAsync(connection, transaction, active);
                 Assert.True(await store.TryScorePointAsync(connection, transaction, campaign.CampaignId, system, Eve.Insurgency.Side.Pirate, 2000));
                 Assert.True(await store.TryScorePointAsync(connection, transaction, campaign.CampaignId, other, Eve.Insurgency.Side.Antipirate, 2000));
+                var content = Eve.Data.Sql.QuoteSchema(contentSchema);
+                await using var site = new Npgsql.NpgsqlCommand($"""
+                    INSERT INTO {content}.instances (kind, definition, owner, order_mode, created_ms)
+                    VALUES ('dungeon', 'insurgency', $1, 'sequential', 1000) RETURNING id
+                    """, connection, transaction);
+                site.Parameters.AddWithValue(system);
+                var instance = (long)(await site.ExecuteScalarAsync())!;
+                await using var wave = new Npgsql.NpgsqlCommand($"""
+                    INSERT INTO {content}.objectives (instance_id, idx, id, type, scope_id, target, progress, state)
+                    VALUES ($1, 0, 'wave1', 'dungeon.wave', $1, 5, 2, 'active')
+                    """, connection, transaction);
+                wave.Parameters.AddWithValue(instance);
+                await wave.ExecuteNonQueryAsync();
+                await store.RecordSiteAsync(connection, transaction, campaign.CampaignId, system, 14211, instance, Eve.Insurgency.Side.Antipirate);
                 await transaction.CommitAsync();
             }
 
-            var routes = ClientReadGateway.Handlers(3724492, insurgency: new Eve.Insurgency.InsurgencyStore(rig.Source, schema));
-            await Check("corruption", system, 4, 2, 3, 1);
-            await Check("corruption", other, 4, 2, 3, 0);
-            await Check("suppression", system, 2, 3, 4, 0);
-            await Check("suppression", other, 2, 3, 4, 1);
+            var routes = ClientReadGateway.Handlers(3724492, insurgency: new Eve.Insurgency.InsurgencyStore(rig.Source, schema), contentSchema: contentSchema);
+            await Check("corruption", system, 4, 2, 3, 1, 1, 5);
+            await Check("corruption", other, 4, 2, 3, 0, 1, 0);
+            await Check("suppression", system, 2, 3, 4, 2, 5, 2);
+            await Check("suppression", other, 2, 3, 4, 1, 1, 5);
 
-            async Task Check(string side, long id, int stage, int eve, int vanguard, long progress)
+            async Task Check(string side, long id, int stage, int eve, int vanguard, long progress, long denominator, long expectedStage)
             {
                 var type = $"eve_public.pirate.{side}.api.GetSystemInfoRequest";
                 var answer = await routes[type](new GatewayRequest([], type, Message(1, Varint(1, id)), 90000001), default);
                 Assert.Equal(200u, answer.StatusCode);
-                Assert.Equal(progress * 5, SkillPlanWire.VarintOf(answer.Payload, stage));
+                Assert.Equal(expectedStage, SkillPlanWire.VarintOf(answer.Payload, stage));
                 foreach (var field in new[] { 1, eve, vanguard })
                 {
                     var fraction = SkillPlanWire.Message(answer.Payload, field)!.Value;
                     Assert.Equal(field == vanguard ? 0L : progress, SkillPlanWire.VarintOf(fraction, 1));
-                    Assert.Equal(1L, SkillPlanWire.VarintOf(fraction, 2));
+                    Assert.Equal(field == vanguard ? 1L : denominator, SkillPlanWire.VarintOf(fraction, 2));
                 }
             }
         }
         finally
         {
-            await using var drop = rig.Source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await using var drop = rig.Source.CreateCommand(
+                $"DROP SCHEMA IF EXISTS {Eve.Data.Sql.QuoteSchema(schema)}, {Eve.Data.Sql.QuoteSchema(contentSchema)} CASCADE");
             await drop.ExecuteNonQueryAsync();
         }
     }

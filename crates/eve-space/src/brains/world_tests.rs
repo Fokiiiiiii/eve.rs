@@ -83,6 +83,45 @@ fn heard(brains: &mut Brains) -> Vec<Vec<Value>> {
 }
 
 #[test]
+fn a_strategos_beyond_its_pursuit_limit_flies_home() {
+    let mut scene = scene_with_a_player();
+    let place = place_near(&mut scene, 8_000.0);
+    let mut spec = rat_spec();
+    spec.type_id = super::STRATEGOS_DREADNOUGHT;
+    let (rat, _) =
+        scene.spawn_npc_in_group(spec, rat_identity(150_000.0), place, super::BELT_RAT, None, LATER).unwrap();
+    let (_, limit) = scene.brains.as_ref().unwrap().brains[&rat].home.unwrap();
+    assert_eq!(limit, Some(225_000.0));
+
+    let mut spec = rat_spec();
+    spec.ship_id += 1;
+    let (homefront, _) = scene
+        .spawn_npc_in_group(spec, rat_identity(150_000.0), place, super::HOMEFRONT_RAT, None, LATER)
+        .unwrap();
+    let (_, homefront_limit) = scene.brains.as_ref().unwrap().brains[&homefront].home.unwrap();
+    assert_eq!(homefront_limit, Some(250_000.0));
+
+    let home = place.position;
+    let boundary = eve_destiny::Vec3::new(home.x + 225_000.0, home.y, home.z);
+    let beyond = eve_destiny::Vec3::new(boundary.x + 1.0, home.y, home.z);
+    scene.pilots.get_mut(&rat).unwrap().ship.position = boundary;
+    scene.pilots.get_mut(&homefront).unwrap().ship.position =
+        eve_destiny::Vec3::new(home.x, home.y, home.z + 240_000.0);
+    with_world(&mut scene, LATER, |world, _| {
+        assert!(!world.rat_beyond_pursuit_limit(rat, home, limit.unwrap()));
+    });
+
+    scene.pilots.get_mut(&rat).unwrap().ship.position = beyond;
+    scene.poll(LATER);
+
+    let capital = &scene.pilots[&rat];
+    assert!(capital.flight.is_none());
+    assert!(matches!(capital.ship.course, crate::ship::Course::Goto));
+    assert!(scene.brains.as_ref().unwrap().brains[&rat].returning_from_pursuit);
+    assert!(!scene.brains.as_ref().unwrap().brains[&homefront].returning_from_pursuit);
+}
+
+#[test]
 fn behavior_deployment_creates_real_drone_and_reinforcement_members() {
     use eve_behaviors::env::{Deployment, Entities, Spawning};
 

@@ -42,14 +42,13 @@ public sealed class FwBattlefieldRulesTests
         Assert.Equal(new double[] { -80_000, 0, 1e9 }, FwBattlefields.PointPosition(origin, 2));
     }
 
-    [Fact]
-    public void Loyalty_points_go_to_the_first_thirty_winners_by_character_id_and_the_pool_is_50_000()
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(2, 1_666)]
+    [InlineData(35, 1_428)]
+    public void Loyalty_points_are_shared_by_all_winning_capturers(int capturers, long expectedShare)
     {
-        Assert.Equal(49_980, FwBattlefields.LpEach * FwBattlefields.LpParticipants);
-        var recipients = FwBattlefields.LpRecipients(Enumerable.Range(1, 35).Reverse().Select(id => (long)id));
-        Assert.Equal(30, recipients.Count);
-        Assert.Equal(1, recipients[0]);
-        Assert.Equal(30, recipients[29]);
+        Assert.Equal(expectedShare, FwBattlefields.LpShare(capturers));
     }
 
     [Fact]
@@ -83,8 +82,9 @@ public sealed class FwBattlefieldTickerTests
         var opened = (await OpenAsync(rig)).First();
         Assert.Equal(0, opened.InstanceId); // no pilot in the system yet: no site
         sites.ActiveSystem = opened.SolarSystemId;
-        sites.Pilots = Enumerable.Range(0, 35).Select(index => new FwComplexPilot(2000 + index, Minmatar)).ToList();
+        sites.Pilots = Enumerable.Range(0, 36).Select(index => new FwComplexPilot(2000 + index, Minmatar)).ToList();
         await TickAsync(rig, sites, rewards);
+        sites.Pilots = sites.Pilots.Take(35).ToArray();
         opened = (await OpenAsync(rig)).First();
         Assert.True(opened.InstanceId > 0, "the site starts with the first pilot in the system");
         Assert.Equal(1, sites.Started);
@@ -98,11 +98,11 @@ public sealed class FwBattlefieldTickerTests
         Assert.Equal(Minmatar, won.WinnerId);
         Assert.Equal(FwBattlefields.VictoryPoints, won.VictoryPoints);
         Assert.Equal(FwBattlefields.VictoryPoints, won.AttackerPoints);
-        Assert.Equal(30, won.LpRecipients);
-        Assert.Equal(30, rewards.Credits.Count);
-        Assert.All(rewards.Credits, credit => Assert.Equal(FwBattlefields.LpEach, credit.Amount));
+        Assert.Equal(35, won.LpRecipients);
+        Assert.Equal(35, rewards.Credits.Count);
+        Assert.All(rewards.Credits, credit => Assert.Equal(1_428, credit.Amount));
         Assert.All(rewards.Credits, credit => Assert.Equal(FwFactions.MilitiaCorporationOf(Minmatar), credit.Issuer));
-        Assert.Equal(Enumerable.Range(0, 30).Select(index => 2000L + index), rewards.Credits.Select(credit => credit.CharacterId));
+        Assert.Equal(Enumerable.Range(0, 35).Select(index => 2000L + index), rewards.Credits.Select(credit => credit.CharacterId));
 
         // the won battlefield is closed; the other stays open, and no third one comes within three hours of the win
         var open = await OpenAsync(rig);
@@ -254,6 +254,13 @@ public sealed class FwBattlefieldTickerTests
         sites.Pilots = [attacker, defender];
         await TickAsync(rig, sites, rewards);
         sites.Pilots = [attacker];
+        double[] origin = [0, 0, 1e9];
+        sites.Npcs = Enumerable.Range(0, 3).Select(index => (Amarr, FwBattlefields.PointPosition(origin, index))).ToArray();
+        await TickAsync(rig, sites, rewards);
+        await AssertHoldAsync(10_000, 0);
+        var friendly = Enumerable.Range(0, 3)
+            .Select(index => (Minmatar, FwBattlefields.PointPosition(origin, index)));
+        sites.Npcs = [.. friendly, (Amarr, new double[] { 0, 0, 1e9 + 30_001 })];
         await TickAsync(rig, sites, rewards);
         await AssertHoldAsync(10_000, 0);
 
@@ -290,6 +297,10 @@ public sealed class FwBattlefieldTickerTests
         public HashSet<long> Expired { get; } = [];
         public long ActiveSystem { get; set; }
         public IReadOnlyList<FwComplexPilot> Pilots { get; set; } = [];
+        public IReadOnlyList<(long FactionId, double[] Position)> Npcs { get; set; } = [];
+
+        public Task<IReadOnlyList<(long FactionId, double[] Position)>> BattlefieldNpcsAsync(NpgsqlConnection connection,
+            NpgsqlTransaction transaction, long solarSystemId, long instanceId, CancellationToken cancellationToken) => Task.FromResult(Npcs);
 
         public Task<double[]> OriginAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, CancellationToken cancellationToken) =>
             Task.FromResult<double[]>([0d, 0d, 1e9]);

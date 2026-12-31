@@ -33,8 +33,7 @@ public static class FwBattlefields
     public const long VictoryPoints = 2_000;
 
     public const long LpPool = 50_000;
-    public const int LpParticipants = 30;
-    public const long LpEach = LpPool / LpParticipants;
+    public const int LpCapacity = 30;
     /// <summary>The battlefield's offset along the positive x axis from the system's common site origin. New complexes use negative offsets.</summary>
     public const double SiteOffsetMeters = 300_000;
 
@@ -101,8 +100,15 @@ public static class FwBattlefields
     /// <summary>The side that won (true: the attackers, false: the occupier), or null while the battle goes on.</summary>
     public static bool? Decided(long score) => score >= ScoreThreshold ? true : score <= -ScoreThreshold ? false : null;
 
-    /// <summary>The pilots that get loyalty points: the first <see cref="LpParticipants"/> of the winners by character id (the rest get none).</summary>
-    public static IReadOnlyList<long> LpRecipients(IEnumerable<long> winners) => winners.OrderBy(id => id).Take(LpParticipants).ToList();
+    internal static bool IsAtPoint(double[] position, double[] point)
+    {
+        double dx = position[0] - point[0], dy = position[1] - point[1], dz = position[2] - point[2];
+        return dx * dx + dy * dy + dz * dz <= PointRangeMeters * PointRangeMeters;
+    }
+
+    public static long LpShare(int recipients) => recipients > 0
+        ? LpPool * Math.Min(LpCapacity, recipients) / (LpCapacity * (long)recipients)
+        : 0;
 }
 
 /// <summary>A capture point of an open battlefield: its hold timer (ms into the current tick) and the side that held it last (0: none yet).</summary>
@@ -187,6 +193,10 @@ public static class FwBattlefieldTicker
                 : 0;
             long score = battlefield.Score;
             var points = new List<FwBattlefieldPointState>();
+            var capturers = new Dictionary<long, long>();
+            var npcs = battlefield.InstanceId > 0
+                ? await sites.BattlefieldNpcsAsync(connection, transaction, battlefield.SolarSystemId, battlefield.InstanceId, cancellationToken)
+                : [];
             foreach (var point in battlefield.Points.OrderBy(point => point.Index))
             {
                 var at = FwBattlefields.PointPosition(origin, point.Index);
@@ -201,10 +211,14 @@ public static class FwBattlefieldTicker
                 long holder = point.HolderId;
                 long hold = point.HoldMs;
                 long nextMs = 0;
-                bool capturing = occupierPresent != attackerPresent;
+                long side = attackerPresent ? attacker : occupier;
+                long enemy = attackerPresent ? occupier : attacker;
+                bool capturing = occupierPresent != attackerPresent && !npcs.Any(npc => npc.FactionId == enemy &&
+                    FwBattlefields.IsAtPoint(npc.Position, at));
                 if (capturing)
                 {
-                    long side = attackerPresent ? attacker : occupier;
+                    foreach (var pilot in pilots)
+                        capturers[pilot.CharacterId] = side;
                     long elapsed = side == holder && point.WasCapturing ? step : 0;
                     if (side != holder)
                     {
@@ -232,18 +246,18 @@ public static class FwBattlefieldTicker
                 continue;
             }
 
-            // the win: the victory points move the system's attacker points, the winners' pilots share the points for their statistics,
-            // and the first winners get the loyalty points (the winning side's militia issues them)
+            // Record victory statistics for participants and pay the winners still capturing when the battlefield ends.
             long winner = decided.Value ? attacker : occupier;
             var systemBeforeAward = await store.SystemAsync(connection, transaction, battlefield.SolarSystemId, forUpdate: true, cancellationToken);
             long previousAttackerPoints = systemBeforeAward?.AttackerPoints ?? 0;
             long victoryPoints = decided.Value ? FwBattlefields.VictoryPoints : -FwBattlefields.VictoryPoints;
             long attackerPoints = await store.AddAttackerPointsSignedAsync(connection, transaction, battlefield.SolarSystemId, victoryPoints, nowMs, cancellationToken);
             var winners = await store.BattlefieldPilotsAsync(connection, transaction, id, winner, cancellationToken);
-            var recipients = FwBattlefields.LpRecipients(winners.Select(pilot => pilot.CharacterId));
+            var recipients = capturers.Where(pilot => pilot.Value == winner).Select(pilot => pilot.Key).Order().ToArray();
+            long lpShare = FwBattlefields.LpShare(recipients.Length);
             foreach (long characterId in recipients)
             {
-                var credit = await rewards.CreditLpAsync(connection, transaction, characterId, FwFactions.MilitiaCorporationOf(winner), FwBattlefields.LpEach,
+                var credit = await rewards.CreditLpAsync(connection, transaction, characterId, FwFactions.MilitiaCorporationOf(winner), lpShare,
                     "factionwarfare_battlefield", $"factionwarfare:battlefield:{id}:{characterId}", cancellationToken);
                 loyaltyChanges.AddRange(credit.Changes);
             }
@@ -263,7 +277,7 @@ public static class FwBattlefieldTicker
             if (battlefield.InstanceId > 0)
                 await sites.EndAsync(connection, transaction, battlefield.InstanceId, cancellationToken);
             states.Add(new FwBattlefieldState(id, battlefield.SolarSystemId, occupier, attacker, scoreboard, scoreboardType, scoreboardName, score, points, true));
-            wins.Add(new FwBattlefieldWon(id, battlefield.SolarSystemId, scoreboard, winner, victoryPoints, attackerPoints, recipients.Count,
+            wins.Add(new FwBattlefieldWon(id, battlefield.SolarSystemId, scoreboard, winner, victoryPoints, attackerPoints, recipients.Length,
                 previousAttackerPoints, attacker, occupier));
         }
         return (states, wins, loyaltyChanges);

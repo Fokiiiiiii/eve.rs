@@ -64,6 +64,10 @@ public interface IFwComplexSites
 
     /// <summary>The pilots of a system within a radius of a point, with their war factions (0 for none).</summary>
     Task<IReadOnlyList<FwComplexPilot>> PilotsNearAsync(long solarSystemId, double[] at, double radius, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<(long FactionId, double[] Position)>> BattlefieldNpcsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long solarSystemId, long instanceId, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<(long, double[])>>([]);
 }
 
 /// <summary>A pilot inside a complex: its character, war faction (0 for none), and corporation (0 when unknown).</summary>

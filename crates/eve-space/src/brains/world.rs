@@ -152,25 +152,39 @@ impl<'a> SceneWorld<'a> {
         Some(Approach)
     }
 
+    pub(super) fn rat_beyond_pursuit_limit(
+        &self,
+        session: SessionId,
+        home: eve_destiny::Vec3,
+        limit: f64,
+    ) -> bool {
+        let Some(pilot) = self.scene.pilots.get(&session) else { return false };
+        let position = pilot.ship.position;
+        distance([home.x, home.y, home.z], [position.x, position.y, position.z]) > limit
+    }
+
     pub(super) fn return_idle_rat(
         &mut self,
         session: SessionId,
         home: eve_destiny::Vec3,
         returning: bool,
+        beyond_pursuit_limit: bool,
     ) -> bool {
         use crate::ship::Course;
         let Some(pilot) = self.scene.pilots.get(&session) else { return false };
         let ship = &pilot.ship;
         if pilot.flight.is_some() {
-            return false;
+            return returning;
         }
-        if !self.scene.locked_by(session).is_empty()
-            || matches!(ship.course, Course::Follow { .. } | Course::Orbit { .. })
-        {
-            return true;
-        }
-        if !returning || !matches!(ship.course, Course::Stop | Course::Goto) {
-            return false;
+        if !beyond_pursuit_limit {
+            if !self.scene.locked_by(session).is_empty()
+                || matches!(ship.course, Course::Follow { .. } | Course::Orbit { .. })
+            {
+                return true;
+            }
+            if !returning || !matches!(ship.course, Course::Stop | Course::Goto) {
+                return false;
+            }
         }
 
         let id = ship.spec.ship_id;
@@ -181,6 +195,10 @@ impl<'a> SceneWorld<'a> {
                 self.command(id, Command::Stop);
             }
             return false;
+        }
+        if beyond_pursuit_limit {
+            let told = self.scene.clear_locks(session, true, self.now);
+            self.out.extend(told.into_iter().filter(|out| !is_npc_session(out.session())));
         }
         self.command(id, Command::GotoDirection(heading));
         true

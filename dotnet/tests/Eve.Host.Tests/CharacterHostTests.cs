@@ -1244,14 +1244,14 @@ public sealed partial class CharacterHostTests
         await ScalarAsync(rig, $"UPDATE {rig.SchedulerSchema}.jobs SET run_at_ms = 0 WHERE kind = 'skills.expert-systems.expire'");
         await rig.Scheduler.RunNowAsync("skills.expert-systems.expire", "expire");
         Assert.Equal(0, await ScalarAsync(rig, $"SELECT count(*) FROM {rig.SkillsSchema}.character_expert_systems WHERE character_id = {character}"));
-        var notices = await NoticesAsync(rig, character);
-        var notice = Assert.Single(notices, record => record["typeID"]!.GetValue<int>() == 253);
+        var notice = await WaitForExpertLapseNoticeAsync(rig, character);
         Assert.Equal(4, notice["groupID"]!.GetValue<int>());
         Assert.Equal(freeAirExplorer, notice["data"]!["typeID"]!.GetValue<int>());
 
         // the job runs again: nothing lapses twice, so no second notice
         await ScalarAsync(rig, $"UPDATE {rig.SchedulerSchema}.jobs SET run_at_ms = 0 WHERE kind = 'skills.expert-systems.expire'");
         await rig.Scheduler.RunNowAsync("skills.expert-systems.expire", "expire");
+        Assert.Equal(1, await ScalarAsync(rig, $"SELECT count(*) FROM {rig.EventsSchema}.publication_receipts WHERE topic = 'skills.expert-system.lapsed'"));
         Assert.Single(await NoticesAsync(rig, character), record => record["typeID"]!.GetValue<int>() == 253);
     }
 
@@ -1328,6 +1328,32 @@ public sealed partial class CharacterHostTests
         await transaction.CommitAsync();
         var box = json is null ? null : JsonNode.Parse(json) as JsonObject;
         return box?["byID"] is JsonObject records ? records.Select(pair => (JsonObject)pair.Value!).ToArray() : [];
+    }
+
+    private static async Task<JsonObject> WaitForExpertLapseNoticeAsync(CharacterHostRig rig, long characterId)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        JsonObject[] notices = [];
+        while (!timeout.IsCancellationRequested)
+        {
+            notices = (await NoticesAsync(rig, characterId))
+                .Where(record => record["typeID"]!.GetValue<int>() == 253)
+                .ToArray();
+            if (notices.Length > 0)
+                return Assert.Single(notices);
+
+            try
+            {
+                await Task.Delay(50, timeout.Token);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                break;
+            }
+        }
+
+        Assert.Fail("Timed out waiting for expert system lapse notice typeID 253.");
+        return null!;
     }
 
     private static async Task<long> GiveItemAsync(CharacterHostRig rig, long characterId, int typeId, long locationId, int flag, bool singleton)
@@ -1454,7 +1480,7 @@ public sealed partial class CharacterHostTests
         Assert.Equal(1L, await ScalarAsync(rig,
             $"SELECT count(*) FROM {rig.WalletSchema}.journal WHERE owner_id = {character} AND counterparty_id = {CharacterHostRigCorporation} AND ref_type_id = 9 AND amount = -98765.43"));
 
-        var (message, notification) = await WaitForBiomassMailAsync(rig, character, recipient);
+        var message = await WaitForBiomassMailAsync(rig, character, recipient);
         Assert.Equal(CharacterHostRigCorporation.ToString(), message["senderID"]?.ToString());
         Assert.Contains(recipient.ToString(), message["toCharacterIDs"]!.ToJsonString(), StringComparison.Ordinal);
         Assert.Equal(CharacterHostRigCorporation.ToString(), message["toCorpOrAllianceID"]?.ToString());
@@ -1463,27 +1489,23 @@ public sealed partial class CharacterHostTests
         var statuses = Assert.IsType<JsonObject>(recipientMailbox["statuses"]);
         var messageStatus = Assert.IsType<JsonObject>(statuses[message["messageID"]!.ToString()]);
         Assert.Equal("5", messageStatus["labelMask"]?.ToString());
-        Assert.Equal("1004", notification["typeID"]?.ToString());
-        Assert.Equal(CharacterHostRigCorporation.ToString(), notification["senderID"]?.ToString());
         var notices = Notifications(sink);
         var noticeDeadline = DateTime.UtcNow.AddSeconds(5);
-        while (!notices.Any(row => row.Name == "OnNotificationReceived") && DateTime.UtcNow < noticeDeadline)
+        while (!notices.Any(row => row.Name == "OnMailSent") && DateTime.UtcNow < noticeDeadline)
         {
             await Task.Delay(10);
             notices = Notifications(sink);
         }
-        var mailNotice = Assert.Single(notices, row => row.Name == "OnNotificationReceived");
-        Assert.Equal(new PyInt(1004), mailNotice.Args[1]);
-        var noticeData = mailNotice.Args[4];
-        Assert.IsType<PyDict>(noticeData);
-        Assert.False(string.IsNullOrWhiteSpace(Eve.Macho.JsSemantics.StringValue(Field(noticeData, "senderName"))));
-        var noticeMessage = Field(noticeData, "msg");
-        Assert.IsType<PyObject>(noticeMessage);
-        Assert.Equal(long.Parse(message["messageID"]!.ToString(), System.Globalization.CultureInfo.InvariantCulture),
-            Integer(Field(noticeMessage, "messageID")));
-        Assert.Contains(new PyInt(CharacterHostRigCorporation), Assert.IsType<PyList>(Field(noticeMessage, "toCorpOrAllianceID")).Items);
+        var mailNotice = Assert.Single(notices, row => row.Name == "OnMailSent");
+        Assert.Equal(8, mailNotice.Args.Length);
+        Assert.Equal(message["messageID"]!.GetValue<long>(), Integer(mailNotice.Args[0]));
+        Assert.Equal(CharacterHostRigCorporation, Integer(mailNotice.Args[1]));
+        Assert.Contains(recipient, Assert.IsType<PyList>(mailNotice.Args[3]).Items.Select(Integer));
+        Assert.Equal(CharacterHostRigCorporation, Integer(mailNotice.Args[5]));
+        Assert.DoesNotContain(notices, row => row.Name == "OnNotificationReceived" && Integer(row.Args[1]) == 1004);
+        await AssertNoBiomassMailToastAsync(rig, character, recipient);
 
-        // A host restart and a second DeleteCharacter call reuse the original corporation, wallet receipt, mail, and notification.
+        // A host restart and a second deletion reuse the persisted mail.
         await rig.RestartAsync();
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("charUnboundMgr"));
         await CallAsync(service, "DeleteCharacter", new ClientSession { CharacterId = character, UserId = 1 }, new PyLong(character));
@@ -1496,9 +1518,7 @@ public sealed partial class CharacterHostTests
         var persistedMessages = (await ReadGameStoreTableAsync(rig, "mail"))["messages"] as JsonObject;
         Assert.Single(persistedMessages!.Select(pair => pair.Value).OfType<JsonObject>(), row =>
             string.Equals(row["biomassOperationKey"]?.ToString(), $"character-biomass:{character}", StringComparison.Ordinal));
-        var persistedNotifications = ((await ReadGameStoreTableAsync(rig, "notifications"))["boxes"] as JsonObject)?[recipient.ToString()] as JsonObject;
-        Assert.Single(Assert.IsType<JsonObject>(persistedNotifications?["byID"]).Select(pair => pair.Value).OfType<JsonObject>(), row =>
-            string.Equals(row["idempotencyKey"]?.ToString(), $"character-biomass:{character}:recipient:{recipient}", StringComparison.Ordinal));
+        await AssertNoBiomassMailToastAsync(rig, character, recipient);
     }
 
     [PgFact]
@@ -1907,14 +1927,10 @@ public sealed partial class CharacterHostTests
             $"SELECT count(*) FROM {rig.WalletSchema}.journal WHERE ref_type_id = 9 AND " +
             $"((owner_id = {CharacterHostRigCorporation} AND counterparty_id = {character} AND amount = 54321.09) OR " +
             $"(owner_id = {character} AND counterparty_id = {CharacterHostRigCorporation} AND amount = -54321.09))"));
-        var (message, notification) = await WaitForBiomassMailAsync(rig, character, recipient);
-        Assert.Equal("1004", notification["typeID"]?.ToString());
+        await WaitForBiomassMailAsync(rig, character, recipient);
         Assert.Single((await ReadGameStoreTableAsync(rig, "mail"))["messages"]!.AsObject().Select(pair => pair.Value).OfType<JsonObject>(),
             row => string.Equals(row["biomassOperationKey"]?.ToString(), $"character-biomass:{character}", StringComparison.Ordinal));
-        Assert.Single(((await ReadGameStoreTableAsync(rig, "notifications"))["boxes"]!.AsObject()[recipient.ToString()]!["byID"]!.AsObject())
-            .Select(pair => pair.Value).OfType<JsonObject>(),
-            row => string.Equals(row["idempotencyKey"]?.ToString(), $"character-biomass:{character}:recipient:{recipient}", StringComparison.Ordinal));
-        Assert.Equal(message["messageID"]?.ToString(), notification["data"]?["msg"]?["messageID"]?.ToString());
+        await AssertNoBiomassMailToastAsync(rig, character, recipient);
     }
 
     /// <summary>The <c>info</c> text of a CustomInfo refusal, as the client's UserError reads it.</summary>
@@ -2827,7 +2843,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
     }
 
     [PgFact]
-    public async Task Expert_system_expiry_retries_a_durable_lapse_notice_when_the_delete_transaction_cannot_commit()
+    public async Task Expert_system_expiry_sends_no_lapse_notice_until_the_delete_transaction_commits()
     {
         var initialTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         await using var rig = await CharacterHostRig.CreateAsync(nowUnixMs: initialTime);
@@ -2862,9 +2878,8 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
 
         Assert.True(await rig.Scheduler.RunNowAsync("skills.expert-systems.expire", "expire"));
         Assert.Equal(1, await ScalarAsync(rig, $"SELECT count(*) FROM {rig.SkillsSchema}.character_expert_systems WHERE character_id = {character}"));
-        var firstNotices = await NoticesAsync(rig, character);
-        var firstNotice = Assert.Single(firstNotices, record => record["typeID"]!.GetValue<int>() == 253);
-        Assert.Equal(expertSystemTypeId, firstNotice["data"]!["typeID"]!.GetValue<int>());
+        Assert.Equal(0, await ScalarAsync(rig, $"SELECT count(*) FROM {rig.EventsSchema}.publication_receipts WHERE topic = 'skills.expert-system.lapsed'"));
+        Assert.DoesNotContain(await NoticesAsync(rig, character), record => record["typeID"]!.GetValue<int>() == 253);
 
         await using (var connection = await rig.Source.OpenConnectionAsync())
         {
@@ -2881,7 +2896,8 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         Assert.True(await rig.Scheduler.RunNowAsync("skills.expert-systems.expire", "expire"));
 
         Assert.Equal(0, await ScalarAsync(rig, $"SELECT count(*) FROM {rig.SkillsSchema}.character_expert_systems WHERE character_id = {character}"));
-        Assert.Single(await NoticesAsync(rig, character), record => record["typeID"]!.GetValue<int>() == 253);
+        var notice = await WaitForExpertLapseNoticeAsync(rig, character);
+        Assert.Equal(expertSystemTypeId, notice["data"]!["typeID"]!.GetValue<int>());
     }
 
     [PgFact]
@@ -4428,28 +4444,29 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         return await store.LoadTableAsync(table, createIfMissing: false);
     }
 
-    private static async Task<(JsonObject Message, JsonObject Notification)> WaitForBiomassMailAsync(
-        CharacterHostRig rig, long characterId, long recipientId)
+    private static async Task<JsonObject> WaitForBiomassMailAsync(CharacterHostRig rig, long characterId, long recipientId)
     {
         var operationKey = $"character-biomass:{characterId}";
-        var notificationKey = $"{operationKey}:recipient:{recipientId}";
         var deadline = DateTime.UtcNow.AddSeconds(20);
         while (DateTime.UtcNow < deadline)
         {
-            var mailState = await ReadGameStoreTableAsync(rig, "mail");
-            var messages = mailState["messages"] as JsonObject;
-            var message = messages?.Select(pair => pair.Value).OfType<JsonObject>().SingleOrDefault(candidate =>
+            var mail = await ReadGameStoreTableAsync(rig, "mail");
+            var message = (mail["messages"] as JsonObject)?.Select(pair => pair.Value).OfType<JsonObject>().SingleOrDefault(candidate =>
                 string.Equals(candidate["biomassOperationKey"]?.ToString(), operationKey, StringComparison.Ordinal));
-            var notificationState = await ReadGameStoreTableAsync(rig, "notifications");
-            var records = ((notificationState["boxes"] as JsonObject)?[recipientId.ToString(System.Globalization.CultureInfo.InvariantCulture)]
-                as JsonObject)?["byID"] as JsonObject;
-            var notification = records?.Select(pair => pair.Value).OfType<JsonObject>().SingleOrDefault(candidate =>
-                string.Equals(candidate["idempotencyKey"]?.ToString(), notificationKey, StringComparison.Ordinal));
-            if (message is not null && notification is not null)
-                return (message, notification);
+            var statuses = mail["mailboxes"]?[recipientId.ToString(System.Globalization.CultureInfo.InvariantCulture)]?["statuses"];
+            if (message is not null && statuses?[message["messageID"]!.ToString()] is JsonObject)
+                return message;
             await Task.Delay(50);
         }
         throw new Xunit.Sdk.XunitException($"Character biomass mail {operationKey} did not reach the persisted mailboxes.");
+    }
+
+    private static async Task AssertNoBiomassMailToastAsync(CharacterHostRig rig, long characterId, long recipientId)
+    {
+        var inbox = await ReadGameStoreTableAsync(rig, "notifications");
+        var rows = inbox["boxes"]?[recipientId.ToString(System.Globalization.CultureInfo.InvariantCulture)]?["byID"] as JsonObject;
+        Assert.DoesNotContain((rows ?? new JsonObject()).Select(pair => pair.Value).OfType<JsonObject>(), row =>
+            string.Equals(row["idempotencyKey"]?.ToString(), $"character-biomass:{characterId}:recipient:{recipientId}", StringComparison.Ordinal));
     }
 
     /// <summary>A named argument of a user error (the dictionary the client's UserError reads).</summary>

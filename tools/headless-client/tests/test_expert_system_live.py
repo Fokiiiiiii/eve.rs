@@ -6,7 +6,7 @@ A new pilot docked at the start station uses an expert system item: the first on
 expertSystems.jsonl) that is neither hidden nor retired and grants a skill the pilot has not trained, so the grant is the only way that skill
 shows. "Free AIR Explorer Expert System" (63826) was the fixed choice until the pinned SDE retired it; the server refuses a retired one. The list (GetMyExpertSystems) has it, the client is told the list (OnExpertSystemsUpdated), and the skill it grants is in the skills the client
 reads (GetSkills), though the pilot never trained it. Remove takes it off and the skill goes. A system whose time has run out is taken off by the
-expiry job, and the client is told (OnExpertSystemExpired). Skipped unless EVE_LIVE_HOST is set.
+expiry job. The client receives the updated list and inbox notification type 253. Skipped unless EVE_LIVE_HOST is set.
 """
 
 import json
@@ -63,10 +63,18 @@ def contains(value, wanted: int) -> bool:
         return any(contains(item, wanted) for item in value)
     return False
 
-def wait_for_notification(client, name: str, seconds: float) -> bool:
+def wait_for_notification(client, name: str, seconds: float, notice_type: int | None = None) -> bool:
+    def matches(event: dict) -> bool:
+        if event.get("name") != name:
+            return False
+        if notice_type is None:
+            return True
+        args = event["args"]["$tuple"][1]["$tuple"][1]["$tuple"]
+        return len(args) == 5 and args[1] == notice_type
+
     deadline = time.monotonic() + seconds
     while True:
-        if any(event.get("name") == name for event in notifications_of(client)):
+        if any(matches(event) for event in notifications_of(client)):
             return True
         if time.monotonic() >= deadline:
             return False
@@ -99,8 +107,10 @@ def test_an_expert_system_is_used_listed_granted_removed_and_lapses_as_the_clien
         second = dbseed.new_item(expert, owner=character, location=STATION, singleton=True)
         client.call("expertSystemMgr", "ConsumeExpertSystem", second)
         assert contains(m.plain(client.call("expertSystemMgr", "GetMyExpertSystems")), expert)
-        psql(f"UPDATE {schema('EVE_SKILLS_SCHEMA')}.character_expert_systems SET expires_at_ms = 0 WHERE character_id = {character}")
         client.notifications.clear()
-        assert wait_for_notification(client, "OnExpertSystemExpired", EXPIRY_WAIT_SECONDS), "the expiry job tells the client"
+        psql(f"UPDATE {schema('EVE_SKILLS_SCHEMA')}.character_expert_systems SET expires_at_ms = 0 WHERE character_id = {character}")
+        assert wait_for_notification(client, "OnExpertSystemsUpdated", EXPIRY_WAIT_SECONDS)
+        assert wait_for_notification(client, "OnNotificationReceived", EXPIRY_WAIT_SECONDS, notice_type=253)
+        assert not any(event.get("name") == "OnExpertSystemExpired" for event in notifications_of(client))
         assert m.plain(client.call("expertSystemMgr", "GetMyExpertSystems")) == {}
         assert int(psql(f"SELECT count(*) FROM {schema('EVE_SKILLS_SCHEMA')}.character_expert_systems WHERE character_id = {character}")) == 0

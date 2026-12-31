@@ -15,7 +15,7 @@ namespace Eve.Services.Skills;
 public sealed partial class ExpertSystemMgrService(
     ExpertSystems expertSystems, PgSkillStore skills, SkillCatalog skillCatalog, PgItemStore items, NpgsqlDataSource source, CharacterSessions sessions,
     ICharacterDogmaSync? dogma, Eve.Dogma.DogmaStatic statics,
-    Func<long, int, long, CancellationToken, Task>? writeLapseNotice = null, bool expertSystemsEnabled = true)
+    Func<NpgsqlConnection, NpgsqlTransaction, long, int, long, CancellationToken, Task>? recordLapse = null, bool expertSystemsEnabled = true)
 {
 
     private const long JunkLocation = 6;
@@ -142,12 +142,11 @@ public sealed partial class ExpertSystemMgrService(
             }
             await transaction.CommitAsync(cancellationToken);
         }
-        await Told(session, characterId, null, false, typeId, false, grantsBefore, trainedBefore, cancellationToken, expired: false);
+        await Told(session, characterId, null, false, typeId, false, grantsBefore, trainedBefore, cancellationToken);
     }
 
     /// <summary>
-    /// The expiry job: the installed expert systems whose time has run out are removed, and a character that is logged in is told (the reference's
-    /// <c>OnExpertSystemExpired</c>). Runs as a recurring job of the durable scheduler, so a restart keeps every installation.
+    /// Removes lapsed expert systems, records their inbox notices, and refreshes the online character's grants after commit.
     /// </summary>
     public async Task ExpireDueAsync(CancellationToken cancellationToken)
     {
@@ -157,7 +156,7 @@ public sealed partial class ExpertSystemMgrService(
         {
             IReadOnlyList<CharacterSkill> trainedBefore = [];
             Dictionary<int, int> grantsBefore = new();
-            var expiredTypeIds = new List<int>();
+            int? firstExpiredTypeId = null;
             await using (var connection = await source.OpenConnectionAsync(cancellationToken))
             await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
             {
@@ -171,29 +170,28 @@ public sealed partial class ExpertSystemMgrService(
                 {
                     if (await expertSystems.Store.RemoveAsync(connection, transaction, characterEntries.Key, entry.TypeId, nowMs, cancellationToken))
                     {
-                        expiredTypeIds.Add(entry.TypeId);
-                        if (writeLapseNotice is not null)
-                            await writeLapseNotice(characterEntries.Key, entry.TypeId, entry.ExpiresAtMs, cancellationToken);
+                        firstExpiredTypeId ??= entry.TypeId;
+                        if (recordLapse is not null)
+                            await recordLapse(connection, transaction, characterEntries.Key, entry.TypeId, entry.ExpiresAtMs, cancellationToken);
                     }
                 }
                 await transaction.CommitAsync(cancellationToken);
             }
-            if (expiredTypeIds.Count > 0)
+            if (firstExpiredTypeId is { } typeId)
             {
-                await Told(sessions.Of(characterEntries.Key), characterEntries.Key, null, false, expiredTypeIds[0], false,
-                    grantsBefore, trainedBefore, cancellationToken, expired: true, expiredTypeIds: expiredTypeIds);
+                await Told(sessions.Of(characterEntries.Key), characterEntries.Key, null, false, typeId, false,
+                    grantsBefore, trainedBefore, cancellationToken);
             }
         }
     }
 
     /// <summary>
     /// What the client is told of an expert system change, in the reference's order: the inventory row of a used item, the list
-    /// (<c>OnExpertSystemsUpdated</c>), the skills whose level changed, the ship's attributes and the brain, and on a lapse <c>OnExpertSystemExpired</c>.
+    /// (<c>OnExpertSystemsUpdated</c>), the skills whose level changed, the ship's attributes and the brain.
     /// </summary>
     private async Task Told(
         ClientSession? session, long characterId, Item? used, bool removedItem, int typeId, bool added,
-        Dictionary<int, int> grantsBefore, IReadOnlyList<CharacterSkill> trainedBefore, CancellationToken cancellationToken,
-        bool expired = false, IReadOnlyList<int>? expiredTypeIds = null)
+        Dictionary<int, int> grantsBefore, IReadOnlyList<CharacterSkill> trainedBefore, CancellationToken cancellationToken)
     {
         if (session is null)
         {
@@ -220,11 +218,6 @@ public sealed partial class ExpertSystemMgrService(
         if (dogma is not null && (grantsBefore.Count > 0 || grantsAfter.Count > 0))
         {
             await dogma.ExpertGrantsChangedAsync(session, characterId, trainedBefore, grantsBefore, cancellationToken);
-        }
-        if (expired)
-        {
-            foreach (var expiredTypeId in expiredTypeIds ?? [typeId])
-                session.SendNotification("OnExpertSystemExpired", "clientID", new PyInt(expiredTypeId));
         }
     }
 

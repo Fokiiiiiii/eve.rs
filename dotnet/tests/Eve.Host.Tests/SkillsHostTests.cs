@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Eve.Characters;
 using Eve.Dogma;
 using Eve.Host;
@@ -88,9 +89,15 @@ public sealed class SkillsHostTests
         await expertSystemMgr.ExpireDueAsync(CancellationToken.None);
 
         Assert.Empty(await expertStore.ForCharacterAsync(characterId));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
         var notifications = Notifications(sink);
+        while (notifications.Count(notification => notification.Name == "OnNotificationReceived") < 2 &&
+               DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+            notifications = Notifications(sink);
+        }
         var names = notifications.Select(notification => notification.Name).ToArray();
-        Assert.Equal(2, names.Count(name => name == "OnNotificationReceived"));
         var expertSystemsIndex = Array.IndexOf(names, "OnExpertSystemsUpdated");
         Assert.True(expertSystemsIndex >= 0, string.Join(", ", names));
         Assert.Equal(PyBool.False, notifications[expertSystemsIndex].Args[1]);
@@ -105,10 +112,16 @@ public sealed class SkillsHostTests
         Assert.Equal(PyNone.Instance, SkillArgs(changedSkill.Value)[4]);
         var dogmaIndex = Array.IndexOf(names, "OnServerBrainUpdated");
         Assert.True(dogmaIndex > serverSkillsIndex, string.Join(", ", names));
-        Assert.Equal(2, names.Count(name => name == "OnExpertSystemExpired"));
-        var expiryEvents = notifications.TakeLast(2).ToArray();
-        Assert.Equal(["OnExpertSystemExpired", "OnExpertSystemExpired"], expiryEvents.Select(notification => notification.Name));
-        Assert.Equal([expertType.TypeId, expertPair.Right.TypeId], expiryEvents.Select(notification => Number(notification.Args[0])));
+        Assert.DoesNotContain("OnExpertSystemExpired", names);
+        var expiryEvents = notifications.Where(notification => notification.Name == "OnNotificationReceived").ToArray();
+        Assert.Equal(2, expiryEvents.Length);
+        Assert.All(expiryEvents, notification =>
+        {
+            Assert.Equal(5, notification.Args.Length);
+            Assert.Equal(253, Number(notification.Args[1]));
+        });
+        Assert.Equal([expertType.TypeId, expertPair.Right.TypeId], expiryEvents.Select(notification =>
+            Number(Assert.Single(Assert.IsType<PyDict>(notification.Args[4]).Entries).Value)).Order());
         Assert.DoesNotContain(new PyInt(grant.TypeId), Assert.IsType<PyDict>(
             await CallAsync(skillHandler, "GetAllSkills", session)).Entries.Select(entry => entry.Key));
 
@@ -361,7 +374,7 @@ public sealed class SkillsHostTests
 
     private sealed class RecordingPacketSink : IPacketSink
     {
-        public List<PyValue> Sent { get; } = [];
-        public void Send(PyValue packet) => Sent.Add(packet);
+        public ConcurrentQueue<PyValue> Sent { get; } = new();
+        public void Send(PyValue packet) => Sent.Enqueue(packet);
     }
 }

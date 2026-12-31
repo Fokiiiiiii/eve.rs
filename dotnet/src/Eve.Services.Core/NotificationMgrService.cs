@@ -86,7 +86,8 @@ public sealed class NotificationMgrService(
         var selected = new Dictionary<long, JsonObject>();
         foreach (var (key, node) in records)
         {
-            if (node is not JsonObject record) continue;
+            // New-mail toasts are generated from OnMailSent by the client, including for mail from older hosts.
+            if (node is not JsonObject record || Positive(Payload(record["typeID"])) == 1004) continue;
             var savedId = Payload(record["notificationID"]);
             var savedReceiver = Payload(record["receiverID"]);
             var id = Positive(JsSemantics.Truthy(savedId) ? savedId : new PyStr(key));
@@ -99,21 +100,17 @@ public sealed class NotificationMgrService(
         return new PyList([.. selected.OrderByDescending(p => p.Key).Select(p => Dto(p.Key, character, p.Value))]);
     }
 
-    private PyValue Dto(long id, long character, JsonObject record) => Py.KeyVal(
-        ("notificationID", new PyInt(id)),
-        ("typeID", new PyInt(Positive(Payload(record["typeID"])))),
-        ("senderID", new PyInt(Integer(Payload(record["senderID"])))),
-        ("receiverID", new PyInt(character)),
-        ("processed", PyValue.Of(True(record["processed"]))),
-        ("created", FileTime(record["created"])),
-        ("data", Data(record)));
-
-    private PyValue Data(JsonObject record)
+    private PyValue Dto(long id, long character, JsonObject record)
     {
-        var data = record["data"];
         var type = Positive(Payload(record["typeID"]));
-        if (type == 1004) return MailData(data as JsonObject);
-        return ToWireData(type, data);
+        return Py.KeyVal(
+            ("notificationID", new PyInt(id)),
+            ("typeID", new PyInt(type)),
+            ("senderID", new PyInt(Integer(Payload(record["senderID"])))),
+            ("receiverID", new PyInt(character)),
+            ("processed", PyValue.Of(True(record["processed"]))),
+            ("created", FileTime(record["created"])),
+            ("data", ToWireData(type, record["data"])));
     }
 
     public static PyValue ToWireData(long typeId, JsonNode? data)
@@ -154,35 +151,6 @@ public sealed class NotificationMgrService(
         _ => Payload(data),
     };
 
-    private PyValue MailData(JsonObject? data)
-    {
-        var msg = data?["msg"] as JsonObject;
-        var senderName = Text(data?["senderName"]);
-        var subject = Text(data?["subject"]);
-        var recipients = msg?["toCharacterIDs"] is JsonArray ids
-            ? ids.Select(id => Positive(Payload(id))).Where(id => id > 0)
-            : [];
-        return Py.Dict(
-            ("senderName", new PyStr(senderName)),
-            ("subject", new PyStr(subject)),
-            ("msg", Py.KeyVal(
-                ("messageID", new PyInt(Positive(Payload(msg?["messageID"])))),
-                ("senderID", new PyInt(Integer(Payload(msg?["senderID"])))),
-                ("senderName", new PyStr(Text(msg?["senderName"], senderName))),
-                ("sentDate", FileTime(msg?["sentDate"])),
-                ("toCharacterIDs", new PyList([.. recipients.Select(id => (PyValue)new PyInt(id))])),
-                ("toListID", OptionalId(msg?["toListID"])),
-                ("toCorpOrAllianceID", OptionalId(msg?["toCorpOrAllianceID"])),
-                ("subject", new PyStr(Text(msg?["subject"], subject))),
-                ("statusMask", new PyInt(Positive(Payload(msg?["statusMask"])))),
-                ("labelMask", new PyInt(Positive(Payload(msg?["labelMask"])))),
-                ("read", PyValue.Of(True(msg?["read"]))),
-                ("trashed", PyValue.Of(True(msg?["trashed"]))),
-                ("replied", PyValue.Of(True(msg?["replied"]))),
-                ("forwarded", PyValue.Of(True(msg?["forwarded"])))))
-        );
-    }
-
     private PyValue FileTime(JsonNode? value)
     {
         // Do not pass FILETIME through double: the client must receive the exact 64-bit tick count.
@@ -220,11 +188,8 @@ public sealed class NotificationMgrService(
 
     private static bool True(JsonNode? value) => value is not null && value.GetValueKind() == JsonValueKind.True;
 
-    private static string Text(JsonNode? value, string fallback = "") =>
-        value is not null && value.GetValueKind() == JsonValueKind.String ? value.GetValue<string>() : fallback;
-
-    private static PyValue OptionalId(JsonNode? value) =>
-        Positive(Payload(value)) is > 0 and var id ? new PyInt(id) : PyNone.Instance;
+    private static string Text(JsonNode? value) =>
+        value is not null && value.GetValueKind() == JsonValueKind.String ? value.GetValue<string>() : "";
 }
 
 public delegate ValueTask NotificationInteractionCallback(

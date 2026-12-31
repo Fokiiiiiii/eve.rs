@@ -1622,15 +1622,9 @@ public class SpaceContainerTests
         else
         {
             Assert.Empty(products);
-            var notice = Assert.Single(Events.Of(flying.Session, clear: false), e => e.Name == "OnRemoteMessage"
-                && Eve.Macho.JsSemantics.StringValue(e.Args[0]) == "CustomNotify");
-            var noticeArgs = notice.Args;
-            Assert.Equal(2, noticeArgs.Length);
-            Assert.Equal("CustomNotify", Eve.Macho.JsSemantics.StringValue(noticeArgs[0]));
-            Assert.Contains(Assert.IsType<PyDict>(noticeArgs[1]).Entries, entry =>
-                Eve.Macho.JsSemantics.StringValue(entry.Key) == "notify"
-                && Eve.Macho.JsSemantics.StringValue(entry.Value) == "Salvaging succeeded, but no salvage materials were recovered.");
         }
+        Assert.DoesNotContain(Events.Of(flying.Session, clear: false), e => e.Name == "OnRemoteMessage"
+            && Eve.Macho.JsSemantics.StringValue(e.Args[0]) is "SalvagingFailure" or "CustomNotify");
         Assert.Null(await new Eve.Ships.PgWreckSalvageStore(rig.Source, rig.SpaceSchema).GetAsync(wreckId));
         Assert.Null(await rig.Items.GetAsync(wreckId));
         Assert.Null(await rig.SpaceItems.GetAsync(wreckId));

@@ -16,6 +16,7 @@ public sealed class CorporationOfficeStore
     public const decimal MinimumRentIsk = NpcStationOfficeRentalCostIsk;
     public const int ImpoundedFlag = 50;
     public const int OfficeFolderTypeId = 26;
+    public const string RentBillIssuedTopic = "office.rent_bill_issued";
 
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
@@ -333,13 +334,9 @@ public sealed class CorporationOfficeStore
             """, bill.BillId, nowMs, paidByOwnerId))
             if (await markPaid.ExecuteNonQueryAsync(cancellationToken) != 1)
                 throw new CorporationError("BILL_NOT_PAYABLE");
-        await using (var nextBill = Command(connection, transaction, $"""
-            INSERT INTO {_schema}.office_rent_bills
-                (office_id,corporation_id,station_id,amount_isk,issued_at_ms,due_at_ms,status,operation_key,creditor_id)
-            VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8)
-            """, bill.OfficeId, corporationId, bill.StationId, nextAmountIsk, Math.Min(nowMs, bill.DueAtMs), nextDueAtMs,
-            $"office-rent:{bill.OfficeId}:renewal:{bill.BillId}", bill.CreditorId))
-            await nextBill.ExecuteNonQueryAsync(cancellationToken);
+        await IssueRentBillAsync(connection, transaction, bill.OfficeId, corporationId, bill.StationId, nextAmountIsk,
+            Math.Min(nowMs, bill.DueAtMs), nextDueAtMs, $"office-rent:{bill.OfficeId}:renewal:{bill.BillId}",
+            bill.CreditorId, cancellationToken);
         if (_events is not null && bill.CreditorId is { } creditor)
             await _events.PublishAsync(connection, transaction, CorporationStore.BillPaidTopic,
                 new CorporationBill(billId, 2, bill.AmountIsk, 0, corporationId, creditor,
@@ -453,14 +450,28 @@ public sealed class CorporationOfficeStore
         var office = ReadOffice(reader);
         await reader.CloseAsync();
 
-        await using var bill = Command(connection, transaction, $"""
+        await IssueRentBillAsync(connection, transaction, office.OfficeId, corporationId, station.Id, price, nowMs,
+            office.ExpiresAtMs, $"office-rent:{office.OfficeId}:next", creditorId, cancellationToken);
+        return office;
+    }
+
+    private async Task IssueRentBillAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long officeId,
+        long corporationId, long stationId, decimal amount, long issuedAtMs, long dueAtMs, string operationKey,
+        long? creditorId, CancellationToken cancellationToken)
+    {
+        await using var command = Command(connection, transaction, $"""
             INSERT INTO {_schema}.office_rent_bills
                 (office_id,corporation_id,station_id,amount_isk,issued_at_ms,due_at_ms,status,operation_key,creditor_id)
             VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8)
-            """, office.OfficeId, corporationId, station.Id, price, nowMs, nowMs + RentalCycleMs,
-            $"office-rent:{office.OfficeId}:next", creditorId);
-        await bill.ExecuteNonQueryAsync(cancellationToken);
-        return office;
+            RETURNING bill_id,office_id,corporation_id,station_id,amount_isk,issued_at_ms,due_at_ms,status,
+                      paid_at_ms,paid_by_owner_id,creditor_id
+            """, officeId, corporationId, stationId, amount, issuedAtMs, dueAtMs, operationKey, creditorId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) throw new CorporationError("OFFICE_RENTAL_FAILED");
+        var bill = ReadRentBill(reader);
+        await reader.CloseAsync();
+        if (_events is not null && creditorId is > 0)
+            await _events.PublishAsync(connection, transaction, RentBillIssuedTopic, bill, $"office:{officeId}", cancellationToken);
     }
 
     public async Task<bool> UnrentAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

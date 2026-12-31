@@ -444,16 +444,16 @@ public sealed partial class SpaceContainers
         }
         if (cycle.Roll * 100d >= chance)
         {
-            // a failed roll takes nothing from the wreck: the answer that records it carries the fact, and the pilot is told
+            // A failed roll takes nothing from the wreck. Only a ship module tells the pilot.
             var failed = new SalvageFailedEvent(
                 cycle.CharacterId, cycle.SolarSystemId, cycle.ShipId, cycle.OwnerId, cycle.IsModule ? MiningSource.Module : MiningSource.Drone,
                 cycle.TargetId, targetType.TypeId);
             return new WorkOutcome(
                 true, "", 1, 0, false, (SalvageFailedEvent.Topic, failed, $"char:{cycle.CharacterId}"),
-                [new PyStr("SalvagingFailure"), new PyDict([
+                cycle.IsModule ? [new PyStr("SalvagingFailure"), new PyDict([
                     new(new PyStr("itemID"), new PyLong(cycle.TargetId)),
                     new(new PyStr("type"), Py.Tuple(new PyInt(4), new PyInt(targetType.TypeId))),
-                ])]);
+                ])] : null);
         }
 
         var salvaged = await _ships.SalvageWreckAsync(
@@ -466,8 +466,6 @@ public sealed partial class SpaceContainers
                 _log?.Invoke($"salvage outcome missing for wreck {cycle.TargetId} during cycle {cycle.CycleId}");
             return WorkOutcome.Refuse(salvaged.Reason);
         }
-        var salvageRewards = salvaged.Rewards ?? [];
-
         _placed.TryRemove(cycle.TargetId, out _);
         if (salvaged.Change is { } salvageChange)
         {
@@ -501,11 +499,14 @@ public sealed partial class SpaceContainers
                 _log?.Invoke($"loot container {container.Id} was saved but not placed in the simulation: {error.Message}");
             }
         }
-        // the pilot is told the outcome once the grant is kept; a replayed grant is not told again
+        if (!cycle.IsModule || salvaged.Replayed)
+            return new WorkOutcome(true, "", 0, 1, true);
+
+        var salvageRewards = salvaged.Rewards ?? [];
         var notice = salvageRewards.Count > 0
             ? $"Salvaging succeeded. Recovered {string.Join(", ", salvageRewards.Select(reward => $"{reward.Quantity} x {_statics.Type(reward.TypeId)?.Name ?? "salvage"}"))} and placed it in your cargo hold."
             : "Salvaging succeeded, but no salvage materials were recovered.";
-        return new WorkOutcome(true, "", 0, 1, true, Notice: salvaged.Replayed ? null : [new PyStr("CustomNotify"), new PyDict([
+        return new WorkOutcome(true, "", 0, 1, true, Notice: [new PyStr("CustomNotify"), new PyDict([
             new(new PyStr("notify"), new PyStr(notice))])]);
     }
 }

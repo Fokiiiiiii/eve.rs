@@ -26,6 +26,7 @@ internal sealed class ServerLifecycle(DurableScheduler scheduler, ConnectedSessi
 {
     private const string Kind = "host.shutdown";
     private const string Key = "cluster";
+    private const string ShutdownLabel = "UI/Shared/ShutdownNotificationTitle";
     private readonly SemaphoreSlim _changes = new(1);
     private readonly TaskCompletionSource<int> _exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile PlannedStop? _plan;
@@ -74,15 +75,12 @@ internal sealed class ServerLifecycle(DurableScheduler scheduler, ConnectedSessi
             if (Exit.IsCompleted) throw new ArgumentException("Shutdown has started.");
             if (plan is null)
             {
-                if (_plan is not { } previous) throw new ArgumentException("No stop scheduled.");
+                if (_plan is null) throw new ArgumentException("No stop scheduled.");
                 if (!await scheduler.CancelAsync(Kind, Key, ct))
                     throw new ArgumentException("The shutdown job is running. Check status.");
                 _plan = null;
                 foreach (var session in sessions.Snapshot())
-                {
-                    session.SendNotification("OnClusterShutdownCancelled", "clientID", new PyStr(previous.Reason));
-                    session.SendNotification("OnServerMessage", "clientID", new PyStr($"Cancelled: {previous}"));
-                }
+                    session.SendNotification("OnClusterShutdownCancelled", "clientID", new PyStr(ShutdownLabel));
                 return "Cancelled.";
             }
             if (_plan is not null) throw new ArgumentException("Cancel the existing stop first.");
@@ -116,9 +114,8 @@ internal sealed class ServerLifecycle(DurableScheduler scheduler, ConnectedSessi
 
     private static void Notify(ClientSession session, PlannedStop plan)
     {
-        session.SendNotification("OnClusterShutdownInitiated", "clientID", new PyStr(plan.Reason),
+        session.SendNotification("OnClusterShutdownInitiated", "clientID", new PyStr(ShutdownLabel),
             new PyLong(DateTimeOffset.FromUnixTimeMilliseconds(plan.When).ToFileTime()), new PyInt(0));
-        session.SendNotification("OnServerMessage", "clientID", new PyStr(plan.ToString()));
     }
 
     internal async Task DrainAsync()

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Eve.Corporations;
 using Eve.Host;
 using Eve.Macho;
@@ -73,12 +74,13 @@ public sealed class CorporationOfficeHostWireTests
         var notifications = NotificationNames(sink);
         Assert.Equal(
             ["OnItemsChanged", "OnOfficeRentalChange", "OnOfficeRentalChange", "OnBillReceived"],
-            notifications);
+            notifications.Where(name => name != "OnNotificationReceived"));
         Assert.Equal(MachoMessage.CallRsp, PacketType(quoteBinding));
         Assert.Equal(MachoMessage.CallRsp, PacketType(rentedResponse));
-        var billNotificationIndex = sink.Sent.FindIndex(packet =>
+        var packets = sink.Sent.ToArray();
+        var billNotificationIndex = Array.FindIndex(packets, packet =>
             PacketType(packet) == MachoMessage.Notification && PacketNotificationName(packet) == "OnBillReceived");
-        Assert.True(sink.Sent.IndexOf(rentedResponse) < billNotificationIndex);
+        Assert.True(Array.IndexOf(packets, rentedResponse) < billNotificationIndex);
 
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var command = new NpgsqlCommand(
@@ -197,7 +199,7 @@ public sealed class CorporationOfficeHostWireTests
 
     private sealed class Capture : IPacketSink
     {
-        public List<PyValue> Sent { get; } = [];
-        public void Send(PyValue packet) => Sent.Add(packet);
+        public ConcurrentQueue<PyValue> Sent { get; } = new();
+        public void Send(PyValue packet) => Sent.Enqueue(packet);
     }
 }

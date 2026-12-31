@@ -37,6 +37,9 @@ namespace Eve.Host;
 
 internal sealed partial class CharacterServicesComposition
 {
+    private const string ExpertSystemLapsedTopic = "skills.expert-system.lapsed";
+    private sealed record ExpertSystemLapsed(long CharacterId, int TypeId, long ExpiresAtMs);
+
     private async Task ItemMutationsOmegaTraining()
     {
         // the abyssal mutation authority (ADR 0016): the mutaplasmid catalog of the static data, the item store and its provenance, the event bus
@@ -171,13 +174,17 @@ internal sealed partial class CharacterServicesComposition
                 PersistenceCharacterRpcReadModel.UseNonDiminishingInjectionsAsync(
                     mailStore, mailStoreOwner.Fence, connection, transaction, character, quantity, token),
         };
+        foundations.Events.Subscribe("skills.expert-system.lapse-inbox", [ExpertSystemLapsedTopic], async (context, token) =>
+        {
+            var lapse = context.Event.Payload<ExpertSystemLapsed>()!;
+            await notificationMailbox!.WriteNotificationsAsync(0, 253, 4, [lapse.CharacterId],
+                $"expert-expired:{lapse.TypeId}:{lapse.ExpiresAtMs}", new JsonObject { ["typeID"] = lapse.TypeId }, token, context);
+        });
         expertSystemMgr = new Eve.Services.Skills.ExpertSystemMgrService(expertSystems, skills, skillCatalog, items, source, characterSessions, dogmaSync, dogma,
-            // the persistent notice of a lapse (type 253, the misc group), written whether or not the pilot is online
-            async (characterId, typeId, expiresAtMs, token) =>
+            async (connection, transaction, characterId, typeId, expiresAtMs, token) =>
             {
-                if (notificationMailbox is { } mailbox)
-                    await mailbox.WriteNotificationsAsync(0, 253, 4, [characterId], $"expert-expired:{typeId}:{expiresAtMs}",
-                        new System.Text.Json.Nodes.JsonObject { ["typeID"] = typeId }, token);
+                await foundations.Events.PublishOnceInTransactionAsync(connection, transaction, ExpertSystemLapsedTopic,
+                    new ExpertSystemLapsed(characterId, typeId, expiresAtMs), $"{characterId}:{typeId}:{expiresAtMs}", token);
             }, expertSystemsEnabled: clusterOptions.ExpertSystemsEnabled);
         // a skill booster ends at its expiry: a durable job per activation (SkillBoosterLapse)
         boosterLapse = new Eve.Services.Skills.SkillBoosterLapse(foundations.Scheduler, skills, items, source, training, announcer, characters, characterSessions, now);

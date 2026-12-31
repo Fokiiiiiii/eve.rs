@@ -1,0 +1,177 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace Eve.Services.Generator.Tests;
+
+public sealed class HostNotificationContractTests
+{
+    private sealed record Send(string Name, int? ArgumentCount, string File, int Line);
+    private sealed record Contract(string Counts, string Handler);
+
+    [Fact]
+    public void Host_notifications_have_a_client_handler_and_use_its_argument_count_where_visible()
+    {
+        var dotnet = FindSourceRoot();
+        var manifest = Path.Combine(dotnet, "tests", "Eve.Services.Generator.Tests", "ClientNotificationHandlers.tsv");
+        var contracts = File.ReadLines(manifest)
+            .Where(line => line.Length > 0 && !line.StartsWith('#'))
+            .Select(line => line.Split('\t'))
+            .ToDictionary(parts => parts[0], parts => new Contract(parts[1], parts[2]), StringComparer.Ordinal);
+        Assert.All(contracts.Values, entry => Assert.False(string.IsNullOrWhiteSpace(entry.Handler)));
+
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        };
+        var sends = new List<Send>();
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(dotnet, "src"), "*.cs", options))
+        {
+            var relative = Path.GetRelativePath(dotnet, file).Replace('\\', '/');
+            var segments = relative.Split('/');
+            // Build outputs and the protocol's interned string table are not event producers.
+            if (segments.Any(segment => segment is "bin" or "obj" or "StringTable.g.cs"))
+                continue;
+
+            sends.AddRange(FindSends(File.ReadAllText(file), relative));
+        }
+
+        Assert.NotEmpty(sends);
+        Assert.Contains(sends, send => send.Name == "OnMailSent");
+        var errors = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var send in sends)
+        {
+            var location = $"{send.File}:{send.Line}";
+            if (!contracts.TryGetValue(send.Name, out var contract))
+                errors.Add($"{location}: {send.Name} has no documented client handler.");
+            else if (send.ArgumentCount is { } count && !Accepts(contract.Counts, count))
+                errors.Add($"{location}: {send.Name} sends {count} arguments, client expects {contract.Counts} ({contract.Handler}).");
+        }
+
+        Assert.True(errors.Count == 0, string.Join('\n', errors));
+    }
+
+    [Fact]
+    public void Scanner_reads_events_in_wrappers_and_counts_literal_arguments()
+    {
+        const string code = """
+            session.SendNotification("NewWireEvent", "clientID", [one, two]);
+            session.SendNotificationIfCorporation(owner, "OnCorporateUpdate", "clientID", new PyInt(1));
+            session.SendServiceNotification("achievementTrackerMgr", "Reset", []);
+            session.SendNotification("OnSwitch", "clientID", [one, .. other]);
+            var notice = new ClientNotification.Prepared("OnPrepared", "clientID", 1, 2, 3);
+            var name = accepted ? "OnAccepted" : "OnRejected";
+            // session.SendNotification("OnComment", "clientID");
+            """;
+
+        var sends = FindSends(code, "source.cs").ToArray();
+        Assert.Contains(sends, send => send.Name == "NewWireEvent" && send.ArgumentCount == 2);
+        Assert.Contains(sends, send => send.Name == "OnCorporateUpdate" && send.ArgumentCount == 1);
+        Assert.Contains(sends, send => send.Name == "Reset" && send.ArgumentCount == 0);
+        Assert.Contains(sends, send => send.Name == "OnSwitch" && send.ArgumentCount is null);
+        Assert.Contains(sends, send => send.Name == "OnPrepared" && send.ArgumentCount == 3);
+        Assert.Contains(sends, send => send.Name == "OnAccepted");
+        Assert.Contains(sends, send => send.Name == "OnRejected");
+        Assert.DoesNotContain(sends, send => send.Name == "OnComment");
+    }
+
+    private static IEnumerable<Send> FindSends(string source, string path)
+    {
+        var root = CSharpSyntaxTree.ParseText(source).GetRoot();
+        foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            var method = invocation.Expression switch
+            {
+                MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
+                MemberBindingExpressionSyntax binding => binding.Name.Identifier.ValueText,
+                IdentifierNameSyntax id => id.Identifier.ValueText,
+                _ => "",
+            };
+            var nameIndex = method switch
+            {
+                "SendNotification" or "sendNotification" => 0,
+                "SendNotificationIfCorporation" or "SendServiceNotification" => 1,
+                _ => -1,
+            };
+            var arguments = invocation.ArgumentList.Arguments;
+            if (nameIndex >= 0 && arguments.Count >= nameIndex + 2)
+            {
+                // Service-addressed events have no idType argument following the name.
+                var firstPayload = method == "SendServiceNotification" ? nameIndex + 1 : nameIndex + 2;
+                foreach (var name in Names(arguments[nameIndex].Expression))
+                    yield return new(name, Count(arguments.Skip(firstPayload).Select(arg => arg.Expression)), path, Line(invocation));
+            }
+        }
+
+        foreach (var creation in root.DescendantNodes().OfType<ObjectCreationExpressionSyntax>())
+        {
+            if (creation.Type.ToString() != "ClientNotification.Prepared" || creation.ArgumentList is not { Arguments: var args } || args.Count < 2)
+                continue;
+            foreach (var name in Names(args[0].Expression))
+                yield return new(name, Count(args.Skip(2).Select(arg => arg.Expression)), path, Line(creation));
+        }
+
+        // Include literal event names carried through delegates, switches, prepared batches and outbox payloads.
+        foreach (var literal in root.DescendantNodes().OfType<LiteralExpressionSyntax>())
+        {
+            if (!literal.IsKind(SyntaxKind.StringLiteralExpression))
+                continue;
+            var name = literal.Token.ValueText;
+            if (name is "DoDestinyUpdate" || (name.Length > 2 && name.StartsWith("On", StringComparison.Ordinal) &&
+                char.IsAsciiLetterUpper(name[2]) && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')))
+            {
+                // This is a provisional reply metadata key rather than a named push.
+                if (name == "OnAgentProvisionalResponse" && path == "src/Eve.Services/PacketDispatcher.cs")
+                    continue;
+                yield return new(name, null, path, Line(literal));
+            }
+        }
+    }
+
+    private static IEnumerable<string> Names(ExpressionSyntax expression) => expression switch
+    {
+        LiteralExpressionSyntax literal when literal.IsKind(SyntaxKind.StringLiteralExpression) => [literal.Token.ValueText],
+        ConditionalExpressionSyntax conditional => Names(conditional.WhenTrue).Concat(Names(conditional.WhenFalse)),
+        SwitchExpressionSyntax choice => choice.Arms.SelectMany(arm => Names(arm.Expression)),
+        _ => [],
+    };
+
+    private static int? Count(IEnumerable<ExpressionSyntax> arguments)
+    {
+        var expressions = arguments.ToArray();
+        if (expressions.Length != 1)
+            return expressions.Length;
+
+        return expressions[0] switch
+        {
+            CollectionExpressionSyntax collection when collection.Elements.All(element => element is ExpressionElementSyntax)
+                => collection.Elements.Count,
+            ImplicitArrayCreationExpressionSyntax array => array.Initializer.Expressions.Count,
+            ArrayCreationExpressionSyntax { Initializer: { } initializer } => initializer.Expressions.Count,
+            ObjectCreationExpressionSyntax or LiteralExpressionSyntax => 1,
+            _ => null,
+        };
+    }
+
+    private static bool Accepts(string counts, int actual) =>
+        counts.Split(',').Any(count =>
+        {
+            if (count.EndsWith('+'))
+                return actual >= int.Parse(count.AsSpan(0, count.Length - 1), System.Globalization.CultureInfo.InvariantCulture);
+            var bounds = count.Split('-');
+            var min = int.Parse(bounds[0], System.Globalization.CultureInfo.InvariantCulture);
+            var max = bounds.Length == 1 ? min : int.Parse(bounds[1], System.Globalization.CultureInfo.InvariantCulture);
+            return actual >= min && actual <= max;
+        });
+
+    private static int Line(SyntaxNode node) => node.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+
+    private static string FindSourceRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+            if (Directory.Exists(Path.Combine(dir.FullName, "src", "Eve.Host")))
+                return dir.FullName;
+        throw new InvalidOperationException("Run the notification contract test from the source checkout.");
+    }
+}

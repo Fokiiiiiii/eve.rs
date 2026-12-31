@@ -587,7 +587,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
     }
 
     [PgFact]
-    public async Task Rent_and_unrent_refresh_the_corporation_bill_list_after_the_rpc_response()
+    public async Task Rent_and_unrent_refresh_the_bill_list_and_only_rent_delivers_the_bill()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
         var actor = await SeedPilotAsync("Bill Refresh Director", Outsider);
@@ -604,11 +604,19 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         Assert.Single(sink.Packets, IsBillReceived);
         Assert.Equal(1L, await ScalarAsync<long>(
             $"SELECT count(*) FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rent_bills WHERE corporation_id = $1 AND status = 0", Outsider));
+        var issued = await WaitForInboxAsync(source, actor, 10);
+        Assert.Equal(Corporation, issued["senderID"]!.GetValue<long>());
+        Assert.Equal(Outsider, issued["data"]!["debtorID"]!.GetValue<long>());
+        Assert.Equal(StructureId, issued["data"]!["externalID2"]!.GetValue<long>());
+        Assert.Equal(26, issued["data"]!["externalID"]!.GetValue<int>());
+        Assert.Equal("long", issued["data"]!["dueDate"]!["type"]!.GetValue<string>());
 
         await offices.CallAsync(Call(session, "UnrentOffice", 2));
         Assert.Single(sink.Packets, IsBillReceived);
         session.RunAfterResponse();
         Assert.Equal(2, sink.Packets.Count(IsBillReceived));
+        Assert.Equal(issued["notificationID"]!.GetValue<long>(),
+            (await WaitForInboxAsync(source, actor, 10))["notificationID"]!.GetValue<long>());
         Assert.Equal(1L, await ScalarAsync<long>(
             $"SELECT count(*) FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rent_bills WHERE corporation_id = $1 AND status = 2", Outsider));
         await host.ShutdownAsync();
@@ -667,6 +675,8 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         var restarted = await HostComposition.BuildAsync(Settings());
         Assert.True(await WaitForAsync(async () => !await OfficeActiveAsync(Outsider), TimeSpan.FromSeconds(60)));
         var moved = await WaitForInboxAsync(source, renter, 190);
+        var issued = await WaitForInboxAsync(source, renter, 10);
+        Assert.Null(issued["data"]!["outcome"]);
         Assert.Equal(Corporation, moved["senderID"]!.GetValue<long>());
         Assert.Equal(StructureId, moved["data"]!["structureID"]!.GetValue<long>());
         Assert.True(moved["data"]!["isCorpOwned"]!.GetValue<bool>());

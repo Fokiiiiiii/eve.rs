@@ -182,25 +182,15 @@ public class NotificationMgrServiceTests
     }
 
     [Fact]
-    public async Task New_mail_data_uses_a_keyval_message_and_exact_filetime()
+    public async Task Old_server_mail_toasts_are_hidden_without_mutating_the_inbox()
     {
         var source = new Mailbox { Box = JsonNode.Parse("""
-            {"byID":{"1":{"typeID":1004,"created":"134000000000000123","data":{
-              "senderName":"Pilot","subject":"Orders","msg":{"messageID":10,"senderID":-1,
-              "sentDate":"134000000000000121","toCharacterIDs":[900001,"900002",0,-1,3.8],
-              "toListID":0,"toCorpOrAllianceID":980001,"statusMask":-2,"labelMask":3.9,
-              "read":true,"trashed":1,"forwarded":false}}}}}
+            {"byID":{"1":{"typeID":1004,"created":"134000000000000123"},"2":{"typeID":253}}}
             """)!.AsObject() };
+        var before = source.Box.ToJsonString();
         var row = Assert.Single(Assert.IsType<PyList>(await Service(source).CallAsync(Call("GetAllNotifications"))).Items);
-        var data = Assert.IsType<PyDict>(Field(row, "data"));
-        var msg = Value(data, "msg");
-        var expected = Py.KeyVal(("messageID", new PyInt(10)), ("senderID", new PyInt(-1)),
-            ("senderName", new PyStr("Pilot")), ("sentDate", new PyLong(Created - 2)),
-            ("toCharacterIDs", new PyList([new PyInt(900001), new PyInt(900002), new PyInt(3)])),
-            ("toListID", PyNone.Instance), ("toCorpOrAllianceID", new PyInt(980001)),
-            ("subject", new PyStr("Orders")), ("statusMask", new PyInt(0)), ("labelMask", new PyInt(3)),
-            ("read", PyValue.Of(true)), ("trashed", PyValue.Of(false)), ("replied", PyValue.Of(false)), ("forwarded", PyValue.Of(false)));
-        Assert.Equal(MarshalCodec.Encode(expected), MarshalCodec.Encode(msg));
+        Assert.Equal(new PyInt(253), Field(row, "typeID"));
+        Assert.Equal(before, source.Box.ToJsonString());
     }
 
     [Fact]

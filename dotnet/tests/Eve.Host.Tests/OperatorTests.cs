@@ -217,12 +217,20 @@ public sealed class OperatorTests
             sessions.Add(player);
             player.AttributesChanged += lifecycle.OnSessionChanged;
             player.ChangeLocally(("charid", new PyInt(42)));
-            Assert.Equal(2, sink.Packets.Count);
+            Assert.Equal(["OnClusterShutdownInitiated"], sink.Packets.Select(NoticeName));
             now = 3_600_000;
             Assert.Equal(1, await scheduler.RunDueAsync());
-            Assert.Equal(4, sink.Packets.Count);
+            Assert.Equal(["OnClusterShutdownInitiated", "OnClusterShutdownInitiated"], sink.Packets.Select(NoticeName));
             await lifecycle.ScheduleAsync(null, default);
-            Assert.Equal(6, sink.Packets.Count);
+            Assert.Equal(["OnClusterShutdownInitiated", "OnClusterShutdownInitiated", "OnClusterShutdownCancelled"],
+                sink.Packets.Select(NoticeName));
+
+            static string NoticeName(PyValue packet)
+            {
+                var state = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(packet).Args);
+                var address = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(state.Items[2]).Args);
+                return Assert.IsType<PyStr>(address.Items[1]).Value;
+            }
             now = plan.When;
             Assert.Equal(0, await scheduler.RunDueAsync());
             Assert.False(lifecycle.Exit.IsCompleted);

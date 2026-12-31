@@ -318,7 +318,7 @@ public sealed class PersistenceMailSendHostAdapter(
         }
     }
 
-    /// <summary>Persists the corporation mail and its standard new-mail notifications; retries reuse both records.</summary>
+    /// <summary>Persists the corporation mail and tells each newly delivered recipient after the mailbox is saved.</summary>
     public async Task<long> SendCharacterBiomassMailAsync(
         long characterId,
         string characterName,
@@ -390,6 +390,7 @@ public sealed class PersistenceMailSendHostAdapter(
                 RequireWrite("mail", $"/messages/{Key(messageId)}", message);
             }
 
+            var delivered = new List<long>();
             foreach (var recipientId in recipients)
             {
                 var statusKey = Key(messageId);
@@ -401,6 +402,7 @@ public sealed class PersistenceMailSendHostAdapter(
                         ["statusMask"] = 0,
                         ["labelMask"] = 1 | 4,
                     });
+                    delivered.Add(recipientId);
                 }
                 else if ((Number(status["labelMask"]) & (1 | 4)) != (1 | 4))
                 {
@@ -426,74 +428,11 @@ public sealed class PersistenceMailSendHostAdapter(
                     (Number(savedStatus["labelMask"]) & (1 | 4)) == (1 | 4));
             }, cancellationToken);
 
-            await flushTableAsync("notifications", cancellationToken);
-            var notificationState = await readPersistedTableAsync("notifications", cancellationToken);
-            var boxes = notificationState["boxes"] as JsonObject ?? new JsonObject();
-            var notificationIds = new Dictionary<long, long>();
-            var createdFiletimes = new Dictionary<long, long>();
-            foreach (var recipientId in recipients)
-            {
-                var rows = (boxes[Key(recipientId)] as JsonObject)?["byID"] as JsonObject;
-                var notificationKey = $"{operationKey}:recipient:{recipientId}";
-                var priorNotification = rows?.FirstOrDefault(pair => pair.Value is JsonObject candidate &&
-                    string.Equals(Text(candidate["idempotencyKey"]), notificationKey, StringComparison.Ordinal));
-                if (priorNotification is { Value: JsonObject saved })
-                {
-                    if (Number(saved["typeID"]) != 1004 || Number(saved["senderID"]) != corporationId ||
-                        Number(saved["receiverID"]) != recipientId)
-                        throw new InvalidOperationException($"Biomass mail notification {notificationKey} has different terms.");
-                    continue;
-                }
-
-                var notificationId = await nextNotificationIdAsync(cancellationToken);
-                var created = sentFiletime;
-                var notificationMessage = (JsonObject)message.DeepClone();
-                var notification = new JsonObject
-                {
-                    ["notificationID"] = notificationId,
-                    ["typeID"] = 1004,
-                    ["senderID"] = corporationId,
-                    ["receiverID"] = recipientId,
-                    ["processed"] = false,
-                    ["created"] = created,
-                    ["data"] = new JsonObject
-                    {
-                        ["senderName"] = corporationName,
-                        ["subject"] = title,
-                        ["msg"] = notificationMessage,
-                    },
-                    ["idempotencyKey"] = notificationKey,
-                };
-                RequireWrite("notifications", $"/boxes/{Key(recipientId)}/byID/{Key(notificationId)}", notification);
-                notificationIds[recipientId] = notificationId;
-                createdFiletimes[recipientId] = created;
-            }
-
-            if (notificationIds.Count > 0)
-            {
-                await FlushUntilVisibleAsync("notifications", persisted =>
-                {
-                    var persistedBoxes = persisted["boxes"] as JsonObject;
-                    return notificationIds.All(pair =>
-                        (persistedBoxes?[Key(pair.Key)] as JsonObject)?["byID"] is JsonObject rows &&
-                        rows[Key(pair.Value)] is JsonObject saved &&
-                        Number(saved["typeID"]) == 1004 && Number(saved["receiverID"]) == pair.Key &&
-                        string.Equals(Text(saved["idempotencyKey"]), $"{operationKey}:recipient:{pair.Key}", StringComparison.Ordinal));
-                }, cancellationToken);
-
-                foreach (var (recipientId, notificationId) in notificationIds)
-                {
-                    var data = NotificationData(corporationId, corporationName, title, message, sentFiletime);
-                    sendNotification(recipientId,
-                    [
-                        Py.Number(notificationId),
-                        new Eve.Marshal.PyInt(1004),
-                        Py.Number(corporationId),
-                        Py.FileTimeLong(createdFiletimes[recipientId]),
-                        data,
-                    ]);
-                }
-            }
+            var payload = MailSentNotification.Build(
+                new MailSendRequest(corporationId, recipients, null, [corporationId], title, body, null, null, SaveSenderCopy: false),
+                messageId, sentFiletime, 0);
+            foreach (var recipientId in delivered)
+                sendServerMail?.Invoke(recipientId, payload);
 
             return messageId;
         }
@@ -579,39 +518,9 @@ public sealed class PersistenceMailSendHostAdapter(
                 Number(savedStatus["statusMask"]) == 0 &&
                 Number(savedStatus["labelMask"]) == 1, cancellationToken);
 
-            var notificationId = await nextNotificationIdAsync(cancellationToken);
-            var notification = new JsonObject
-            {
-                ["notificationID"] = notificationId,
-                ["typeID"] = 1004,
-                ["senderID"] = senderId,
-                ["receiverID"] = recipientCharacterId,
-                ["processed"] = false,
-                ["created"] = sentFiletime,
-                ["data"] = new JsonObject
-                {
-                    ["senderName"] = senderName,
-                    ["subject"] = title,
-                    ["msg"] = (JsonObject)message.DeepClone(),
-                },
-            };
-            RequireWrite("notifications", $"/boxes/{Key(recipientCharacterId)}/byID/{Key(notificationId)}", notification);
-            await FlushUntilVisibleAsync("notifications", persisted =>
-                persisted["boxes"] is JsonObject boxes &&
-                boxes[Key(recipientCharacterId)] is JsonObject recipientBox &&
-                recipientBox["byID"] is JsonObject records &&
-                records[Key(notificationId)] is JsonObject saved &&
-                Number(saved["typeID"]) == 1004 &&
-                Number(saved["receiverID"]) == recipientCharacterId, cancellationToken);
-
-            sendNotification(recipientCharacterId,
-            [
-                Py.Number(notificationId),
-                new Eve.Marshal.PyInt(1004),
-                Py.Number(senderId),
-                Py.FileTimeLong(sentFiletime),
-                NotificationData(senderId, senderName, title, message, sentFiletime),
-            ]);
+            sendServerMail?.Invoke(recipientCharacterId, MailSentNotification.Build(
+                new MailSendRequest(senderId, [recipientCharacterId], null, null, title, body, null, null, SaveSenderCopy: false),
+                messageId, sentFiletime, 0));
             return messageId;
         }
         finally
@@ -843,39 +752,4 @@ public sealed class PersistenceMailSendHostAdapter(
 
     private static JsonNode? OptionalLong(long? value) => value is { } id ? JsonValue.Create(id) : null;
 
-    private static Eve.Marshal.PyValue NotificationData(
-        long senderId,
-        string senderName,
-        string subject,
-        JsonObject message,
-        long sentFiletime)
-    {
-        var messageView = Py.KeyVal(
-            ("messageID", Py.Number(Number(message["messageID"]))),
-            ("senderID", Py.Number(senderId)),
-            ("senderName", new Eve.Marshal.PyStr(senderName)),
-            ("sentDate", Py.FileTimeLong(sentFiletime)),
-            ("toCharacterIDs", new Eve.Marshal.PyList(
-                ((JsonArray)message["toCharacterIDs"]!).Select(value => Py.Number(Number(value))).ToArray())),
-            ("toListID", message["toListID"] is null ? Eve.Marshal.PyNone.Instance : Py.Number(Number(message["toListID"]))),
-            ("toCorpOrAllianceID", CorporationOrAllianceIds(message["toCorpOrAllianceID"])),
-            ("subject", new Eve.Marshal.PyStr(subject)),
-            ("statusMask", new Eve.Marshal.PyInt(0)),
-            ("labelMask", new Eve.Marshal.PyInt(0)),
-            ("read", Eve.Marshal.PyBool.False),
-            ("trashed", Eve.Marshal.PyBool.False),
-            ("replied", Eve.Marshal.PyBool.False),
-            ("forwarded", Eve.Marshal.PyBool.False));
-        return Py.Dict(
-            ("senderName", new Eve.Marshal.PyStr(senderName)),
-            ("subject", new Eve.Marshal.PyStr(subject)),
-            ("msg", messageView));
-    }
-
-    private static Eve.Marshal.PyValue CorporationOrAllianceIds(JsonNode? value) => value switch
-    {
-        null => Eve.Marshal.PyNone.Instance,
-        JsonArray ids => new Eve.Marshal.PyList(ids.Select(id => Py.Number(Number(id))).ToArray()),
-        _ => new Eve.Marshal.PyList([Py.Number(Number(value))]),
-    };
 }

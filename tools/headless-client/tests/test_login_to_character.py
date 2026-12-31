@@ -368,12 +368,11 @@ def test_new_account_enters_a_new_character_with_named_arguments():
         notifications = client.call("notificationMgr", "GetAllNotifications")
         notification_types = notification_type_ids(notifications)
         if REFERENCE:
-            # EveJS retains its CRowset shape but has no welcome-mail notification for this new character.
             assert isinstance(notifications, m.ObjectEx)
-            assert notification_types == []
         else:
             assert isinstance(notifications, m.List)
-            assert notification_types == [1004]
+        # The client derives its login mail summary from SyncMail.
+        assert notification_types == []
 
 OMEGA_END_FILETIME = 157469184000000000  # 2100-01-01T00:00:00Z: the end time every new account is written with
 

@@ -13,13 +13,7 @@ using Npgsql;
 
 namespace Eve.Host;
 
-/// <summary>
-
-/// renews the office; an unpaid one (auto-pay off, or short of funds) gives the office up: the corporation's items at the structure go to asset safety and the office
-
-/// does: its items go to the Impounded location and the office ends. The corporation hears of the due rent and of the eviction by a notification (type 10, group
-
-/// </summary>
+/// <summary>Settles office rent and handles overdue leases. Rent bills are announced when issued.</summary>
 internal sealed class StructureOfficeRentDue(
     NpgsqlDataSource source,
     CorporationOfficeStore offices,
@@ -33,7 +27,6 @@ internal sealed class StructureOfficeRentDue(
     CharacterSessions? characterSessions = null)
 {
     public const string JobKind = "office.rent_due";
-    internal const string RentUnpaidTopic = "office.rent_unpaid";
     internal const string StationOfficeExpiredTopic = "office.station_lease_expired";
     private const int RentalBillTypeId = 2;
     private const int BillNotificationTypeId = 10;
@@ -139,8 +132,6 @@ internal sealed class StructureOfficeRentDue(
         else if (await structures.MoveOfficeToSafetyAsync(connection, transaction, site, bill.CorporationId, cancellationToken))
         {
             cancelledBill = await offices.UnrentAsync(connection, transaction, office, now, cancellationToken);
-            await events.PublishInTransactionAsync(connection, transaction, RentUnpaidTopic, open,
-                $"office:{officeId}", cancellationToken);
             evicted = true;
         }
         else
@@ -189,39 +180,33 @@ internal sealed class StructureOfficeRentDue(
         }
     }
 
-    internal static JsonObject BillData(CorporationOfficeRentBill bill, long creditor) => new()
+    private async Task NotifyIssuedAsync(EventContext context, CancellationToken cancellationToken)
     {
-        ["officeID"] = bill.OfficeId,
-        ["stationID"] = bill.StationId,
-        ["billID"] = bill.BillId,
-        ["billTypeID"] = RentalBillTypeId,
-        ["creditorID"] = creditor,
-        ["debtorID"] = bill.CorporationId,
-        ["amount"] = (double)bill.AmountIsk,
-        ["interest"] = 0,
-        ["externalID"] = CorporationOfficeNotifications.OfficeTypeId,
-        ["externalID2"] = bill.StationId,
-        ["dueDate"] = FiletimeLong(Py.FileTimeFromUnixMs(bill.DueAtMs)),
-        ["dueDateTime"] = FiletimeLong(Py.FileTimeFromUnixMs(bill.DueAtMs)),
-    };
-
-    /// <summary>
-    /// Delivers the committed eviction notice to the corporation's members. The mailbox writes and subscriber cursor share a transaction.
-    /// </summary>
-    private async Task NotifyAsync(CorporationOfficeRentBill bill, EventContext context, CancellationToken cancellationToken)
-    {
+        var bill = context.Event.Payload<CorporationOfficeRentBill>()!;
+        if (bill.CreditorId is not { } creditor) return;
         var recipients = (await characters.ForCorporationAsync(bill.CorporationId, cancellationToken))
-            .Select(character => character.Id)
-            .Distinct()
-            .ToArray();
-        if (recipients.Length == 0 || bill.CreditorId is not { } creditor) return;
-        foreach (var (outcome, text) in new[] { ("rent-due", "unpaid"), ("evicted", "evicted") })
+            .Select(character => character.Id);
+        var atStructure = await structures.ReadAsync(bill.StationId, cancellationToken) is not null;
+        await mailbox.WriteNotificationsAsync(creditor, BillNotificationTypeId, BillsNotificationGroupId, recipients,
+            $"office-rent:{bill.OfficeId}:issued:{bill.BillId}", BillData(bill, creditor, atStructure), cancellationToken, context);
+    }
+
+    internal static JsonObject BillData(CorporationOfficeRentBill bill, long creditor, bool atStructure)
+    {
+        var dueDate = Py.FileTimeFromUnixMs(bill.DueAtMs);
+        return new JsonObject
         {
-            var data = BillData(bill, creditor);
-            data["outcome"] = text;
-            await mailbox.WriteNotificationsAsync(creditor, BillNotificationTypeId, BillsNotificationGroupId, recipients,
-                $"office-rent:{bill.OfficeId}:{outcome}:{bill.BillId}", data, cancellationToken, context);
-        }
+            ["billID"] = bill.BillId,
+            ["billTypeID"] = RentalBillTypeId,
+            ["debtorID"] = bill.CorporationId,
+            ["creditorID"] = creditor,
+            ["amount"] = (double)bill.AmountIsk,
+            ["externalID"] = atStructure ? CorporationOfficeStore.OfficeFolderTypeId : CorporationOfficeNotifications.OfficeTypeId,
+            ["externalID2"] = bill.StationId,
+            ["currentDate"] = FiletimeLong(Py.FileTimeFromUnixMs(bill.IssuedAtMs)),
+            ["dueDate"] = FiletimeLong(dueDate),
+            ["dueDateTime"] = FiletimeLong(dueDate),
+        };
     }
 
     /// <summary>
@@ -230,8 +215,8 @@ internal sealed class StructureOfficeRentDue(
     /// </summary>
     public void SubscribeClosures()
     {
-        events.Subscribe("office.rent-unpaid-notices", [RentUnpaidTopic], (context, token) =>
-            NotifyAsync(context.Event.Payload<CorporationOfficeRentBill>()!, context, token), StartAt.Beginning);
+        // Keep the durable subscriber identity used by existing databases.
+        events.Subscribe("office.rent-unpaid-notices", [CorporationOfficeStore.RentBillIssuedTopic], NotifyIssuedAsync, StartAt.Beginning);
 
         events.Subscribe("office.station-lease-expiration-inbox", [StationOfficeExpiredTopic], async (context, token) =>
         {

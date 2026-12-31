@@ -73,6 +73,78 @@ public sealed partial class CharacterHostTests
         Assert.Equal(1, writes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Welcome_and_biomass_mail_refresh_the_mailbox_without_a_server_toast(bool biomass)
+    {
+        const long sender = 1_000_001;
+        const long recipient = 43;
+        var cache = new JsonObject();
+        var persisted = new JsonObject();
+        var delivered = new List<(long Recipient, PyValue[] Payload)>();
+        var adapter = new PersistenceMailSendHostAdapter(
+            table =>
+            {
+                Assert.Equal("mail", table);
+                return cache;
+            },
+            (table, path, data) =>
+            {
+                Assert.Equal("mail", table);
+                var parts = path!.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                var parent = cache;
+                foreach (var key in parts[..^1])
+                {
+                    if (parent[key] is null)
+                        parent[key] = new JsonObject();
+                    parent = Assert.IsType<JsonObject>(parent[key]);
+                }
+                parent[parts[^1]] = data!.DeepClone();
+                return new Eve.GameStore.WriteResult(true, null);
+            },
+            (table, _) =>
+            {
+                Assert.Equal("mail", table);
+                persisted = (JsonObject)cache.DeepClone();
+                return Task.FromResult(1);
+            },
+            (table, _) =>
+            {
+                Assert.Equal("mail", table);
+                return Task.FromResult(persisted);
+            },
+            (_, _, _) => throw new NotSupportedException(),
+            () => 1_800_000_000_000,
+            (_, _) => throw new InvalidOperationException("New mail popups are created by the client."),
+            _ => throw new InvalidOperationException("New mail does not allocate a notification ID."),
+            sendServerMail: (owner, payload) =>
+            {
+                var id = Assert.IsType<PyLong>(payload[0]).Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                Assert.NotNull(persisted["mailboxes"]?["43"]?["statuses"]?[id]);
+                delivered.Add((owner, payload));
+            });
+
+        async Task<long?> SendAsync() => biomass
+            ? await adapter.SendCharacterBiomassMailAsync(42, "Pilot", sender, "Corporation", [recipient, 42, recipient], default)
+            : await adapter.SendWelcomeMailAsync(sender, "Corporation", recipient, "Pilot", default);
+
+        var messageId = await SendAsync();
+        Assert.True(messageId > 0);
+        Assert.Equal(messageId, await SendAsync());
+        var (owner, args) = Assert.Single(delivered);
+        Assert.Equal(recipient, owner);
+        Assert.Equal(8, args.Length);
+        Assert.Equal(new PyLong(messageId!.Value), args[0]);
+        Assert.Equal(new PyLong(sender), args[1]);
+        Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(1_800_000_000_000)), args[2]);
+        Assert.Equal(new PyLong(recipient), Assert.Single(Assert.IsType<PyList>(args[3]).Items));
+        Assert.IsType<PyNone>(args[4]);
+        Assert.Equal(biomass ? (PyValue)new PyLong(sender) : PyNone.Instance, args[5]);
+        Assert.Equal(new PyStr(biomass ? "Pilot has permanently died" : "Welcome to New Eden"), args[6]);
+        Assert.Equal(new PyLong(0), args[7]);
+    }
+
     [PgFact]
     public async Task Mail_contact_cost_requires_approval_and_the_unread_count_survives_relog()
     {

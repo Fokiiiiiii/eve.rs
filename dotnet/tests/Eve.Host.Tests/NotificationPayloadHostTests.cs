@@ -120,18 +120,21 @@ public sealed class NotificationPayloadHostTests
         Assert.Equal(new PyLong(FileTime), Field(wire, new PyStr("dueDateTime")));
     }
 
-    [Fact]
-    public async Task Office_rent_identifies_the_rental_and_both_owners_on_the_wire()
+    [Theory]
+    [InlineData(false, 27)]
+    [InlineData(true, 26)]
+    public async Task Office_rent_identifies_the_rental_and_both_owners_on_the_wire(bool atStructure, int externalType)
     {
         var bill = new Eve.Corporations.CorporationOfficeRentBill(71, 81, RecipientId, 60_000_001,
             12345.67m, ClockMs, ClockMs + 123, 0, CreditorId: SenderId);
-        var data = StructureOfficeRentDue.BillData(bill, SenderId);
+        var data = StructureOfficeRentDue.BillData(bill, SenderId, atStructure);
         var wire = await ReadDataAsync(Box(10, data));
 
         Assert.Equal(new PyInt(2), Field(wire, new PyStr("billTypeID")));
         Assert.Equal(new PyInt(SenderId), Field(wire, new PyStr("creditorID")));
         Assert.Equal(new PyInt(RecipientId), Field(wire, new PyStr("debtorID")));
-        Assert.Equal(new PyInt(27), Field(wire, new PyStr("externalID")));
+        Assert.Equal(new PyInt(externalType), Field(wire, new PyStr("externalID")));
+        Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(ClockMs)), Field(wire, new PyStr("currentDate")));
         Assert.Equal(new PyInt(bill.StationId), Field(wire, new PyStr("externalID2")));
         Assert.Equal(new PyReal(12345.67), Field(wire, new PyStr("amount")));
         Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(bill.DueAtMs)), Field(wire, new PyStr("dueDate")));

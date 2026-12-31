@@ -306,7 +306,31 @@ impl Scene {
         out
     }
 
-    /// The drones of a pilot that has left the scene (docked, jumped, gone offline or been destroyed) are let go: they are taken out of the scene and the host is told of each.
+    pub(crate) fn suppress_drone_bandwidth(&mut self, controller: SessionId, now: i64) -> Vec<Out> {
+        let Some(pilot) = self.pilots.get_mut(&controller) else { return Vec::new() };
+        if std::mem::replace(&mut pilot.drone_bandwidth_suppressed, true) {
+            return Vec::new();
+        }
+        self.abandon_controlled_drones(controller, now)
+    }
+
+    pub(crate) fn abandon_controlled_drones(&mut self, controller: SessionId, now: i64) -> Vec<Out> {
+        let drones: Vec<_> = self
+            .drones
+            .keys()
+            .copied()
+            .filter(|&drone| self.controller_of_drone(drone) == Some(controller) && !self.is_fighter(drone))
+            .collect();
+        let mut out = Vec::new();
+        for drone in drones {
+            if !self.scoop_pending(drone) {
+                out.extend(self.abandon(drone, now));
+            }
+        }
+        out
+    }
+
+    /// Drones stay in space when their pilot docks or jumps. The host is told that control ended.
     ///
     /// When the pilot disconnects (`logoff_at`: ship position and radius), including during combat logoff, a squadron within
     /// fighter recovery distance lands in its tube as `attemptFighterTubeRecovery` does on disconnect, and a drone within

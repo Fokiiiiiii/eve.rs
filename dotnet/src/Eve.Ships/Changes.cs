@@ -76,6 +76,8 @@ public enum ShipRefusal
     CannotUnfitItem,
 
     NotEnoughBankCharges,
+
+    MaintenanceBayCargoRestricted,
 }
 
 public abstract record ShipOutcome;
@@ -88,6 +90,8 @@ public sealed record ShipRefused(
     ShipRefusal Reason, FitFailure? Fit = null, int ModuleTypeId = 0, int ShipTypeId = 0, string? Detail = null, double Available = 0, double Volume = 0,
     int GroupId = 0, int MaxGroupOnline = 0, double Used = 0, double CapacityAfter = 0) : ShipOutcome
 {
+    public int? DestinationHoldFlag { get; init; }
+
     /// <summary>The ship's live capacitor charge as a percentage when onlining was refused.</summary>
     public double CapacitorPercent { get; init; }
 

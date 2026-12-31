@@ -173,6 +173,7 @@ public sealed partial class CharacterShips
     private static bool CanAddToShipHold(int flag, TypeDef? type, bool singleton, long quantity)
     {
         if (!ShipHoldRules.TryGetValue(flag, out var rule)) return false;
+        if (flag == CargoFlag && singleton && type?.CategoryId == 6) return false;
         if ((flag is ShipMaintenanceBayFlag or FrigateEscapeBayFlag) && (!singleton || quantity != 1)) return false;
         if (rule.Categories is null && rule.Groups is null && rule.Types is null) return true;
         if (type is null) return false;
@@ -181,6 +182,10 @@ public sealed partial class CharacterShips
             return rule.BlockedGroups?.Contains(type.GroupId) != true;
         return rule.Groups?.Contains(type.GroupId) == true || rule.Types?.Contains(type.TypeId) == true;
     }
+
+    private static ShipRefused RefuseHoldItem(int flag, int itemTypeId, int shipTypeId) =>
+        new ShipRefused(flag == DroneBayFlag ? ShipRefusal.NotADrone : ShipRefusal.NotAllowedInHold,
+            ModuleTypeId: itemTypeId, ShipTypeId: shipTypeId) { DestinationHoldFlag = flag };
 
     private async Task<bool> ShipContentsAllowedInBayAsync(Item candidate, int flag, DogmaWorld world, long ownerId, CancellationToken cancellationToken)
     {
@@ -191,11 +196,18 @@ public sealed partial class CharacterShips
         if (flag == FrigateEscapeBayFlag && FittingRules.MissingSkill(world, ownerId, shipType) is not null)
             return false;
 
-        var cargo = (await items.InContainerAsync(candidate.Id, cancellationToken))
-            .Where(item => item.Flag == CargoFlag)
-            .ToArray();
-        await statics.EnsureTypesAsync(cargo.Select(item => item.TypeId), cancellationToken);
-        return cargo.All(item => statics.Type(item.TypeId) is { } type && IsAllowedMaintenanceBayCargo(type));
+        var contents = await items.InContainerAsync(candidate.Id, cancellationToken);
+        var typeIds = contents.Where(item => flag == ShipMaintenanceBayFlag || item.Flag == CargoFlag)
+            .Select(item => item.TypeId).Distinct().ToArray();
+        await statics.EnsureTypesAsync(typeIds, cancellationToken);
+        if (flag == FrigateEscapeBayFlag)
+            return typeIds.All(id => statics.Type(id) is { } type && IsAllowedMaintenanceBayCargo(type));
+
+        const int allowedInMaintenanceBay = 11;
+        foreach (var typeId in typeIds)
+            if (!await statics.TypeListNamesAsync(allowedInMaintenanceBay, typeId, cancellationToken))
+                return false;
+        return true;
     }
 
     private async Task<Item?> EscapeBayShipAsync(Item battleship, DogmaWorld pilotWorld, long ownerId, CancellationToken cancellationToken)

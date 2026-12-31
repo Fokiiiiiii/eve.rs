@@ -149,60 +149,7 @@ public sealed partial class DogmaIMService
         return ids.Length == 0 ? None : new PyList(ids);
     }
 
-    private PyValue ItemRow(Item item) => InventoryWire.PackedRow(DogmaInfo.RowOf(item, statics.Type(item.TypeId)));
-
-    /// <summary>What the client is told of a change of ammunition, event by event in the order the ship worked it out.</summary>
-    private void TellAmmo(ClientSession session, long characterId, ShipOutcome outcome)
-    {
-        if (outcome is Reloaded reloaded)
-        {
-            outcome = reloaded.Changed;
-        }
-        if (outcome is not AmmoChanged changed)
-        {
-            return;
-        }
-        var fileTime = Py.FileTimeFromUnixMs(nowUnixMs());
-        // a ship in space is told what moved in its hold as a batch for the ship (the reference's OnItemsChanged, with the hold named); docked clients use item changes
-        var inSpace = session.DockedLocationId is null;
-        var cargo = Py.Tuple(new PyStr("Ship"), InventoryWire.Id(changed.ShipId), new PyStr("ShipCargo"));
-        foreach (var e in changed.Events)
-        {
-            switch (e)
-            {
-                case ItemChanged when changed.ItemChangesAnnouncedExternally:
-                    break;
-                case ItemChanged item when inSpace:
-                    ShipNotifications.SendItemsChanged(session, item, i => DogmaInfo.RowOf(i, statics.Type(i.TypeId)), cargo, "charid");
-                    break;
-                case ItemChanged item:
-                    ShipNotifications.SendItemChange(session, item, i => DogmaInfo.RowOf(i, statics.Type(i.TypeId)));
-                    break;
-                case ChargeBeingLoaded loading:
-                    session.SendNotification("OnChargeBeingLoadedToModule", "charid", new PyList([.. loading.ModuleIds.Select(InventoryWire.Id)]), new PyInt(loading.ChargeTypeId), new PyInt(loading.ReloadMs));
-                    break;
-                case ChargeQuantityChanged quantity:
-                    DogmaWire.SendChargeQuantity(session, characterId, quantity, fileTime);
-                    break;
-                case ChargePrimed primed:
-                    DogmaWire.SendChargePrime(session, primed, fileTime);
-                    break;
-                case RepairPasteShortage:
-                    session.SendNotification("OnRemoteMessage", "clientID",
-                        new PyStr("NotEnoughRepairMaterialToFinishAllRepairs"), PyNone.Instance);
-                    break;
-                case ModuleAttributesChanged attributes:
-                    session.SendNotification(
-                        "OnModuleAttributeChanges", "clientID",
-                        new PyList([.. attributes.Changes.Select(c => ShipNotifications.AttributeChange(characterId, c.ItemId, c.AttributeId, fileTime, c.Old, c.New))]));
-                    break;
-                case FittingRefreshed refreshed:
-                    foreach (var module in refreshed.Modules)
-                    {
-                        session.SendNotification("OnItemChange", "clientID", ItemRow(module), new PyDict([]), None);
-                    }
-                    break;
-            }
-        }
-    }
+    private void TellAmmo(ClientSession session, long characterId, ShipOutcome outcome) =>
+        ShipNotifications.SendAmmo(session, characterId, outcome, item => DogmaInfo.RowOf(item, statics.Type(item.TypeId)),
+            Py.FileTimeFromUnixMs(nowUnixMs()));
 }

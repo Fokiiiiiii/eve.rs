@@ -2970,19 +2970,40 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         Assert.NotEqual(frigate, active);
         Assert.Equal(active, session.GetInt("shipid"));
         var creation = await Eve.Characters.CreationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source), rig.Station);
-        Assert.Equal(creation.Race((await rig.Characters.GetAsync(character))!.RaceId)!.ShipTypeId,
-            (await new PgItemStore(rig.Source, rig.InventorySchema).GetAsync(active))!.TypeId);
+        var race = creation.Race((await rig.Characters.GetAsync(character))!.RaceId)!;
         var activeItem = await new PgItemStore(rig.Source, rig.InventorySchema).GetAsync(active);
+        Assert.Equal(race.ShipTypeId, activeItem!.TypeId);
+        Assert.Equal(race.ShipName, activeItem.CustomName);
         Assert.Equal((character, rig.Station, ItemFlags.Hangar, true),
             (activeItem!.OwnerId, activeItem.LocationId, activeItem.Flag, activeItem.Singleton));
         var starterModules = await new PgItemStore(rig.Source, rig.InventorySchema).InLocationAsync(active, character);
         Assert.Equal(3, starterModules.Count);
-        Assert.Equal(new[] { "OnItemChange", "OnItemChange", "OnItemChange", "OnItemChange" },
-            Notifications(sink).Select(notification => notification.Name));
+        var notifications = Notifications(sink);
+        Assert.Equal(new[] { "OnItemChange", "OnItemChange", "OnItemChange", "OnItemChange", "OnPodOrCorvetteAssembly" },
+            notifications.Select(notification => notification.Name));
+        Assert.Equal([InventoryWire.Id(active), new PyInt(race.ShipTypeId)], notifications[^1].Args);
 
         var alreadyRookie = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             CreateNewbieShipAsync(active));
         Assert.Equal("AlreadyInNewbieShip", alreadyRookie.Error.UserErrorMessage);
+
+        var conditions = new Eve.Fitting.PgModuleStateStore(rig.Source, rig.FittingSchema);
+        var damagedModule = starterModules.First();
+        await conditions.SetShipConditionAsync(active, Eve.Fitting.ShipCondition.Full with { Damage = 0.2, Charge = 0.5 });
+        await conditions.SetModuleConditionsAsync(new Dictionary<long, Eve.Fitting.ModuleCondition>
+        {
+            [damagedModule.Id] = Eve.Fitting.ModuleCondition.Mended with { Damage = 0.5, Incapacitated = true },
+        });
+        await SetShipAsync(rig, character, frigate);
+        session.Set("shipid", new PyLong(frigate));
+        var previousNotifications = Notifications(sink).Count();
+        Assert.IsType<PyNone>(await CreateNewbieShipAsync(frigate));
+        Assert.Equal(active, session.GetInt("shipid"));
+        Assert.Equal(Eve.Fitting.ShipCondition.Full, await conditions.ShipConditionAsync(active));
+        var repaired = await conditions.ModuleConditionsAsync([damagedModule.Id]);
+        Assert.Equal(Eve.Fitting.ModuleCondition.Mended, repaired[damagedModule.Id]);
+        Assert.DoesNotContain(Notifications(sink).Skip(previousNotifications), notification =>
+            notification.Name == "OnPodOrCorvetteAssembly");
     }
 
     [PgFact]

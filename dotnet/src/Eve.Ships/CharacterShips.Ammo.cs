@@ -434,6 +434,38 @@ public sealed partial class CharacterShips
         return (charge, needed);
     }
 
+    // A direct inventory drop tops up one module from the selected stack and clamps the move to the slot's free capacity.
+    private async Task<Reloaded?> LoadFittedChargeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        ShipSnapshot snapshot, Item stack, TypeDef chargeType, int slot, long? quantity, CancellationToken cancellationToken)
+    {
+        if (snapshot.Fitted.FirstOrDefault(item => item.Flag == slot) is not { } module
+            || statics.Type(module.TypeId) is not { } moduleType
+            || AmmoRules.Capacity(statics, moduleType, chargeType) is not (> 0 and var capacity)
+            || !MeetsChargeSkills(snapshot, chargeType))
+            return null;
+
+        var charge = snapshot.ChargeOf(module);
+        if (charge is not null && charge.TypeId != stack.TypeId)
+            return null;
+        var work = new AmmoWork(items, statics, connection, transaction, snapshot, new() { [stack.Id] = stack },
+            stack.OwnerId, null, cancellationToken);
+        if (charge is not null)
+        {
+            if (await items.LockAndGetAsync(connection, transaction, charge.Id, cancellationToken) != charge)
+                return null;
+            if (charge.Quantity >= capacity || charge.Singleton)
+                return new Reloaded(new AmmoChanged(snapshot.Ship.Id, []), 0, charge.Id);
+        }
+
+        var before = StateOf(charge);
+        var moduleBefore = work.World.Attributes(module.Id);
+        var needed = Math.Min(capacity - before.Quantity, Math.Max(1, quantity ?? stack.Quantity));
+        (charge, _) = await TakeRoundsAsync(work, module, charge, stack.TypeId, snapshot.Character.Id,
+            snapshot.Ship.Id, needed, [stack]);
+        TellTransition(work, module, before, StateOf(charge), charge, moduleBefore);
+        return new Reloaded(Finish(work), 0, charge?.Id ?? 0);
+    }
+
     /// <summary>
     /// <c>LoadAmmo(shipID, moduleIDs, chargeItemIDs, ammoLocationID)</c> of a docked ship: each module takes rounds of the kind asked for (that of the first stack named
     /// that is the character's, or what it holds already) from the stacks of the hangar or the cargo hold, up to what it holds; another kind goes back first.

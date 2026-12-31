@@ -199,6 +199,8 @@ impl Scene {
         pilot.targeting.pending.retain(|p| p.target != subject.id);
         pilot.targeting.locked.push(Locked { target: subject.id, sequence });
         let source_id = pilot.ship.spec.ship_id;
+        let suppress_drones = pilot.concord_target == Some(subject.id)
+            && self.profiles.drone_bandwidth_suppressors.contains(&pilot.ship.spec.type_id);
         let mut out = Vec::new();
         if subject.has_damage_state {
             out.extend(self.announce_damage_state(&subject, now));
@@ -209,6 +211,9 @@ impl Scene {
             && target_session != session
         {
             out.push(on_target(target_session, "otheradd", Some(source_id)));
+        }
+        if suppress_drones && let Some(target_session) = subject.session {
+            out.extend(self.suppress_drone_bandwidth(target_session, now));
         }
         out
     }

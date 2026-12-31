@@ -1609,7 +1609,7 @@ public class InvBrokerTests
     }
 
     [PgFact]
-    public async Task Customs_import_export_refuses_oversized_and_malformed_dictionaries_before_callback()
+    public async Task Customs_import_export_accepts_large_manifests_and_refuses_malformed_dictionaries()
     {
         await using var rig = await Rig.CreateAsync();
         var officeId = 1_200_040_491_241L;
@@ -1633,17 +1633,17 @@ public class InvBrokerTests
             Session = session,
         });
         var oid = Rig.OidOf(binding);
-        var tooMany = new PyDict([.. Enumerable.Range(1, 501).Select(index =>
+        var manifest = new PyDict([.. Enumerable.Range(1, 501).Select(index =>
             new KeyValuePair<PyValue, PyValue>(new PyLong(index), new PyLong(1)))]);
 
-        var limit = await Assert.ThrowsAsync<MachoWrappedException>(() => service.ImportExportWithPlanet(new ServiceCall
+        Assert.IsType<PyNone>(await service.ImportExportWithPlanet(new ServiceCall
         {
             Method = "ImportExportWithPlanet",
-            Args = [new PyLong(77), tooMany, new PyDict([]), new PyReal(0.1)],
+            Args = [new PyLong(77), manifest, new PyDict([]), new PyReal(0.1)],
             Session = session,
             BoundObjectId = oid,
-        }).AsTask());
-        Assert.Equal("INVENTORY_BULK_LIMIT_EXCEEDED", limit.Error.UserErrorMessage);
+        }));
+        Assert.Equal(1, customs.ImportCalls);
 
         var malformed = new PyDict([new(new PyLong(-1), new PyLong(-2))]);
         var invalid = await Assert.ThrowsAsync<MachoWrappedException>(() => service.ImportExportWithPlanet(new ServiceCall
@@ -1672,7 +1672,7 @@ public class InvBrokerTests
             BoundObjectId = oid,
         }).AsTask());
         Assert.Equal("INVENTORY_OPERATION_INVALID", wrongShape.Error.UserErrorMessage);
-        Assert.Equal(0, customs.ImportCalls);
+        Assert.Equal(1, customs.ImportCalls);
     }
 
     [PgFact]

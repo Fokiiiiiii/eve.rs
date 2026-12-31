@@ -498,14 +498,15 @@ public sealed partial class CharacterShips
         };
         if (toShip && !IsShipHoldFlag(destinationFlag))
             return new NothingHappened();
-        if (toShip && statics.Type(item.TypeId) is { } type
-            && !CanAddToShipHold(destinationFlag, type, item.Singleton, moving))
-            return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
-        if (toShip && statics.Type(item.TypeId) is null && destinationFlag != CargoFlag)
-            return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
+        var itemType = statics.Type(item.TypeId);
+        if (toShip && (itemType is null && destinationFlag != CargoFlag ||
+            !CanAddToShipHold(destinationFlag, itemType, item.Singleton, moving)))
+            return RefuseHoldItem(destinationFlag, item.TypeId, ship.TypeId);
         if (toShip && (destinationFlag is ShipMaintenanceBayFlag or FrigateEscapeBayFlag)
             && !await ShipContentsAllowedInBayAsync(item, destinationFlag, snapshot.World, characterId, cancellationToken))
-            return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
+            return destinationFlag == ShipMaintenanceBayFlag
+                ? new ShipRefused(ShipRefusal.MaintenanceBayCargoRestricted, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId)
+                : RefuseHoldItem(destinationFlag, item.TypeId, ship.TypeId);
 
         if (toShip)
         {
@@ -669,12 +670,14 @@ public sealed partial class CharacterShips
                     return nesting;
                 continue;
             }
-            if (statics.Type(item.TypeId) is not { } type && destinationFlag != CargoFlag)
-                return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
-            if (statics.Type(item.TypeId) is { } itemType
-                && (!CanAddToShipHold(destinationFlag, itemType, item.Singleton, MovingQuantity(item))
-                    || !await ShipContentsAllowedInBayAsync(item, destinationFlag, destination.World, owner, cancellationToken)))
-                return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
+            var itemType = statics.Type(item.TypeId);
+            if (itemType is null && destinationFlag != CargoFlag ||
+                !CanAddToShipHold(destinationFlag, itemType, item.Singleton, MovingQuantity(item)))
+                return RefuseHoldItem(destinationFlag, item.TypeId, ship.TypeId);
+            if (!await ShipContentsAllowedInBayAsync(item, destinationFlag, destination.World, owner, cancellationToken))
+                return destinationFlag == ShipMaintenanceBayFlag
+                    ? new ShipRefused(ShipRefusal.MaintenanceBayCargoRestricted, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId)
+                    : RefuseHoldItem(destinationFlag, item.TypeId, ship.TypeId);
         }
         // Capacity is checked once for the units that will actually move, before any stack is changed.
         var movingBatch = batch.Select(item => item with { Quantity = MovingQuantity(item) }).ToArray();

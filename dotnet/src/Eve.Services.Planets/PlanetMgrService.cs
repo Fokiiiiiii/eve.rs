@@ -140,6 +140,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         var body = await BodyAsync(planetId, call.Cancellation);
         var fields = new List<(string, PyValue)>
         {
+            ("planetID", new PyLong(planetId)),
             ("solarSystemID", new PyInt(body.SolarSystemId)),
             ("planetTypeID", new PyInt(body.TypeId)),
             ("radius", new PyReal(body.Radius)),
@@ -147,7 +148,11 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         };
         var owner = call.Session.CharacterId ?? 0;
         var colony = owner == 0 ? null : await SnapshotAsync(owner, planetId, call.Cancellation);
-        if (colony is not null) fields.AddRange(colony);
+        if (colony is not null)
+        {
+            fields.Add(("ownerID", new PyLong(owner)));
+            fields.AddRange(colony);
+        }
         return Py.KeyVal([.. fields]);
     }
 
@@ -189,14 +194,29 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     {
         var planetId = PlanetOf(call);
         var owner = call.Session.CharacterId ?? 0;
-        var pinId = Integral(call.Arg(0)) ?? 0;
+        var requestedPin = call.Arg(0);
+        var temporary = TemporaryId(requestedPin) is (1, > 0);
+        var pinId = Integral(requestedPin) ?? 0;
         var resourceType = (int)(Integral(call.Arg(1)) ?? 0);
-        var pins = await store.ReadProgramPinsAsync(owner, planetId, pinId, resourceType, call.Cancellation)
-            ?? throw MachoErrors.ThrowUserError("CannotManagePlanetWithoutCommandCenter");
+        var pins = await store.ReadProgramPinsAsync(owner, planetId, pinId, resourceType, call.Cancellation);
         var heads = ReadHeads(call.Arg(2));
         try
         {
-            var result = Colony.ProgramResult(catalog, field, planetId, pins, pinId, resourceType, heads, Number(call.Arg(3)));
+            if (temporary && owner > 0)
+            {
+                var body = await BodyAsync(planetId, call.Cancellation);
+                var ecu = catalog.TypesInGroup(PlanetGroups.Ecu)
+                    .FirstOrDefault(type => type.Attr(PlanetAttr.PlanetRestriction, -1) == body.TypeId);
+                // The client can preview a program before submitting the edit that creates its ECU.
+                if (ecu is not null)
+                    pins = [.. (pins ?? []), new Pin { Id = pinId, TypeId = ecu.TypeId, Kind = PinKind.Ecu, OwnerId = owner }];
+            }
+            if (pins is null)
+                throw MachoErrors.ThrowUserError("CannotManagePlanetWithoutCommandCenter");
+            var headRadius = Number(call.Arg(3));
+            if (!double.IsFinite(headRadius)) headRadius = PlanetRules.RadiusMin;
+            var result = Colony.ProgramResult(catalog, field, planetId, pins, pinId, resourceType, heads,
+                Math.Clamp(headRadius, PlanetRules.RadiusMin, PlanetRules.RadiusMax));
             return Py.Tuple(new PyInt(result.MaxValue), new PyLong(result.CycleTime), new PyInt(result.NumCycles));
         }
         catch (PlanetRefusal refusal)
@@ -236,12 +256,38 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         return Py.KeyVal(("data", new PyBytes(bytes)), ("numBands", new PyInt(bands)), ("proximity", proximity));
     }
 
+    [Method("GMGetLocalDistributionReport")]
+    public async ValueTask<PyValue> GMGetLocalDistributionReport(ServiceCall call)
+    {
+        RequireGameMaster(call);
+        if (call.Arg(1) is not PyTuple { Items.Count: 2 } point)
+            return PyNone.Instance;
+        var theta = Number(point.Items[0]);
+        var phi = Number(point.Items[1]);
+        if (!double.IsFinite(theta) || !double.IsFinite(phi))
+            return PyNone.Instance;
+
+        var planetId = PlanetOf(call);
+        var body = await BodyAsync(planetId, call.Cancellation);
+        var resourceTypes = PlanetSurvey.ResourcesOf(body.TypeId);
+        PyDict Map(Func<int, double> value) => new([.. resourceTypes.Select(type =>
+            new KeyValuePair<PyValue, PyValue>(new PyInt(type), new PyReal(value(type))))]);
+
+        // The resource field used by the survey has no separate depletion layer.
+        var distribution = Map(type => field.ValueAt(planetId, type, theta, phi));
+        return Py.Dict(
+            ("base", distribution),
+            ("quality", Map(type => PlanetSurvey.QualityOf(field, planetId, type))),
+            ("deplete", Map(_ => 0)),
+            ("raw", distribution),
+            ("final", distribution));
+    }
+
     [Method("GMGetCompleteResource")]
     public async ValueTask<PyValue> GMGetCompleteResource(ServiceCall call)
     {
         if (!GameMasterRoles.Has(call.Session, GameMasterRoles.Gml) ||
             call.BoundObjectParameters is not { } bound || Integral(bound) is not > 0 ||
-            JsSemantics.StringValue(call.Arg(1)) != "base" ||
             Integral(call.Arg(0)) is not { } type || type is <= 0 or > int.MaxValue)
             return PyNone.Instance;
 
@@ -338,14 +384,21 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var colony = owner == 0 ? null : await SnapshotAsync(owner, planetId, call.Cancellation);
         var duration = System.Diagnostics.Stopwatch.GetElapsedTime(started).Ticks;
-        var fields = colony ?? [("level", new PyInt(0)), ("currentSimTime", new PyLong(0)), ("pins", new PyList([]))];
-        return Py.Tuple(new PyLong(duration), Py.KeyVal([.. fields]));
+        var fields = colony ??
+        [
+            ("level", new PyInt(0)),
+            ("currentSimTime", new PyLong(Ticks())),
+            ("pins", new PyList([])),
+            ("links", new PyList([])),
+            ("routes", new PyList([])),
+        ];
+        return Py.Tuple(new PyLong(duration), Py.KeyVal([("ownerID", new PyLong(owner)), .. fields]));
     }
 
     private static void RequireGameMaster(ServiceCall call)
     {
         if (!GameMasterRoles.Has(call.Session, GameMasterRoles.Gml))
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("ROLE_GML is required")));
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This planet command requires a staff account.")));
     }
 
     /// <summary>UserAbandonPlanet: the colony goes; its pins' items go with it.</summary>

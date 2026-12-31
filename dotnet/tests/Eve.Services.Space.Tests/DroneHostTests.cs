@@ -27,7 +27,7 @@ public class DroneHostTests
     /// <summary>A pilot in space with a Hobgoblin I in the drone bay of its ship, and the Drones skill at level 1 unless <paramref name="skill"/> is 0.</summary>
     internal static async Task<Flying> FlyingWithADroneAsync(
         Rig rig, int skill = 1, bool withDroneDamageAmplifier = false, bool withDroneLinkAugmentor = false, int? droneTypeId = null, int? minerTypeId = null,
-        int? solarSystemId = null, string characterName = "Space Tester", int? mutatorTypeId = null, long sessionId = 1, int? shipTypeId = null, int droneQuantity = 1)
+        int? solarSystemId = null, string characterName = "Space Tester", int? mutatorTypeId = null, long sessionId = 1, int? shipTypeId = null, int droneQuantity = 1, bool trainDroneSkills = true)
     {
         var character = await rig.NewCharacterAsync(characterName, shipTypeId: shipTypeId ?? Rig.Cockroach);
         if (solarSystemId is { } system)
@@ -79,6 +79,22 @@ public class DroneHostTests
         var drone = mutatorTypeId is { } mutator
             ? await MutatedDroneAsync(rig, character.CharacterId, mutator)
             : (await rig.Ships.GrantAsync(character.CharacterId, droneTypeId ?? Hobgoblin, droneQuantity, singleton: false))!.Single().After;
+        if (trainDroneSkills)
+        {
+            await rig.Statics.EnsureTypesAsync([drone.TypeId], CancellationToken.None);
+            var type = rig.Statics.Type(drone.TypeId)!;
+            var trained = (await rig.Skills.ForCharacterAsync(character.CharacterId)).ToDictionary(entry => entry.TypeId, entry => entry.Level);
+            var requirements = Eve.Fitting.FittingRules.RequiredSkills(type)
+                .Where(requirement => requirement.Skill != DronesSkill && trained.GetValueOrDefault(requirement.Skill) < requirement.Level)
+                .Select(requirement => new CharacterSkill(requirement.Skill, requirement.Level, 0)).ToArray();
+            if (requirements.Length > 0)
+            {
+                await using var connection = await rig.Source.OpenConnectionAsync();
+                await using var transaction = await connection.BeginTransactionAsync();
+                await rig.Skills.GrantAsync(connection, transaction, character.CharacterId, requirements);
+                await transaction.CommitAsync();
+            }
+        }
         Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(character.CharacterId, drone.Id, Rig.Station, character.ShipId, CharacterShips.DroneBayFlag, null));
         var session = await rig.SessionAsync(character, sessionId);
         var oid = await rig.BindShipAsync(session);
@@ -325,7 +341,7 @@ public class DroneHostTests
     }
 
     [PgFact]
-    public async Task ScoopDrone_returns_a_reconnected_drone_to_its_owners_bay()
+    public async Task A_reconnected_drone_returns_to_its_owners_bay_through_the_return_order()
     {
         await using var rig = await Rig.CreateAsync();
         var flying = await FlyingWithADroneAsync(rig);
@@ -334,15 +350,21 @@ public class DroneHostTests
         rig.Sim.Say(new SimDroneReleased((ulong)flying.Session.SessionId, flying.Drone, [0, 0, 0]));
         rig.Sim.DroneAnswer = (sessionId, command, _, droneIds) =>
         {
-            if (command == SimDroneCommands.Scoop)
+            if (command == SimDroneCommands.ReturnBay)
                 rig.Sim.Say(new SimDroneScooped(sessionId, Assert.Single(droneIds), SimCondition.Full));
             return new CommandReply(true, 0, null) { Drones = [.. droneIds.Select(id => new SimDroneResult(id, ""))] };
         };
 
         var reconnect = await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity, ids);
         Assert.Empty(Assert.IsType<PyDict>(reconnect).Entries);
-        var result = await rig.ShipCallAsync(flying.Session, "ScoopDrone", flying.Ship, ids);
+        var scoop = await rig.ShipCallAsync(flying.Session, "ScoopDrone", flying.Ship, ids);
+        Assert.Equal("That drone cannot currently be scooped into the drone bay.", Assert.Single(Refusals(scoop)));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimDroneCommand>(), order => order.Command == SimDroneCommands.Scoop);
+
+        var result = await rig.EntityCallAsync(flying.Session, "CmdReturnBay", flying.Entity, ids);
         Assert.Empty(Assert.IsType<PyDict>(result).Entries);
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimDroneCommand>().Any(order =>
+            order.Command == SimDroneCommands.FinishScoop && order.TargetId == 1 && order.DroneIds.Contains(flying.Drone)));
         var stored = Assert.IsType<Item>(await rig.Items.GetAsync(flying.Drone));
         Assert.Equal((flying.Character, flying.Session.GetInt("shipid")!.Value, CharacterShips.DroneBayFlag),
             (stored.OwnerId, stored.LocationId, stored.Flag));
@@ -907,6 +929,25 @@ public class DroneHostTests
         var remote = Assert.IsType<SimAction.Remote>(effect.Action);
         Assert.Equal((5000.0, "ewTargetPaint"), (remote.Optimal, remote.Jam));
         Assert.Equal(4.0, Assert.IsType<SimRemote.Paint>(remote.What).Percent);
+    }
+
+    [PgFact]
+    public async Task A_drone_with_untrained_prerequisites_stays_in_the_bay()
+    {
+        const int techTwoDrone = 2456;
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithADroneAsync(rig, droneTypeId: techTwoDrone, trainDroneSkills: false);
+
+        var answer = Assert.IsType<PyDict>(await LaunchAsync(flying));
+        var outcomes = Assert.IsType<PyList>(Assert.Single(answer.Entries).Value);
+        var refusal = Assert.IsType<PyTuple>(Assert.Single(outcomes.Items));
+        Assert.Equal(new PyStr("SkillPrerequisitesForLaunching"), refusal.Items[0]);
+        var values = Assert.IsType<PyDict>(refusal.Items[1]);
+        Assert.Contains(values.Entries, entry => entry.Key == new PyStr("requiredSkills") &&
+            Assert.IsType<PyStr>(entry.Value).Value.Contains(" : Level ", StringComparison.Ordinal));
+        Assert.Contains(values.Entries, entry => entry.Key == new PyStr("skillCount") && entry.Value is PyInt { Value: > 0 });
+        Assert.Empty(rig.Sim.Heard.OfType<SimLaunchDrone>());
+        Assert.Equal(CharacterShips.DroneBayFlag, (await rig.Items.GetAsync(flying.Drone))!.Flag);
     }
 
     [PgFact]

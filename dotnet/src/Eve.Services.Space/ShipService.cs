@@ -44,16 +44,17 @@ public sealed partial class ShipService(
     }
 
     /// <summary>
-    /// <c>ResetDirtTimestamp(shipID)</c> on the bound ship (<c>cleanShipButton.py:29</c>): the caller's own ship is cleaned, its dirt timestamp becomes
-    /// now, and that timestamp is the answer the client gets back.
+    /// <c>ResetDirtTimestamp(shipID)</c> cleans the caller's ship selected in the fitting window (<c>cleanShipButton.py:29</c>).
     /// </summary>
     [Method("ResetDirtTimestamp")]
     public async ValueTask<PyValue> ResetDirtTimestamp(ServiceCall call)
     {
         if (shipDirts is null)
             throw new InvalidOperationException("The ship dirt provider is missing.");
-        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0 || call.Session.GetInt("shipid") != shipId)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Ship dirt cannot be reset in this session.")));
+        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0
+            || call.Session.CharacterId is not { } characterId || characterId <= 0 || ships is null
+            || await ships.ShipTypeOfAsync(characterId, shipId, call.Cancellation) is null)
+            return new PyLong(0);
         var now = CurrentFileTime();
         await shipDirts.SetAsync(shipId, now, call.Cancellation);
         return new PyLong(now);
@@ -397,14 +398,16 @@ public sealed partial class ShipService(
         return await space.UndockAsync(call.Session, call.BoundObjectId, call.Cancellation, call.Arg(1).Equals(PyBool.True), shipId);
     }
 
-    /// <summary><c>Board(shipID, currentShipID)</c>: selects an owned ship in the station hangar.</summary>
+    /// <summary><c>Board(shipID, currentShipID)</c>: boards from the ship the session currently controls.</summary>
     [Method("Board")]
     public async ValueTask<PyValue> Board(ServiceCall call)
     {
-        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0
-            || IdOf(call.Arg(1)) is not { } currentShipId || currentShipId <= 0)
+        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
-        return await space.BoardAsync(call.Session, shipId, currentShipId, call.Cancellation);
+        var currentShipId = call.Session.GetInt("shipid");
+        if (currentShipId is not > 0)
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        return await space.BoardAsync(call.Session, shipId, currentShipId.Value, call.Cancellation);
     }
 
     /// <summary>Activates a ship in the current dock, using the same state response as <c>Board</c>.</summary>
@@ -415,7 +418,7 @@ public sealed partial class ShipService(
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         if (space.IsInSpace(call.Session) || (call.Session.GetInt("stationid") ?? call.Session.GetInt("structureid")) is not > 0)
             throw MachoErrors.ThrowUserError("ShipNotInHangar");
-        var currentShipId = call.Arg(1) is PyNone ? call.Session.GetInt("shipid") : IdOf(call.Arg(1));
+        var currentShipId = call.Session.GetInt("shipid");
         if (currentShipId is not > 0)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         return space.BoardAsync(call.Session, shipId, currentShipId.Value, call.Cancellation);

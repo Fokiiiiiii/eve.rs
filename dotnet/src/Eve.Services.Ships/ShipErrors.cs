@@ -64,14 +64,52 @@ public static class ShipErrors
                 return MachoErrors.ThrowUserError("DeniedShipChanged");
             case ShipRefusal.NotEnoughCargoSpace:
             case ShipRefusal.NotEnoughFighterBaySpace:
-                return MachoErrors.ThrowUserError(refused.Reason.ToString(), ("available", Py.Number(refused.Available)), ("volume", Py.Number(refused.Volume)));
             case ShipRefusal.NotEnoughDroneBaySpace:
-                return MachoErrors.ThrowUserError("NotEnoughDroneBaySpace", ("type", new PyInt(refused.ModuleTypeId)), ("free", Py.Number(refused.Available)), ("required", Py.Number(refused.Volume)));
+                return MachoErrors.ThrowUserError(refused.Reason.ToString(), ("available", Py.Number(refused.Available)), ("volume", Py.Number(refused.Volume)));
             case ShipRefusal.CargoWouldOverflow:
                 return Notify(
                     $"That cannot be removed while the cargo hold is this full. The hold carries {refused.Used.ToString("0.00", CultureInfo.InvariantCulture)} m3 and the ship would be left with room for {refused.CapacityAfter.ToString("0.00", CultureInfo.InvariantCulture)} m3. Move some cargo out first.");
+            case ShipRefusal.NotAllowedInHold when refused.DestinationHoldFlag == CharacterShips.CargoFlag:
+                return MachoErrors.ThrowUserError("OwnerPopup", ("title", new PyStr("Not enough space")),
+                    ("body", new PyStr("Assembled ships don't fit in cargo.<br><br>Try repackaging them first.")));
+            case ShipRefusal.NotAllowedInHold when refused.DestinationHoldFlag == CharacterShips.ShipMaintenanceBayFlag:
+                return MachoErrors.ThrowUserError("NotEnoughCargoSpace", ("type", new PyInt(refused.ModuleTypeId)));
+            case ShipRefusal.MaintenanceBayCargoRestricted:
+                return Notify("You cannot store a ship that contains cargo other than charges, modules and rigs, subsystems, drones, "
+                    + "deployables, implants and boosters, filaments, Liquid Ozone, or Strontium Clathrates in a Ship Maintenance Bay.");
             case ShipRefusal.NotAllowedInHold:
-                return MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That item cannot be placed in that ship hold.")));
+                var restriction = refused.DestinationHoldFlag switch
+                {
+                    CharacterShips.FighterBayFlag => ("fighters", "Fighter Bay"),
+                    CharacterShips.FrigateEscapeBayFlag => ("eligible frigate-class ships", "Frigate Escape Bay"),
+                    133 => ("ice products", "Fuel Bay"),
+                    134 => ("ore, ice, and gas", "Mining Hold"),
+                    135 => ("gas", "Gas Hold"),
+                    136 => ("minerals", "Mineral Hold"),
+                    137 => ("salvage materials", "Salvage Hold"),
+                    138 => ("ships", "Ship Hold"),
+                    139 => ("eligible frigate- and destroyer-class ships", "Small Ship Hold"),
+                    140 => ("eligible cruiser- and battlecruiser-class ships", "Medium Ship Hold"),
+                    141 => ("eligible battleship-class ships", "Large Ship Hold"),
+                    142 => ("eligible industrial and mining ships", "Industrial Ship Hold"),
+                    143 => ("charges and Nanite Repair Paste", "Ammunition Hold"),
+                    148 => ("planetary command centers", "Command Center Hold"),
+                    149 => ("planetary resources and commodities", "Planetary Commodities Hold"),
+                    151 => ("commodities and materials", "Material Bay"),
+                    154 => ("supported Quafe products", "Quafe Bay"),
+                    174 => ("corpses", "Corpse Bay"),
+                    176 => ("boosters, drugs, and biochemical materials", "Booster Bay"),
+                    177 => ("ship subsystems", "Subsystem Bay"),
+                    181 => ("ice", "Ice Hold"),
+                    182 => ("ore", "Asteroid Hold"),
+                    183 => ("Mobile Depots", "Mobile Depot Hold"),
+                    185 => ("infrastructure resources", "Infrastructure Hold"),
+                    188 => ("eligible expedition supplies", "Expedition Hold"),
+                    _ => default,
+                };
+                return Notify(restriction.Item1 is { } allowed
+                    ? $"Only {allowed} can be placed in the {restriction.Item2}."
+                    : "That item cannot be placed in that ship hold.");
             case ShipRefusal.ContainerNesting:
                 return Notify("A cargo container cannot be placed inside another cargo container.");
             case ShipRefusal.CannotMoveChargesBetweenModules:
@@ -79,7 +117,8 @@ public static class ShipErrors
             case ShipRefusal.NotADrone:
                 return Notify("Only drones can be placed in the Drone Bay.");
             case ShipRefusal.NoSpaceForThat:
-                return MachoErrors.ThrowUserError("NoSpaceForThat", ("type", new PyInt(refused.ModuleTypeId)), ("free", Py.Number(refused.Available)), ("required", Py.Number(refused.Volume)));
+                return MachoErrors.ThrowUserError("NoSpaceForThat", ("itemTypeName", new PyInt(refused.ModuleTypeId)),
+                    ("itemVolume", Py.Number(refused.Volume)), ("volumeAvailable", Py.Number(refused.Available)));
             case ShipRefusal.NoSuitableSlot:
                 return MachoErrors.ThrowUserError("ModuleFitFailed", ("moduleName", new PyInt(refused.ModuleTypeId)), ("reason", new PyStr("No suitable slot available")));
             case ShipRefusal.SkillRequired:

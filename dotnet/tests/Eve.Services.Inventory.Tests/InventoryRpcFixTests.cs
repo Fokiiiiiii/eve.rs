@@ -311,43 +311,19 @@ public class InventoryRpcFixTests
     }
 
     [PgFact]
-    public async Task GetItems_refuses_more_than_500_requested_ids()
-    {
-        await using var rig = await Rig.CreateAsync(activeShip: true);
-        var ship = (await rig.Ships.LoadAsync(Rig.Character))!.Ship.Id;
-        var session = Session(new Sink());
-        var bound = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, InventoryWire.Id(ship)));
-
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(rig, session, "GetItems", bound,
-            [new PyList(Enumerable.Range(1, 501).Select(id => (PyValue)new PyLong(id)).ToArray())]));
-
-        Assert.Equal("INVENTORY_BULK_LIMIT_EXCEEDED", refusal.Error.UserErrorMessage);
-    }
-
-    [PgFact]
-    public async Task ListByFlags_refuses_more_than_500_requested_flags()
+    public async Task GetDamageForCrystals_omits_invalid_entries_without_discarding_a_valid_crystal()
     {
         await using var rig = await Rig.CreateAsync();
         var session = Session(new Sink());
-        var bound = await rig.HangarAsync(session);
-        var flags = new PyList(Enumerable.Range(1, 501).Select(value => (PyValue)new PyInt(value)).ToArray());
+        const int crystalType = 12552;
+        var crystal = await rig.AddAsync(crystalType, Rig.Character, Rig.Station, singleton: true);
+        await rig.Ships.SetCustomInfoAsync(crystal, "0.375");
 
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(rig, session, "ListByFlags", bound, [flags]));
-
-        Assert.Equal("INVENTORY_BULK_LIMIT_EXCEEDED", refusal.Error.UserErrorMessage);
-    }
-
-    [PgFact]
-    public async Task GetDamageForCrystals_refuses_malformed_shapes_and_nonpositive_item_ids()
-    {
-        await using var rig = await Rig.CreateAsync();
-        var session = Session(new Sink());
-
-        var shape = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(rig, session, "GetDamageForCrystals", null, [PyNone.Instance]));
-        var identifier = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(rig, session, "GetDamageForCrystals", null, [new PyList([new PyInt(-1)])]));
-
-        Assert.Equal("INVENTORY_BULK_ARGUMENT_INVALID", shape.Error.UserErrorMessage);
-        Assert.Equal("INVENTORY_ITEM_ID_INVALID", identifier.Error.UserErrorMessage);
+        var empty = Assert.IsType<PyDict>(await Call(rig, session, "GetDamageForCrystals", null, [PyNone.Instance]));
+        Assert.Empty(empty.Entries);
+        var requested = new PyList([new PyInt(-1), Py.Tuple(new PyLong(crystal), PyNone.Instance)]);
+        var result = Assert.IsType<PyDict>(await Call(rig, session, "GetDamageForCrystals", null, [requested]));
+        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyLong(crystal), new PyReal(0.375)), Assert.Single(result.Entries));
     }
 
     [PgFact]
@@ -437,25 +413,22 @@ public class InventoryRpcFixTests
     }
 
     [PgFact]
-    public async Task Inventory_bulk_rpcs_refuse_more_than_500_ids_before_work()
+    public async Task Large_inventory_requests_move_and_find_visible_items()
     {
         await using var rig = await Rig.CreateAsync(activeShip: true);
         var ship = (await rig.Ships.LoadAsync(Rig.Character))!.Ship.Id;
+        var item = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Station, quantity: 10);
         var session = Session(new Sink());
         var bound = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, InventoryWire.Id(ship)));
-        var values = new PyList(Enumerable.Range(1, 501).Select(id => (PyValue)new PyLong(id)).ToArray());
+        var ids = new PyList([.. Enumerable.Range(1, 500).Select(id => (PyValue)new PyLong(id)), InventoryWire.Id(item)]);
 
-        var mergeRefusal = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(rig, session, "MultiMerge", bound,
-            [values, InventoryWire.Id(Rig.Station)]));
-        var multiAddRefusal = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(rig, session, "MultiAdd", bound,
-            [values, InventoryWire.Id(Rig.Station)]));
-        var crystalRefusal = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(rig, session, "GetDamageForCrystals", null, [values]));
-        var openRefusal = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(rig, session, "ValidateItemListCanBeOpened", null, [values]));
-
-        Assert.Equal("INVENTORY_BULK_LIMIT_EXCEEDED", mergeRefusal.Error.UserErrorMessage);
-        Assert.Equal("INVENTORY_BULK_LIMIT_EXCEEDED", multiAddRefusal.Error.UserErrorMessage);
-        Assert.Equal("INVENTORY_BULK_LIMIT_EXCEEDED", crystalRefusal.Error.UserErrorMessage);
-        Assert.Equal("INVENTORY_BULK_LIMIT_EXCEEDED", openRefusal.Error.UserErrorMessage);
+        Assert.Equal(PyBool.True, await Call(rig, session, "MultiAdd", bound, [ids, InventoryWire.Id(Rig.Station)],
+            ("flag", new PyInt(CharacterShips.CargoFlag))));
+        Assert.Equal(ship, (await rig.Items.GetAsync(item))!.LocationId);
+        Assert.Equal(item, Number(Fields(Assert.Single(Rows(await Call(rig, session, "GetItems", bound, [ids]))))["itemID"]));
+        var flags = new PyList([.. Enumerable.Repeat<PyValue>(new PyInt(CharacterShips.CargoFlag), 501)]);
+        Assert.Equal(item, Number(Fields(Assert.Single(SetRows(await Call(rig, session, "ListByFlags", bound, [flags]))))["itemID"]));
+        Assert.Empty(Assert.IsType<PyDict>(await Call(rig, session, "GetDamageForCrystals", null, [ids])).Entries);
     }
 
     [PgFact]
@@ -642,6 +615,38 @@ public class InventoryRpcFixTests
         Assert.Equal(capacityUnits, (await rig.Items.InContainerAsync(container)).Sum(item => item.Quantity));
         Assert.Equal(2, sink.Packets.Count(packet => Named(packet, "OnItemChange")));
         Assert.Equal(3, (await rig.Items.InContainerAsync(container)).Count);
+    }
+
+    [PgFact]
+    public async Task Add_tops_up_a_fitted_charge_from_the_selected_stack_and_only_takes_what_fits()
+    {
+        const int railgun = 10678, antimatter = 222, slot = ItemFlags.HiSlot0 + 1;
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var ship = (await rig.Ships.LoadAsync(Rig.Character))!.Ship.Id;
+        await rig.AddAsync(railgun, Rig.Character, ship, flag: slot, singleton: true);
+        var fittedCharge = await rig.AddAsync(antimatter, Rig.Character, ship, flag: slot, quantity: 57);
+        var source = await rig.AddAsync(antimatter, Rig.Character, ship, flag: CharacterShips.CargoFlag, quantity: 917);
+        var sink = new Sink();
+        var session = Session(sink);
+        session.Set("shipid", InventoryWire.Id(ship));
+        var bound = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, InventoryWire.Id(ship)));
+
+        async Task<PyValue> TopUpAsync() => await Call(rig, session, "Add", bound,
+            [InventoryWire.Id(source), InventoryWire.Id(ship)], ("flag", new PyInt(slot)));
+
+        Assert.Equal(InventoryWire.Id(fittedCharge), await TopUpAsync());
+        Assert.Equal(80, (await rig.Items.GetAsync(fittedCharge))!.Quantity);
+        Assert.Equal(894, (await rig.Items.GetAsync(source))!.Quantity);
+        var notices = sink.Packets.Where(packet => Named(packet, "OnModuleAttributeChanges")).ToArray();
+        var chargeKey = Py.Tuple(InventoryWire.Id(ship), new PyInt(slot), new PyInt(antimatter));
+        Assert.Contains(notices.SelectMany(Descendants).OfType<PyTuple>(), tuple =>
+            tuple.Items.Count == 8 && tuple.Items[2].Equals(chargeKey) &&
+            tuple.Items[3].Equals(new PyInt(805)) && tuple.Items[5].Equals(new PyInt(80)) && tuple.Items[6].Equals(new PyInt(57)));
+
+        sink.Packets.Clear();
+        Assert.Equal(InventoryWire.Id(fittedCharge), await TopUpAsync());
+        Assert.Equal(894, (await rig.Items.GetAsync(source))!.Quantity);
+        Assert.Empty(sink.Packets);
     }
 
     [PgFact]

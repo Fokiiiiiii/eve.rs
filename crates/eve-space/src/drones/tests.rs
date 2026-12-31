@@ -1195,6 +1195,7 @@ fn a_kept_drone_scene_resumes_after_six_hours_without_moving_the_drone_or_duplic
     assert_eq!(result_of(&reconnected), [(DRONE_SHIP, None)]);
     assert_eq!(scene.controller_of_drone(drone_session), Some(PLAYER + 10));
 
+    scene.drone_command(PLAYER + 10, &[DRONE_SHIP], DroneCommand::Abandon, returned_at);
     let scooped = scene.drone_command(PLAYER + 10, &[DRONE_SHIP], DroneCommand::Scoop, returned_at);
     assert_eq!(result_of(&scooped), [(DRONE_SHIP, None)]);
     assert!(scene.scoop_pending_for(drone_session, PLAYER + 10));
@@ -1302,8 +1303,7 @@ fn a_drone_is_released_when_its_controller_ship_is_destroyed() {
     let (mut scene, _, _) = launched();
     let destroyed = scene.destroy(PLAYER, None, LATER + SECOND);
     assert!(destroyed.iter().any(|out| matches!(out, Out::Destroyed { session, .. } if *session == PLAYER)));
-    let released = scene.advance_drones(LATER + 2 * SECOND);
-    assert!(released.iter().any(|out| matches!(out, Out::DroneReleased { session, drone_id, .. } if *session == PLAYER && *drone_id == DRONE_SHIP)), "{released:?}");
+    assert!(destroyed.iter().any(|out| matches!(out, Out::DroneReleased { session, drone_id, .. } if *session == PLAYER && *drone_id == DRONE_SHIP)), "{destroyed:?}");
     let drone = scene.session_of(DRONE_SHIP).expect("the released drone remains in the scene");
     assert_eq!(scene.controller_of_drone(drone), Some(0));
     assert!(scene.drones_of(PLAYER).is_empty());
@@ -1345,11 +1345,15 @@ fn a_pilot_can_reconnect_an_owned_drone_from_a_replacement_ship() {
 }
 
 #[test]
-fn a_pilot_can_reconnect_to_a_drone_they_abandoned_while_it_remains_in_the_scene() {
+fn a_pilot_can_reconnect_to_an_abandoned_drone_anywhere_on_the_same_grid() {
     let (mut scene, _, _) = launched();
     let released = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Abandon, LATER);
     assert!(released.iter().any(|out| matches!(out, Out::DroneReleased { session, drone_id, .. } if *session == PLAYER && *drone_id == DRONE_SHIP)));
-    assert!(scene.session_of(DRONE_SHIP).is_some());
+    let drone_session = scene.session_of(DRONE_SHIP).unwrap();
+    let mut on_grid = scene.pilots[&PLAYER].ship.position;
+    let grid_side = crate::visibility::GRID_BOX;
+    on_grid.x += if on_grid.x.rem_euclid(grid_side) < grid_side / 2.0 { 1_000_000.0 } else { -1_000_000.0 };
+    scene.pilots.get_mut(&drone_session).unwrap().ship.position = on_grid;
 
     let reconnected = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Reconnect, LATER + SECOND);
     assert!(reconnected.iter().any(|out| matches!(out, Out::DroneResults { session, command: 9, results } if *session == PLAYER && results == &[(DRONE_SHIP, None)])), "{reconnected:?}");
@@ -1368,8 +1372,10 @@ fn another_pilot_can_scoop_only_a_nearby_abandoned_drone_and_removal_waits_for_c
     scene.undock(scooper_session, scooper, crate::scene::tests::STATION, LATER).unwrap();
     scene.bind(scooper_session, LATER);
 
-    let controlled = scene.drone_command(scooper_session, &[DRONE_SHIP], DroneCommand::Scoop, LATER);
-    assert_eq!(result_of(&controlled), [(DRONE_SHIP, Some("NOT_CONTROLLED"))]);
+    for session in [PLAYER, scooper_session] {
+        let controlled = scene.drone_command(session, &[DRONE_SHIP], DroneCommand::Scoop, LATER);
+        assert_eq!(result_of(&controlled), [(DRONE_SHIP, Some("NOT_CONTROLLED"))]);
+    }
 
     let released = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Abandon, LATER);
     assert!(released.iter().any(|out| matches!(out, Out::DroneReleased { session, drone_id, .. } if *session == PLAYER && *drone_id == DRONE_SHIP)));
@@ -1404,6 +1410,73 @@ fn another_pilot_can_scoop_only_a_nearby_abandoned_drone_and_removal_waits_for_c
 
     let retry = scene.drone_command(scooper_session, &[DRONE_SHIP], DroneCommand::Scoop, LATER + 3 * SECOND);
     assert_eq!(result_of(&retry), [(DRONE_SHIP, Some("NOT_CONTROLLED"))]);
+}
+
+#[test]
+fn a_concord_bandwidth_suppressor_releases_drones_when_it_locks_the_offender() {
+    let (mut scene, drone, _) = launched();
+    let offender = scene.pilots[&PLAYER].ship.spec.ship_id;
+    let responder = rat_spec();
+    scene.profiles = std::sync::Arc::new(crate::world::SimulationProfiles {
+        drone_bandwidth_suppressors: [responder.type_id].into(),
+        ..Default::default()
+    });
+    let place = place_near(&mut scene, 8_000.0);
+    scene
+        .spawn_npc_with_brain(
+            responder,
+            rat_identity(50_000.0),
+            place,
+            crate::npc::NpcBehavior::Concord(offender),
+            None,
+            LATER,
+        )
+        .unwrap();
+    assert_eq!(scene.controller_of_drone(drone), Some(PLAYER));
+
+    let told = run(&mut scene, LATER, 8);
+    assert!(told.iter().any(|out| matches!(
+        out,
+        Out::DroneReleased { session, drone_id, .. } if *session == PLAYER && *drone_id == DRONE_SHIP
+    )));
+    assert_eq!(scene.controller_of_drone(drone), Some(0));
+
+    let next_drone = ShipSpec { ship_id: DRONE_SHIP + 1, ..hobgoblin() };
+    let flight = DroneFlight {
+        weapon: None,
+        graphic_id: 1_099,
+        orbit_distance: 700.0,
+        attack_range: 0.0,
+        cruise_fraction: 0.25,
+        work: DroneWorkProfile::default(),
+        effect: None,
+    };
+    assert!(matches!(
+        scene.launch_drone(PLAYER, next_drone, flight, LATER + 9 * SECOND),
+        Err("DRONE_BANDWIDTH_SUPPRESSED")
+    ));
+}
+
+#[test]
+fn a_destroyed_hull_abandons_its_drones_before_the_pilot_changes_ships() {
+    let (mut scene, drone, _) = launched();
+
+    let told = scene.destroy(PLAYER, None, LATER + SECOND);
+    let released = told.iter().position(|out| matches!(
+        out, Out::DroneReleased { session, drone_id, .. } if *session == PLAYER && *drone_id == DRONE_SHIP
+    )).expect("the drone is released during destruction");
+    let destroyed = told
+        .iter()
+        .position(|out| {
+            matches!(
+                out, Out::Destroyed { session, .. } if *session == PLAYER
+            )
+        })
+        .expect("the host learns about the hull loss");
+
+    assert!(released < destroyed);
+    assert_eq!(scene.controller_of_drone(drone), Some(0));
+    assert_eq!(scene.session_of(DRONE_SHIP), Some(drone));
 }
 
 #[test]

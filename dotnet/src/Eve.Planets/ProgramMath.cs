@@ -57,9 +57,9 @@ public static class PlanetSurvey
         var largest = 0.0;
         for (var row = 0; row < Rows; row++)
         {
-            var theta = Math.PI * row / (Rows - 1);
+            var polar = Math.PI * row / (Rows - 1);
             for (var column = 0; column < Columns; column++)
-                largest = Math.Max(largest, field.ValueAt(planetId, resourceTypeId, theta, 2 * Math.PI * column / Columns));
+                largest = Math.Max(largest, field.ValueAt(planetId, resourceTypeId, Math.Tau * column / Columns, polar));
         }
         return largest * 255 * 0.5;
     }

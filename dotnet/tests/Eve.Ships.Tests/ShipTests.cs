@@ -739,6 +739,10 @@ public class ShipTests
 
         var activeHull = (await rig.Items.GetAsync(character.ShipId))!;
         var assembledShip = await rig.GiveAsync(character.CharacterId, activeHull.TypeId, singleton: true);
+        var cargoRefusal = Assert.IsType<ShipRefused>(await rig.Ships.MoveAsync(
+            character.CharacterId, assembledShip, Rig.Station, carrierId, CharacterShips.CargoFlag, null));
+        Assert.Equal(CharacterShips.CargoFlag, cargoRefusal.DestinationHoldFlag);
+        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(assembledShip))!.LocationId);
         Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(
             character.CharacterId, assembledShip, Rig.Station, carrierId, CharacterShips.ShipMaintenanceBayFlag, null));
 
@@ -750,10 +754,10 @@ public class ShipTests
         var ore = rig.Statics.Type(Rig.FixtureAsteroidOre)!;
         var contaminatedShip = await rig.GiveAsync(character.CharacterId, activeHull.TypeId, singleton: true);
         await rig.GiveAsync(character.CharacterId, ore.TypeId, singleton: false, quantity: 1,
-            location: contaminatedShip, flag: CharacterShips.CargoFlag);
+            location: contaminatedShip, flag: 182);
         var cargoResult = Assert.IsType<ShipRefused>(await rig.Ships.MoveAsync(
             character.CharacterId, contaminatedShip, Rig.Station, carrierId, CharacterShips.ShipMaintenanceBayFlag, null));
-        Assert.Equal(ShipRefusal.NotAllowedInHold, cargoResult.Reason);
+        Assert.Equal(ShipRefusal.MaintenanceBayCargoRestricted, cargoResult.Reason);
 
         var module = await rig.GiveAsync(character.CharacterId, Rig.Afterburner, singleton: true);
         Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(

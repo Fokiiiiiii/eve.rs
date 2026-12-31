@@ -75,6 +75,7 @@ public sealed class PlanetMgrAuthorizationTests
             ("GMAddCommodity", service.GMAddCommodity),
             ("GMConvertCommandCenter", service.GMConvertCommandCenter),
             ("GMGetSynchedServerState", service.GMGetSynchedServerState),
+            ("GMGetLocalDistributionReport", service.GMGetLocalDistributionReport),
         };
 
         foreach (var (name, invoke) in methods)

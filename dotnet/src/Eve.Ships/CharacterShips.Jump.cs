@@ -6,8 +6,13 @@ namespace Eve.Ships;
 public sealed partial class CharacterShips
 {
     /// <summary>The type of a ship the character owns, or null when the ship is not theirs.</summary>
-    public async Task<int?> ShipTypeOfAsync(long characterId, long shipId, CancellationToken cancellationToken = default) =>
-        await items.GetAsync(shipId, cancellationToken) is { } ship && ship.OwnerId == characterId ? ship.TypeId : null;
+    public async Task<int?> ShipTypeOfAsync(long characterId, long shipId, CancellationToken cancellationToken = default)
+    {
+        if (await items.GetAsync(shipId, cancellationToken) is not { } ship || ship.OwnerId != characterId)
+            return null;
+        await statics.EnsureTypesAsync([ship.TypeId], cancellationToken);
+        return statics.Type(ship.TypeId)?.CategoryId == 6 ? ship.TypeId : null;
+    }
 
     /// <summary>How many units of a fuel type the ship holds in its fuel bay and cargo hold (what a jump's debit can take).</summary>
     public async Task<long> FuelHeldAsync(long characterId, long shipId, int fuelTypeId, CancellationToken cancellationToken = default) =>

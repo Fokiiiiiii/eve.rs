@@ -1,5 +1,6 @@
 using Eve.Characters;
 using Eve.Dogma;
+using Eve.Fitting;
 using Eve.Inventory;
 using Npgsql;
 
@@ -18,8 +19,9 @@ public sealed partial class CharacterShips
     /// additions and fitting state are serialized with the same character lock used by normal ship transitions.
     /// </summary>
     public async Task<NewbieShipPreparationResult> PrepareNewbieShipAsync(
-        long characterId, long stationId, long currentShipId, int rookieShipTypeId, CancellationToken cancellationToken = default)
+        long characterId, long stationId, long currentShipId, Race race, CancellationToken cancellationToken = default)
     {
+        var rookieShipTypeId = race.ShipTypeId;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
@@ -57,14 +59,24 @@ public sealed partial class CharacterShips
         var created = ship is null;
         if (ship is null)
         {
+            var shipName = string.IsNullOrWhiteSpace(race.ShipName) ? rookieType.Name : race.ShipName;
             var id = await items.CreateAsync(connection, transaction,
-                new NewItem(rookieShipTypeId, characterId, stationId, ItemFlags.Hangar, 1, Singleton: true), cancellationToken);
-            ship = new Item(id, rookieShipTypeId, characterId, stationId, ItemFlags.Hangar, 1, true, null);
+                new NewItem(rookieShipTypeId, characterId, stationId, ItemFlags.Hangar, 1, Singleton: true, CustomName: shipName), cancellationToken);
+            ship = new Item(id, rookieShipTypeId, characterId, stationId, ItemFlags.Hangar, 1, true, shipName);
         }
 
         var kits = StarterKits.For(rookieShipTypeId);
         await statics.EnsureTypesAsync(kits.Select(module => module.TypeId), cancellationToken);
-        var fitted = (await items.LockAllInLocationAsync(connection, transaction, ship.Id, characterId, cancellationToken)).ToList();
+        var contents = await items.LockAllInLocationAsync(connection, transaction, ship.Id, characterId, cancellationToken);
+        var fitted = contents.ToList();
+        await modules.SetShipConditionAsync(connection, transaction, ship.Id, ShipCondition.Full, cancellationToken);
+        if (!created)
+        {
+            var (fittedModules, _) = await ShipSnapshot.SlotsOfAsync(statics, fitted, cancellationToken);
+            await modules.SetModuleConditionsAsync(connection, transaction,
+                fittedModules.ToDictionary(module => module.Id, _ => ModuleCondition.Mended), cancellationToken);
+        }
+
         var fittedChanges = new List<ItemChanged>();
         foreach (var module in kits.OrderBy(module => module.Flag))
         {
@@ -78,9 +90,11 @@ public sealed partial class CharacterShips
             var slotCount = Math.Clamp((int)Math.Floor(rookieType.Attributes.GetValueOrDefault(slotCountAttributeId)), 0, 8);
             var occupied = fitted.Select(item => item.Flag).ToHashSet();
             var targetFlag = Enumerable.Range(rackStart, slotCount).FirstOrDefault(flag => !occupied.Contains(flag));
-            if (slotCount == 0 || targetFlag == 0)
+            if (targetFlag == 0)
             {
-                return new(null, false);
+                if (created)
+                    return new(null, false);
+                continue;
             }
 
             var moduleId = await items.CreateAsync(connection, transaction,

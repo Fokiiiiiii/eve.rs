@@ -77,6 +77,9 @@ impl Scene {
             out.extend(self.stop_all_modules(session, now));
         }
         out.extend(self.end_npc_combat_activities(session));
+        if !is_npc_session(session) {
+            out.extend(self.abandon_controlled_drones(session, now));
+        }
         let Some(mut pilot) = self.pilots.remove(&session) else { return Vec::new() };
         out.extend(self.release_fighters(session, false, now));
         out.extend(pilot.clear_overheat(session, now));

@@ -47,6 +47,42 @@ public class ShipErrorTests
     }
 
     [Fact]
+    public void Inventory_capacity_errors_supply_the_quantities_named_by_each_dialog()
+    {
+        foreach (var reason in new[] { ShipRefusal.NotEnoughCargoSpace, ShipRefusal.NotEnoughDroneBaySpace, ShipRefusal.NotEnoughFighterBaySpace })
+        {
+            var (name, values) = Say(new ShipRefused(reason, ModuleTypeId: Module, Available: 1.25, Volume: 3.5));
+            Assert.Equal(reason.ToString(), name);
+            Assert.Equal(2, values.Count);
+            Assert.Equal(Py.Number(1.25), values["available"]);
+            Assert.Equal(Py.Number(3.5), values["volume"]);
+        }
+
+        var (containerError, containerValues) = Say(new ShipRefused(ShipRefusal.NoSpaceForThat,
+            ModuleTypeId: Module, Available: 1.25, Volume: 3.5));
+        Assert.Equal("NoSpaceForThat", containerError);
+        Assert.Equal(3, containerValues.Count);
+        Assert.Equal(new PyInt(Module), containerValues["itemTypeName"]);
+        Assert.Equal(Py.Number(1.25), containerValues["volumeAvailable"]);
+        Assert.Equal(Py.Number(3.5), containerValues["itemVolume"]);
+
+        var wrongItem = new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: Module);
+        Assert.Equal("Only minerals can be placed in the Mineral Hold.", Notified(wrongItem with { DestinationHoldFlag = 136 }));
+        Assert.Equal("Only ship subsystems can be placed in the Subsystem Bay.", Notified(wrongItem with { DestinationHoldFlag = 177 }));
+        Assert.Equal("Only eligible expedition supplies can be placed in the Expedition Hold.",
+            Notified(wrongItem with { DestinationHoldFlag = 188 }));
+        Assert.Equal("Only gas can be placed in the Gas Hold.", Notified(wrongItem with { DestinationHoldFlag = 135 }));
+        Assert.Equal("Only fighters can be placed in the Fighter Bay.",
+            Notified(wrongItem with { DestinationHoldFlag = CharacterShips.FighterBayFlag }));
+        var (maintenanceError, maintenanceValues) = Say(wrongItem with { DestinationHoldFlag = CharacterShips.ShipMaintenanceBayFlag });
+        Assert.Equal("NotEnoughCargoSpace", maintenanceError);
+        Assert.Equal(new PyInt(Module), Assert.Single(maintenanceValues).Value);
+        var (assembledError, assembledValues) = Say(wrongItem with { DestinationHoldFlag = CharacterShips.CargoFlag });
+        Assert.Equal("OwnerPopup", assembledError);
+        Assert.Equal(new PyStr("Not enough space"), assembledValues["title"]);
+    }
+
+    [Fact]
     public void A_burned_out_module_uses_the_clients_online_error_without_arguments()
     {
         var (name, values) = Say(new ShipRefused(ShipRefusal.ModuleTooDamagedToBeOnlined));

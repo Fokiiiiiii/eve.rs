@@ -255,19 +255,21 @@ public class FitFittingTests
     }
 
     [PgFact]
-    public async Task Oversized_fit_inputs_are_refused_before_any_item_moves()
+    public async Task A_saved_fit_can_find_a_module_after_the_first_500_candidates()
     {
         await using var rig = await Rig.CreateAsync(activeShip: true);
+        await TrainAsync(rig);
         var ship = await rig.AddAsync(Ibis, Rig.Character, Rig.Station, singleton: true);
-        var itemIds = Set([.. Enumerable.Range(1, 501).Select(value => (PyValue)new PyLong(value))]);
+        var module = await rig.AddAsync(Afterburner, Rig.Character, Rig.Station, singleton: true);
+        var itemIds = Set([.. Enumerable.Range(1, 500).Select(value => (PyValue)new PyLong(value)), new PyLong(module)]);
         var session = Rig.Session();
         var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(ship)));
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => FitAsync(
-            rig, session, ship, inventory, Map((new PyInt(Afterburner), itemIds)), Map(), Map(), Map(), true));
-
-        Assert.Equal("INVENTORY_BULK_LIMIT_EXCEEDED", error.Error.UserErrorMessage);
-        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(ship))!.LocationId);
+        var fitted = Assert.IsType<PyList>(await FitAsync(rig, session, ship, inventory,
+            Map((new PyInt(Afterburner), itemIds)), Map((new PyInt(MediumSlot), new PyInt(Afterburner))), Map(), Map(), true));
+        Assert.Empty(fitted.Items);
+        var fittedModule = (await rig.Items.GetAsync(module))!;
+        Assert.Equal((ship, MediumSlot), (fittedModule.LocationId, fittedModule.Flag));
 
         var malformed = await Assert.ThrowsAsync<MachoWrappedException>(() => ((IService)rig.Service).CallAsync(new ServiceCall
         {

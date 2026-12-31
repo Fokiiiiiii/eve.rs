@@ -36,6 +36,9 @@ impl Scene {
         }
         let fighter = squadron.is_some();
         let kind = if fighter { CompanionKind::Fighter } else { CompanionKind::Drone };
+        if !fighter && self.pilots.get(&controller).is_some_and(|pilot| pilot.drone_bandwidth_suppressed) {
+            return Err("DRONE_BANDWIDTH_SUPPRESSED");
+        }
         self.settle_pilot(controller, now);
         // ShipInWarp applies after warp starts, so ships still aligning can launch.
         if self
@@ -403,7 +406,6 @@ impl Scene {
         is_abandoned
             && crate::visibility::grid_of(controller_pilot.ship.position)
                 == crate::visibility::grid_of(drone.ship.position)
-            && self.apart(controller, drone_session).is_some_and(|distance| distance <= DRONE_RECONNECT_RANGE)
     }
 
     pub(super) fn scoop_refusal(
@@ -411,19 +413,15 @@ impl Scene {
         controller: SessionId,
         drone_session: SessionId,
     ) -> Option<&'static str> {
-        let Some(pilot) = self.pilots.get(&controller) else { return Some("NOT_CONTROLLED") };
+        if !self.pilots.contains_key(&controller) {
+            return Some("NOT_CONTROLLED");
+        }
         let eligible = self
             .pilots
             .get(&drone_session)
             .and_then(|drone| drone.ship.npc.as_ref())
             .and_then(|npc| npc.drone.as_ref())
-            .is_some_and(|link| {
-                link.kind == CompanionKind::Drone
-                    && (link.controller == 0
-                        || (link.controller == controller
-                            && link.controller_ship_id == pilot.ship.spec.ship_id
-                            && link.owner_character_id == pilot.ship.spec.character_id))
-            });
+            .is_some_and(|link| link.kind == CompanionKind::Drone && link.controller == 0);
         if !eligible {
             return Some("NOT_CONTROLLED");
         }

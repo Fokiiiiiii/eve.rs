@@ -46,8 +46,6 @@ const CONTROL_RANGE: f64 = 20_000.0;
 /// How near its target, in multiples of its engagement range, a drone stops spiralling in on its orbit and flies straight at it.
 const CLOSING_RANGE: f64 = 2.0;
 
-const DRONE_RECONNECT_RANGE: f64 = 250_000.0;
-
 /// How long a drone remembers who attacked its controller (the reference's `DRONE_AGGRESSION_THREAT_RETENTION_MS`: 30 s), in ticks.
 const THREAT_MEMORY: i64 = 30 * crate::scene::TICKS_PER_SECOND;
 

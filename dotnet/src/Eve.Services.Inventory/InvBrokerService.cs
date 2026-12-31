@@ -40,7 +40,6 @@ public sealed partial class InvBrokerService(
     private const int PlayerCategory = 1;
 
     private const int MaxGetItemsIds = 500;
-    private const int MaxCustomsImportExportEntries = 500;
 
     /// <summary>The volume that holds what a station keeps for one character, when the hangar is asked how much it holds of a flag the reference gives no ship to.</summary>
     private const double HangarCapacity = 1_000_000;
@@ -868,9 +867,6 @@ public sealed partial class InvBrokerService(
             throw MachoErrors.ThrowUserError("INVENTORY_OPERATION_INVALID");
         var importEntries = importDict.Entries;
         var exportEntries = exportDict.Entries;
-        if (importEntries.Count > MaxCustomsImportExportEntries
-            || exportEntries.Count > MaxCustomsImportExportEntries - importEntries.Count)
-            throw MachoErrors.ThrowUserError("INVENTORY_BULK_LIMIT_EXCEEDED");
         var imports = new Dictionary<long, long>(importEntries.Count);
         foreach (var (key, quantity) in importEntries)
         {
@@ -1000,8 +996,6 @@ public sealed partial class InvBrokerService(
         var flags = call.Arg(0);
         if (flags is PyNone) flags = call.Kwarg("flags") ?? PyNone.Instance;
         var requestedFlags = flags switch { PyTuple t => t.Items, PyList l => l.Items, _ => [] };
-        if (requestedFlags.Count > MaxGetItemsIds)
-            throw MachoErrors.ThrowUserError("INVENTORY_BULK_LIMIT_EXCEEDED");
         var wanted = requestedFlags.Select(IdOf).Where(v => v is not null).Select(v => (int)v!.Value).ToHashSet();
         var contents = context.Kind == Kind.CorporationOffice
             ? await OfficeContentsAsync(context, call.Session, call.Cancellation, wanted, subscribe: true)
@@ -1020,8 +1014,6 @@ public sealed partial class InvBrokerService(
             return None;
         }
         var requested = call.Arg(0) switch { PyTuple t => t.Items, PyList l => l.Items, _ => [] };
-        if (requested.Count > MaxGetItemsIds)
-            throw MachoErrors.ThrowUserError("INVENTORY_BULK_LIMIT_EXCEEDED");
         var wanted = requested.Select(IdOf).Where(v => v is not null).Select(v => v!.Value).ToHashSet();
         var contents = await ContentsAsync(context, call.Session, call.Cancellation);
         return new PyList([.. contents.Where(r => wanted.Contains(r.ItemId)).Select(r => InventoryWire.PackedRow(r))]);
@@ -1048,32 +1040,33 @@ public sealed partial class InvBrokerService(
     [Method("GetDamageForCrystals")]
     public async ValueTask<PyValue> GetDamageForCrystals(ServiceCall call)
     {
-        var requestedIds = call.Arg(0) switch
-        {
-            PyTuple tuple => tuple.Items,
-            PyList list => list.Items,
-            PyObjectEx
-            {
-                Kind: ObjectExKind.Ex1,
-                Header: PyTuple { Items.Count: 2 } header,
-                List.Count: 0,
-                Dict.Count: 0,
-            }
-                when header.Items[0] is PyToken { Value: "__builtin__.set" }
-                     && header.Items[1] is PyTuple { Items.Count: 1 } setArguments
-                     && setArguments.Items[0] is PyList values => values.Items,
-            _ => throw MachoErrors.ThrowUserError("INVENTORY_BULK_ARGUMENT_INVALID"),
-        };
-        if (requestedIds.Count > MaxGetItemsIds)
-            throw MachoErrors.ThrowUserError("INVENTORY_BULK_LIMIT_EXCEEDED");
         var itemIds = new HashSet<long>();
-        foreach (var requestedId in requestedIds)
+        void CollectIds(PyValue value)
         {
-            var itemId = IdOf(requestedId);
-            if (itemId is not > 0)
-                throw MachoErrors.ThrowUserError("INVENTORY_ITEM_ID_INVALID");
-            itemIds.Add(itemId.Value);
+            var children = value switch
+            {
+                PyTuple tuple => tuple.Items,
+                PyList list => list.Items,
+                PyObjectEx
+                {
+                    Kind: ObjectExKind.Ex1,
+                    Header: PyTuple { Items: [PyToken { Value: "__builtin__.set" }, PyTuple { Items: [PyList values] }] },
+                    List.Count: 0,
+                    Dict.Count: 0,
+                } => values.Items,
+                _ => null,
+            };
+            if (children is not null)
+            {
+                foreach (var child in children) CollectIds(child);
+            }
+            else if (IdOf(value) is > 0 and var itemId)
+            {
+                itemIds.Add(itemId);
+            }
         }
+
+        CollectIds(call.Arg(0));
         if (itemIds.Count == 0 || call.Session.CharacterId is not { } characterId
             || statics.AttributeId("crystalsGetDamaged") is not { } damageAttributeId)
             return new PyDict([]);
@@ -1114,8 +1107,6 @@ public sealed partial class InvBrokerService(
             PyList list => list.Items,
             _ => []
         };
-        if (values.Count > MaxGetItemsIds)
-            throw MachoErrors.ThrowUserError("INVENTORY_BULK_LIMIT_EXCEEDED");
         var invalid = new List<PyValue>();
         foreach (var value in values)
         {
@@ -1772,8 +1763,6 @@ public sealed partial class InvBrokerService(
             PyTuple tuple => tuple.Items,
             _ => [],
         };
-        if (operations.Count > MaxGetItemsIds)
-            throw MachoErrors.ThrowUserError("INVENTORY_BULK_LIMIT_EXCEEDED");
 
         var parsedOperations = new List<(long SourceId, long DestinationId, long Quantity)>(operations.Count);
         foreach (var operation in operations)
@@ -2096,10 +2085,13 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             outcome = await ships.MoveAsync(character, itemId, source, destination, flag, quantity,
                 call.Cancellation, sourceOwnerId, destinationOwnerId,
                 structureHull: bayHull, structureSourceFlag: baySourceFlag, officeSource: officeSource,
-                authorizeOfficeTake: authorizeOfficeTake);
+                authorizeOfficeTake: authorizeOfficeTake, loadFittedCharge: context.Kind == Kind.Ship);
         }
         switch (outcome)
         {
+            case Reloaded loaded:
+                ShipNotifications.SendAmmo(call.Session, character, loaded, DogmaRow, Py.FileTimeFromUnixMs(nowUnixMs()));
+                return loaded.ChargeItemId > 0 ? InventoryWire.Id(loaded.ChargeItemId) : None;
             case ShipChanged changed:
                 await SendDockedMoveAsync(call.Session, character, changed, office);
                 NotifyStructureBayMove(call.Session, bayHull, changed);
@@ -2200,8 +2192,6 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             PyTuple tuple => tuple.Items,
             _ => [],
         };
-        if (requestedIds.Count > MaxGetItemsIds)
-            throw MachoErrors.ThrowUserError("INVENTORY_BULK_LIMIT_EXCEEDED");
         IReadOnlyList<long> ids = [.. requestedIds.Select(IdOf).OfType<long>().Distinct()];
         if (ids.Count == 0) return None;
         var safetyQuantity = IdOf(call.Kwarg("qty") ?? call.Kwarg("quantity") ?? None);
@@ -2493,7 +2483,6 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             return None;
 
         var requests = new List<RepackageItemRequest>();
-        var requestedCount = 0;
         var corporationId = CorporationIdOf(call.Session);
         NpcCorporationOffice? office = null;
         var checkedOffice = false;
@@ -2508,9 +2497,6 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 PyTuple tuple => tuple.Items,
                 _ => [],
             };
-            requestedCount += values.Count;
-            if (requestedCount > MaxGetItemsIds)
-                throw MachoErrors.ThrowUserError("INVENTORY_BULK_LIMIT_EXCEEDED");
             foreach (var raw in values)
             {
                 var parts = raw switch

@@ -80,7 +80,6 @@ public sealed partial class InvBrokerService
         }
     }
 
-    private const int MaxFittingPayloadItems = 500;
     private const long IceProductGroup = 423;
     private const int ImplantCategory = 20;     // SDE category "Implant"
 
@@ -384,21 +383,6 @@ public sealed partial class InvBrokerService
         if (itemEntries is null || !IsMap(call.Arg(4)) || !IsMap(call.Arg(5)))
             throw MachoErrors.ThrowUserError("INVENTORY_OPERATION_INVALID");
         var keyVal = Entries(call.Arg(4));
-        var rawItems = 0;
-        void AddRawItems(int count)
-        {
-            if (count > MaxFittingPayloadItems || rawItems > MaxFittingPayloadItems - count)
-                throw MachoErrors.ThrowUserError("INVENTORY_BULK_LIMIT_EXCEEDED");
-            rawItems += count;
-        }
-
-        AddRawItems(itemEntries.Count);
-        foreach (var entry in itemEntries)
-            AddRawItems(SequenceItems(entry.Value).Count);
-        AddRawItems(keyVal.Count);
-        foreach (var key in new[] { "modulesByFlag", "chargesByType", "dronesByType", "fightersByTypeID", "iceByType", "implantsByTypeID" })
-            AddRawItems(Entries(Named(keyVal, key)).Count);
-        AddRawItems(Entries(call.Arg(5)).Count);
 
         if (ContextOf(call) is not { Kind: Kind.Ship } context || call.Session.CharacterId is not { } character)
         {

@@ -6006,7 +6006,7 @@ fn the_last_pilot_can_return_in_a_new_session_and_scoop_a_drone_left_at_a_gate()
     let now = NOON + 6 * SECOND;
     sim.handle(Message::Enter(pilot), now).unwrap();
     sim.handle(Message::Bind { session_id: session }, now).unwrap();
-    for (command, target_id) in [(9, 0), (10, spec().ship_id), (11, 1)] {
+    for (command, target_id) in [(9, 0), (4, 0), (10, spec().ship_id), (11, 1)] {
         let order = Message::DroneCommand {
             session_id: session,
             command,

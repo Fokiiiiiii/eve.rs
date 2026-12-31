@@ -260,7 +260,8 @@ public sealed partial class CharacterShips(
         int? replacementTypeId = null,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? lockStructure = null,
         Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task>? removeServiceFitting = null,
-        bool depotRefit = false, Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeOfficeTake = null)
+        bool depotRefit = false, Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeOfficeTake = null,
+        bool loadFittedCharge = false)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -389,8 +390,9 @@ public sealed partial class CharacterShips(
         var outcome = await MoveWithSnapshotAsync(connection, transaction, snapshot, item, characterId,
             sourceLocationId, destinationLocationId, flag, quantity, station, dockedAt, cancellationToken,
             sourceOwnerId, destinationOwnerId, structureHull, officeSource, fittingStructure, unfittingStructure,
-            replacementTypeId: replacementTypeId, removeServiceFitting: removeServiceFitting, depot: depot, inSpaceRefit: depotRefit);
-        if (outcome is ShipChanged)
+            replacementTypeId: replacementTypeId, removeServiceFitting: removeServiceFitting, depot: depot, inSpaceRefit: depotRefit,
+            loadFittedCharge: loadFittedCharge);
+        if (outcome is ShipChanged or Reloaded)
             await transaction.CommitAsync(cancellationToken);
         return outcome;
     }
@@ -425,7 +427,8 @@ public sealed partial class CharacterShips(
         Item? structureHull = null, (long StationId, int Flag)? officeSource = null,
         bool fittingStructure = false, bool unfittingStructure = false, bool reuseSnapshot = false,
         int? replacementTypeId = null,
-        Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task>? removeServiceFitting = null, Item? depot = null, bool inSpaceRefit = false)
+        Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task>? removeServiceFitting = null, Item? depot = null,
+        bool inSpaceRefit = false, bool loadFittedCharge = false)
     {
         inSpaceRefit |= depot is not null;
         var ship = snapshot.Ship;
@@ -464,6 +467,12 @@ public sealed partial class CharacterShips(
         var world = snapshot.World;
         var type = statics.Type(item.TypeId);
         var wasInSlot = inShip && Slots.IsSlotFlag(item.Flag);
+        if (loadFittedCharge && toShip && !fittingStructure && ship.Singleton && ship.OwnerId == characterId
+            && dockedAt == station && ship.Flag == ItemFlags.Hangar && !wasInSlot
+            && type is { CategoryId: ChargeCategory } && flag is { } chargeSlot && Slots.IsSlotFlag(chargeSlot)
+            && await LoadFittedChargeAsync(connection, transaction, snapshot, item, type, chargeSlot, quantity, cancellationToken) is { } loaded)
+            return loaded;
+
         if (inSpaceRefit && wasInSlot && (!toShip || flag is { } destinationHold && IsShipHoldFlag(destinationHold))
             && await statics.TypeListNamesAsync(CannotBeUnfittedTypeList, item.TypeId, cancellationToken))
             return new ShipRefused(ShipRefusal.CannotUnfitItem, ModuleTypeId: item.TypeId);
@@ -568,18 +577,8 @@ public sealed partial class CharacterShips(
             }
             destinationFlag = free;
         }
-        else if (flag == DroneBayFlag && toShip)
-        {
-            if (type?.CategoryId != DroneCategory)
-            {
-                return new ShipRefused(ShipRefusal.NotADrone, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId); // checked before the room, as the reference does
-            }
-            destinationFlag = DroneBayFlag;
-        }
         else if (toShip && flag is { } hold && IsShipHoldFlag(hold))
         {
-            if (!CanAddToShipHold(hold, type, item.Singleton, item.Quantity))
-                return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
             destinationFlag = hold;
         }
         else if (flag is null or 0 || flag == CargoFlag)
@@ -591,9 +590,13 @@ public sealed partial class CharacterShips(
             return new NothingHappened();
         }
 
+        if (toShip && IsShipHoldFlag(destinationFlag) && !CanAddToShipHold(destinationFlag, type, item.Singleton, item.Quantity))
+            return RefuseHoldItem(destinationFlag, item.TypeId, ship.TypeId);
         if (toShip && (destinationFlag is ShipMaintenanceBayFlag or FrigateEscapeBayFlag)
             && !await ShipContentsAllowedInBayAsync(item, destinationFlag, world, characterId, cancellationToken))
-            return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
+            return destinationFlag == ShipMaintenanceBayFlag
+                ? new ShipRefused(ShipRefusal.MaintenanceBayCargoRestricted, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId)
+                : RefuseHoldItem(destinationFlag, item.TypeId, ship.TypeId);
 
         var destinationItemOwnerId = destinationOwnerId ?? characterId;
         if (structureHull is not null && destinationLocationId == item.LocationId

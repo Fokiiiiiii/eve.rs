@@ -7,6 +7,94 @@ namespace Eve.Services.Ships;
 /// <summary>What the client is told when its ship or an item changes: the events dogma reports, and the items that moved.</summary>
 public static class ShipNotifications
 {
+    /// <summary>The attributes the client reads as real numbers even when they are whole: the duration, the rate of fire, the recharge time and the capacitor size.</summary>
+    private static readonly HashSet<int> AlwaysReal = [73, 51, 55, 482];
+
+    public static PyValue AttributeValue(int attributeId, double value) =>
+        AlwaysReal.Contains(attributeId) ? (value < 0 ? new PyInt((long)Math.Truncate(value)) : new PyReal(value)) : Py.Number(value);
+
+    /// <summary>A dictionary of attribute id to value, in the order of the ids.</summary>
+    public static PyValue DogmaAttributes(IReadOnlyDictionary<int, double> attributes) =>
+        new PyDict([.. attributes.OrderBy(a => a.Key).Select(a => new KeyValuePair<PyValue, PyValue>(new PyInt(a.Key), AttributeValue(a.Key, a.Value)))]);
+
+    private static PyValue ChargeKey(long shipId, int flag, int typeId) =>
+        Py.Tuple(InventoryWire.Id(shipId), new PyInt(flag), new PyInt(typeId));
+
+    /// <summary>Introduces the charge's sublocation before its first quantity update.</summary>
+    public static void SendChargePrime(ClientSession session, ChargePrimed charge, long fileTime) =>
+        session.SendNotification(
+            "OnGodmaPrimeItem", "clientID", InventoryWire.Id(charge.ShipId),
+            Py.KeyVal(
+                ("itemID", ChargeKey(charge.ShipId, charge.Flag, charge.TypeId)),
+                ("invItem", PyNone.Instance),
+                ("activeEffects", new PyDict([])),
+                ("attributes", DogmaAttributes(charge.Attributes)),
+                ("description", new PyStr("charge")),
+                ("time", new PyLong(fileTime)),
+                ("wallclockTime", new PyLong(fileTime))));
+
+    /// <summary>Updates the rounds in a fitted charge's sublocation. A zero quantity empties the slot.</summary>
+    public static void SendChargeQuantity(ClientSession session, long characterId, ChargeQuantityChanged charge, long fileTime) =>
+        session.SendNotification(
+            "OnModuleAttributeChanges", "clientID",
+            new PyList([AttributeChange(characterId, ChargeKey(charge.ShipId, charge.Flag, charge.TypeId),
+                ShipSnapshot.QuantityCharge, fileTime, charge.Old, charge.New)]));
+
+    /// <summary>What the client is told of a change of ammunition, event by event in the order the ship worked it out.</summary>
+    public static void SendAmmo(ClientSession session, long characterId, ShipOutcome outcome,
+        Func<Eve.Inventory.Item, ItemRow> rowOf, long fileTime)
+    {
+        if (outcome is Reloaded reloaded)
+        {
+            outcome = reloaded.Changed;
+        }
+        if (outcome is not AmmoChanged changed)
+        {
+            return;
+        }
+        // a ship in space is told what moved in its hold as a batch for the ship (the reference's OnItemsChanged, with the hold named); docked clients use item changes
+        var inSpace = session.DockedLocationId is null;
+        var cargo = Py.Tuple(new PyStr("Ship"), InventoryWire.Id(changed.ShipId), new PyStr("ShipCargo"));
+        foreach (var e in changed.Events)
+        {
+            switch (e)
+            {
+                case ItemChanged when changed.ItemChangesAnnouncedExternally:
+                    break;
+                case ItemChanged item when inSpace:
+                    SendItemsChanged(session, item, rowOf, cargo, "charid");
+                    break;
+                case ItemChanged item:
+                    SendItemChange(session, item, rowOf);
+                    break;
+                case ChargeBeingLoaded loading:
+                    session.SendNotification("OnChargeBeingLoadedToModule", "charid", new PyList([.. loading.ModuleIds.Select(InventoryWire.Id)]), new PyInt(loading.ChargeTypeId), new PyInt(loading.ReloadMs));
+                    break;
+                case ChargeQuantityChanged quantity:
+                    SendChargeQuantity(session, characterId, quantity, fileTime);
+                    break;
+                case ChargePrimed primed:
+                    SendChargePrime(session, primed, fileTime);
+                    break;
+                case RepairPasteShortage:
+                    session.SendNotification("OnRemoteMessage", "clientID",
+                        new PyStr("NotEnoughRepairMaterialToFinishAllRepairs"), PyNone.Instance);
+                    break;
+                case ModuleAttributesChanged attributes:
+                    session.SendNotification(
+                        "OnModuleAttributeChanges", "clientID",
+                        new PyList([.. attributes.Changes.Select(c => AttributeChange(characterId, c.ItemId, c.AttributeId, fileTime, c.Old, c.New))]));
+                    break;
+                case FittingRefreshed refreshed:
+                    foreach (var module in refreshed.Modules)
+                    {
+                        session.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(rowOf(module)), new PyDict([]), PyNone.Instance);
+                    }
+                    break;
+            }
+        }
+    }
+
     private static bool IsCharacterAttribute(int attributeId) => attributeId is >= 164 and <= 168;
 
     private static PyValue AttributeNumber(int attributeId, double value, bool characterAttribute) =>

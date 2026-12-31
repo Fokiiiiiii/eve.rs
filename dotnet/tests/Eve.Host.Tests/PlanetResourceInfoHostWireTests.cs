@@ -12,7 +12,7 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [PgFact]
-    public async Task Gm_resource_base_layer_sends_full_little_endian_harmonics_and_checks_the_account_role()
+    public async Task Gm_resource_layers_return_the_reference_harmonics_for_base_and_nuggets()
     {
         const long planetId = 40_486_618;
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
@@ -34,6 +34,76 @@ public partial class HostServerTests
         Assert.Equal(30 * 30 * sizeof(float), data.Length);
         Assert.Equal(Math.Sqrt(4 * Math.PI) * 0.5, BinaryPrimitives.ReadSingleLittleEndian(data), 5);
         Assert.InRange(Math.Abs(BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(sizeof(float)))), 0, 1e-5f);
+
+        var nuggets = await service.GMGetCompleteResource(new ServiceCall
+        {
+            Method = "GMGetCompleteResource",
+            Session = session,
+            BoundObjectParameters = new PyLong(planetId),
+            Args = [new PyInt(2268), new PyStr("nuggets")],
+        });
+        var nuggetFields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(nuggets).Args);
+        Assert.Contains(nuggetFields.Entries, entry => entry.Key == new PyStr("numBands") && entry.Value == new PyInt(30));
+        var nuggetData = Assert.IsType<PyBytes>(nuggetFields.Entries.Single(entry => entry.Key == new PyStr("data")).Value);
+        Assert.Equal(data, nuggetData.Value.ToArray());
+    }
+
+    [PgFact]
+    public async Task Gm_planet_distribution_returns_the_maps_used_by_the_client_for_the_requested_point()
+    {
+        const long planetId = 40_486_618;
+        const int resource = 2268;
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        var field = new DeterministicResourceField();
+        var service = new PlanetMgrService(source, null!, null!, field, null!, null!, null!,
+            () => FixedNowMs, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, "unused");
+        var session = new ClientSession { CharacterId = 90_081 };
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+
+        async Task<PyDict> ReportAsync(double theta, double phi)
+        {
+            var nested = Py.Tuple(new PyStr("GMGetLocalDistributionReport"),
+                Py.Tuple(new PyLong(planetId), Py.Tuple(new PyReal(theta), new PyReal(phi))), PyNone.Instance);
+            var call = new ServiceCall { Method = "MachoBindObject", Session = session, Args = [new PyLong(planetId), nested] };
+            return Assert.IsType<PyDict>(Assert.IsType<PyTuple>(await service.MachoBindObject(call)).Items[1]);
+        }
+
+        double ResourceValue(PyDict report, string layer)
+        {
+            var values = Assert.IsType<PyDict>(report.Entries.Single(entry => entry.Key == new PyStr(layer)).Value);
+            Assert.Equal([2073L, 2267L, 2268L, 2270L, 2288L],
+                values.Entries.Select(entry => Assert.IsType<PyInt>(entry.Key).Value).Order().ToArray());
+            return Assert.IsType<PyReal>(values.Entries.Single(entry => entry.Key == new PyInt(resource)).Value).Value;
+        }
+
+        var first = await ReportAsync(0.25, 0.5);
+        Assert.Equal(field.ValueAt(planetId, resource, 0.25, 0.5), ResourceValue(first, "base"));
+        Assert.Equal(ResourceValue(first, "base"), ResourceValue(first, "raw"));
+        Assert.Equal(ResourceValue(first, "raw"), ResourceValue(first, "final"));
+        Assert.Equal(0, ResourceValue(first, "deplete"));
+        Assert.Equal(PlanetSurvey.QualityOf(field, planetId, resource), ResourceValue(first, "quality"));
+
+        var second = await ReportAsync(1.75, 2.5);
+        Assert.Equal(field.ValueAt(planetId, resource, 1.75, 2.5), ResourceValue(second, "final"));
+        Assert.NotEqual(ResourceValue(first, "final"), ResourceValue(second, "final"));
+    }
+
+    [Fact]
+    public void Planet_resource_quality_samples_the_full_azimuth_and_only_valid_polar_angles()
+    {
+        Assert.Equal(PlanetRules.MaxResourceValue * 255 * 0.5,
+            PlanetSurvey.QualityOf(new FarSideResourceField(), 1, 2268));
+    }
+
+    private sealed class FarSideResourceField : IResourceField
+    {
+        public double ValueAt(long planetId, int resourceTypeId, double theta, double phi)
+        {
+            Assert.InRange(theta, 0, Math.Tau);
+            Assert.InRange(phi, 0, Math.PI);
+            return theta > 1.5 * Math.PI ? PlanetRules.MaxResourceValue : 0;
+        }
     }
 
     private sealed class ConstantResourceField : IResourceField
@@ -98,7 +168,22 @@ public partial class HostServerTests
                 Session = new ClientSession { CharacterId = owner },
                 Cancellation = timeout.Token,
             }));
-            Assert.Equal(Py.Tuple(new PyInt(preview.MaxValue), new PyLong(preview.CycleTime), new PyInt(preview.NumCycles)), reply.Items[1]);
+            var expected = Py.Tuple(new PyInt(preview.MaxValue), new PyLong(preview.CycleTime), new PyInt(preview.NumCycles));
+            Assert.Equal(expected, reply.Items[1]);
+
+            var unsavedPin = Py.Tuple(new PyInt(1), new PyInt(1));
+            var unsaved = Py.Tuple(new PyStr("GetProgramResultInfo"), Py.Tuple(unsavedPin, new PyInt(resource),
+                new PyList([Py.Tuple(new PyInt(head.Id), new PyReal(head.Latitude), new PyReal(head.Longitude))]),
+                new PyReal(headRadius)), PyNone.Instance);
+            var unsavedReply = Assert.IsType<PyTuple>(await service.MachoBindObject(new ServiceCall
+            {
+                Method = "MachoBindObject",
+                Args = [new PyLong(planetId), unsaved],
+                Session = new ClientSession { CharacterId = owner },
+                Cancellation = timeout.Token,
+            }));
+            Assert.Equal(expected, unsavedReply.Items[1]);
+            Assert.Equal(3, (await store.ReadAsync(owner, planetId))!.Pins.Count);
         }
         finally
         {

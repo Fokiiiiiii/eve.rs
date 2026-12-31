@@ -248,7 +248,7 @@ internal sealed partial class CharacterServicesComposition
                 throw MachoErrors.ThrowUserError("ErrorCreatingNewbieShip");
 
             var prepared = await ships.PrepareNewbieShipAsync(
-                characterId.Value, locationId.Value, currentShipId, race.ShipTypeId, cancellationToken);
+                characterId.Value, locationId.Value, currentShipId, race, cancellationToken);
             if (prepared.AlreadyInNewbieShip)
                 throw MachoErrors.ThrowUserError("AlreadyInNewbieShip");
             if (prepared.Preparation is not { } shipPreparation)
@@ -289,7 +289,9 @@ internal sealed partial class CharacterServicesComposition
                 session.Change(("shipid", new PyLong(shipPreparation.Ship.Id)));
             }
 
-            await ships.HealAsync(characterId.Value, shipPreparation.Ship.Id, cancellationToken);
+            if (shipPreparation.Created)
+                session.SendNotification("OnPodOrCorvetteAssembly", "charid",
+                    InventoryWire.Id(shipPreparation.Ship.Id), new PyInt(shipPreparation.Ship.TypeId));
         }
         catch (OperationCanceledException)
         {

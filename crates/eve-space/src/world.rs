@@ -1,5 +1,5 @@
 //! A solar system's stations and celestials, built from the static data: what a ship undocking finds around it.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use eve_destiny::Vec3;
@@ -222,6 +222,7 @@ pub struct World {
 pub(crate) struct SimulationProfiles {
     // The profiles never grow after loading; spare emitter slots are particularly large.
     pub(crate) electronic: HashMap<i32, Box<[crate::npc::electronic::Emitter]>>,
+    pub(crate) drone_bandwidth_suppressors: HashSet<i32>,
     pub(crate) ice_drone: HashMap<i32, bool>,
     pub(crate) turrets: HashMap<i32, (f64, f64)>,
     pub(crate) fof_ranges: HashMap<i32, f64>,
@@ -294,6 +295,14 @@ impl World {
                     || line.contains("263")
             },
             |key, record| {
+                // targetDroneBandwidthMultiplier, applied when a CONCORD responder acquires its lock.
+                if let Ok(type_id) = i32::try_from(key)
+                    && record["dogmaEffects"].as_array().is_some_and(|effects| {
+                        effects.iter().any(|effect| i(effect, "effectID") == Some(3661))
+                    })
+                {
+                    profiles.drone_bandwidth_suppressors.insert(type_id);
+                }
                 if let Some(attributes) = record["dogmaAttributes"].as_array() {
                     let attribute = |id| {
                         attributes

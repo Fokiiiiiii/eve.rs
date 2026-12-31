@@ -1,4 +1,6 @@
 using Eve.Data;
+using Eve.Dogma;
+using Eve.Inventory;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Space;
@@ -16,13 +18,27 @@ public partial class HostServerTests
         var schema = $"ship_dirt_host_{Guid.NewGuid():N}";
         await PgShipConfigurationStore.MigrateAsync(source, schema);
         var store = new PgShipDirtStore(source, schema);
-        const long shipId = 700002;
+        var inventorySchema = $"{schema}_items";
+        await PgItemStore.MigrateAsync(source, inventorySchema);
+        var items = new PgItemStore(source, inventorySchema);
+        const long owner = 90_081;
+        const int shipType = 587;
+        var statics = new DogmaStatic([], [], [new TypeDef(shipType, 25, 6, new Dictionary<int, double>(), [], "Frigate")]);
+        var ships = new CharacterShips(source, statics, null!, items, null!, null!);
+        long shipId;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            shipId = await items.CreateAsync(connection, transaction, new NewItem(shipType, owner, 600, ItemFlags.Hangar, 1, true));
+            await transaction.CommitAsync();
+        }
         Start(
-            configure: registry => registry.Register(new ShipService(null!, () => FixedNowMs, shipDirts: store)),
+            configure: registry => registry.Register(new ShipService(null!, () => FixedNowMs, ships: ships, shipDirts: store)),
             sessionOpened: opened =>
             {
+                opened.CharacterId = owner;
                 opened.Set("stationid", new PyInt(600));
-                opened.Set("shipid", new PyLong(shipId));
+                opened.Set("shipid", new PyLong(shipId + 1));
             });
 
         try
@@ -52,7 +68,7 @@ public partial class HostServerTests
         }
         finally
         {
-            await using var command = source.CreateCommand($"DROP SCHEMA {schema} CASCADE");
+            await using var command = source.CreateCommand($"DROP SCHEMA {schema}, {inventorySchema} CASCADE");
             await command.ExecuteNonQueryAsync();
         }
     }

@@ -771,7 +771,7 @@ public class SpaceServiceTests
         Assert.Equal(capsuleId, session.GetInt("shipid"));
         blockers = ["weapon_timer"];
 
-        var board = await rig.ShipCallAsync(session, "Board", oid, new PyLong(shipId), new PyLong(capsuleId));
+        var board = await rig.ShipCallAsync(session, "Board", oid, new PyLong(shipId), new PyLong(shipId));
 
         Assert.IsType<PyTuple>(board);
         Assert.Equal(shipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
@@ -1185,31 +1185,23 @@ public class SpaceServiceTests
         Assert.Equal(ship.Id, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
     }
 
-    [PgFact]
-    public async Task Boarding_with_a_stale_current_ship_id_is_refused_without_changing_session_or_custody()
+    [PgTheory]
+    [InlineData("ActivateShip")]
+    [InlineData("Board")]
+    public async Task Docked_ship_activation_uses_the_session_hull_when_the_old_ship_argument_is_stale(string operation)
     {
         var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
-        var offers = await rig.Ships.GrantAsync(character.CharacterId, Rig.Cockroach, 1, singleton: true) ?? [];
-        var offered = Assert.Single(offers);
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, Rig.Cockroach);
+        var next = Assert.Single((await rig.Ships.GrantAsync(character.CharacterId, Rig.Cockroach, 1, singleton: true))!).After;
         var oid = await rig.BindShipAsync(session);
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(
-            session,
-            "Board",
-            oid,
-            new PyLong(offered.After.Id),
-            new PyLong(character.ShipId + 1)));
+        var result = Assert.IsType<PyTuple>(await rig.ShipCallAsync(session, operation, oid,
+            InventoryWire.Id(next.Id), InventoryWire.Id(character.ShipId + 1)));
 
-        Assert.Equal("DeniedShipChanged", error.Error.UserErrorMessage);
-        Assert.Equal(character.ShipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
-        Assert.Equal(character.ShipId, session.GetInt("shipid"));
-        var hulls = new[]
-        {
-            (await rig.Items.GetAsync(character.ShipId))!,
-            (await rig.Items.GetAsync(offered.After.Id))!,
-        };
-        Assert.All(hulls, hull => Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (hull.LocationId, hull.Flag)));
+        Assert.Equal(4, result.Items.Count);
+        Assert.Equal(next.Id, session.GetInt("shipid"));
+        Assert.Equal(next.Id, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
     }
 
     [PgTheory]

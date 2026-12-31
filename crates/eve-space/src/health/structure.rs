@@ -77,8 +77,12 @@ impl StructureHealth {
     }
 
     pub(crate) fn repair_paused(&self, now: i64) -> bool {
-        self.hit_this_second(now)
-            && self.taken.iter().zip(self.limits.repair_pause).any(|(taken, pause)| *taken >= pause)
+        self.second == now.div_euclid(TICKS_PER_SECOND)
+            && self
+                .taken
+                .iter()
+                .zip(self.limits.repair_pause)
+                .any(|(taken, pause)| *taken > 0.0 && *taken >= pause)
     }
 
     pub(crate) fn set_layer(&mut self, state: i32, now: i64) {
@@ -138,9 +142,7 @@ impl StructureHealth {
         self.health = health;
     }
 
-    /// A hit of `raw` damage at `now`, cut to what the layer it lands in may still take this second. `None` when the structure has nothing to hurt.
-    /// The layers are linear in the damage within one layer, so a cut hit is the whole hit scaled down; a hit that crosses into the next layer is
-    /// scaled by its first layer's allowance (a stated approximation).
+    /// Apply each layer's remaining allowance after resistance, including on spillover.
     pub fn apply(&mut self, now: i64, raw: Damage) -> Option<StructureHit> {
         let second = now.div_euclid(TICKS_PER_SECOND);
         if second != self.second {
@@ -152,23 +154,16 @@ impl StructureHealth {
             // a destroyed structure takes nothing more (the host decides what its destruction means)
             return None;
         }
-        let active = if layers.shield > 0.0 {
-            0
-        } else if layers.armor > 0.0 {
-            1
-        } else {
-            2
-        };
-        let trial = self.health.clone().apply(now, raw)?;
-        let allowance = (self.limits.per_second[active] - self.taken[active]).max(0.0);
-        let used = taken_in(&trial.taken, active);
-        let scale = if used > allowance && used > 0.0 { allowance / used } else { 1.0 };
-        let applied = self.health.apply(now, raw.map(|d| d * scale))?;
+        let remaining = std::array::from_fn(|i| {
+            // A missing SDE limit arrives as zero, distinct from an exhausted positive limit.
+            let limit = self.limits.per_second[i];
+            if limit == 0.0 { f64::INFINITY } else { (limit - self.taken[i]).max(0.0) }
+        });
+        let applied = self.health.apply_through(now, raw, true, remaining)?;
         for (layer, total) in self.taken.iter_mut().enumerate() {
             *total += taken_in(&applied.taken, layer);
         }
-        let over_threshold =
-            self.taken.iter().zip(self.limits.repair_pause).any(|(taken, pause)| *taken >= pause);
+        let over_threshold = self.repair_paused(now);
         let emptied = emptied(&applied);
         Some(StructureHit {
             depleted: emptied.last().copied(),
@@ -208,6 +203,32 @@ mod tests {
             500.0,
             "the next second's allowance is whole again"
         );
+    }
+
+    #[test]
+    fn a_crossing_hit_respects_each_layers_remaining_budget() {
+        let mut target = structure(0);
+        target.restore(Condition { shield_charge: 0.1, ..Condition::FULL }, 0);
+        let hit = target.apply(0, [800.0, 0.0, 0.0, 0.0]).unwrap();
+        assert_eq!(hit.emptied, [Layer::Shield]);
+        assert_eq!(hit.taken, Layers { shield: 100.0, armor: 200.0, structure: 0.0 });
+        assert_eq!(target.apply(0, [800.0; 4]).unwrap().taken.armor, 0.0);
+
+        let mut target = structure(0);
+        target.restore(Condition { shield_charge: 0.1, armor_damage: 0.75, ..Condition::FULL }, 0);
+        let hit = target.apply(0, [800.0, 0.0, 0.0, 0.0]).unwrap();
+        assert_eq!(hit.emptied, [Layer::Shield, Layer::Armor]);
+        assert_eq!(hit.taken, Layers { shield: 100.0, armor: 125.0, structure: 100.0 });
+    }
+
+    #[test]
+    fn an_untouched_layer_with_no_threshold_does_not_pause_repair() {
+        let mut target = structure(0);
+        target.limits.repair_pause = [300.0, 0.0, 0.0];
+        assert!(!target.apply(0, [100.0, 0.0, 0.0, 0.0]).unwrap().over_threshold);
+        assert!(!target.repair_paused(0));
+        assert!(target.apply(0, [200.0, 0.0, 0.0, 0.0]).unwrap().over_threshold);
+        assert!(target.repair_paused(0));
     }
 
     #[test]

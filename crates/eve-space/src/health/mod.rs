@@ -298,12 +298,12 @@ impl Health {
 
     /// A hit of `raw` damage at `now`: the shield takes what it can, then the armor, then the hull. None when there is nothing to hurt.
     pub fn apply(&mut self, now: i64, raw: Damage) -> Option<Applied> {
-        self.apply_through(now, raw, true)
+        self.apply_through(now, raw, true, [f64::INFINITY; 3])
     }
 
     /// A hit of `raw` damage that the layers take as it is (a damage-over-time tick: the resistances do not apply to it).
     pub fn apply_unresisted(&mut self, now: i64, raw: Damage) -> Option<Applied> {
-        self.apply_through(now, raw, false)
+        self.apply_through(now, raw, false, [f64::INFINITY; 3])
     }
 
     /// Applies an already-resolved damage amount across shield, armor, and structure without inventing a damage type.
@@ -379,7 +379,7 @@ impl Health {
     }
 
     /// `apply`, with the resonances of the layers when `resisted`, and with none (every kind goes through whole) when not.
-    fn apply_through(&mut self, now: i64, raw: Damage, resisted: bool) -> Option<Applied> {
+    fn apply_through(&mut self, now: i64, raw: Damage, resisted: bool, limits: [f64; 3]) -> Option<Applied> {
         if !self.vitals.hurtable() {
             return None;
         }
@@ -395,7 +395,7 @@ impl Health {
         } else {
             Resonances::default()
         };
-        for layer in 0..3 {
+        for (layer, limit) in limits.into_iter().enumerate() {
             let (most, hp, resonance) = match layer {
                 0 => (max.shield, now_layers.shield, resonances.shield),
                 1 => (max.armor, now_layers.armor, resonances.armor),
@@ -405,12 +405,17 @@ impl Health {
                 continue;
             }
             let effective: f64 = left.iter().zip(resonance).map(|(d, r)| d * r).sum();
-            if effective <= 0.0 {
-                continue;
+            // A live layer absorbs anything it resists or its damage limit blocks.
+            if effective <= 0.0 || limit <= 0.0 {
+                break;
             }
             // what the layer takes of each kind, before its resonance
             let mut part_of = [0.0; 4];
-            let (used, remaining) = if effective <= hp + 1e-9 {
+            let (used, remaining) = if limit < hp && effective > limit {
+                part_of = left.map(|d| d * (limit / effective));
+                left = [0.0; 4];
+                (limit, hp - limit)
+            } else if effective <= hp + 1e-9 {
                 part_of = left;
                 left = [0.0; 4];
                 (effective, hp - effective)

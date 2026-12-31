@@ -1809,6 +1809,16 @@ fn a_neutralizer_made_for_bigger_ships_is_weaker_against_a_smaller_target_in_pro
 }
 
 #[test]
+fn capacitor_warfare_rounds_the_combined_multiplier_before_scaling_the_amount() {
+    let (mut scene, t) = reaching(5_000.0);
+    let before = charge(&scene, B, t);
+    let neutralize = Remote::Neutralize { amount: 40.0, signature_resolution: 84.0 };
+    scene.activate(A, projected(neutralize, Applies::CycleStart, partner()), t);
+    // 28 / 84 gives 0.333333 after rounding, so the drain is 13.33332 GJ.
+    assert!((before - charge(&scene, B, t) - 13.333_32).abs() < 1e-9);
+}
+
+#[test]
 fn a_nosferatu_takes_from_a_ship_that_holds_more_than_it_does_and_nothing_from_one_that_holds_less() {
     let (mut scene, t) = reaching(5_000.0);
     scene.pilots.get_mut(&B).unwrap().ship.spec.energy_warfare_resistance = 0.5;
@@ -2439,9 +2449,10 @@ fn a_web_in_falloff_slows_less_and_two_webs_stack_with_the_penalty() {
     let (mut scene, t) = reaching(12_500.0);
     let base = speed_of(&scene, B);
     scene.activate(A, web(MODULE, -60.0), t);
-    // half way through the falloff: a share of 0.840896
-    // (the ships stand still, to a few centimetres)
-    assert!((speed_of(&scene, B) - base * (1.0 - 0.6 * 0.840896)).abs() < 0.1, "{}", speed_of(&scene, B));
+    // Hostile effects retain the exact falloff factor until the target attribute is evaluated.
+    let excess = scene.apart(A, B).unwrap() - 10_000.0;
+    let share = 0.5_f64.powf((excess / 5_000.0).powi(2));
+    assert!((speed_of(&scene, B) / base - (1.0 - 0.6 * share)).abs() < 1e-10);
     let (mut scene, t) = reaching(2_000.0);
     scene.activate(A, web(MODULE, -60.0), t);
     scene.activate(A, web(MODULE + 1, -60.0), t);
@@ -3356,7 +3367,7 @@ fn a_hardener_moves_the_armor_resonances_at_the_end_of_its_cycle_as_the_hit_says
     assert!(matches!(started.first(), Some(Out::Accepted { command: 17, .. })), "{started:?}");
     // the armor's resonances are the base times the seed while it runs (the host's told values, and the simulation's)
     assert!((scene.pilots[&A].ship.health.armor_resonance()[0] - 0.425).abs() < 1e-12);
-    // a hit of 1000 em lands before the cycle ends: 1000 x 0.425 goes into the armor
+    // The shield takes 220 EM before the remaining 780 reaches the reactive armor.
     scene.damage(spec().ship_id, [1000.0, 0.0, 0.0, 0.0], t + SECOND);
     let (out, _) = poll_until(&mut scene, t, 10.5);
     // the cycle ended: em falls to 0.67 (0.5 x 0.67), the others rise to 0.91 (0.35 x 0.91 for thermal)

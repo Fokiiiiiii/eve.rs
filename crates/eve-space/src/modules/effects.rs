@@ -374,13 +374,17 @@ impl Scene {
             return self.starbase_update(effect.target_id, 0, at, true);
         }
         let Some(target) = self.session_of(effect.target_id) else { return Vec::new() };
-        let Some(share) = self.apart(session, target).and_then(|apart| reach.share(apart)) else {
+        let Some(share) = self.apart(session, target).and_then(|apart| reach.exact_share(apart)) else {
             return Vec::new();
         };
-        // a neutralizer made for bigger ships is weaker against a ship that is smaller than it resolves
-        let resolved = |resolution: f64| {
-            let signature = self.pilots.get(&target).map_or(0.0, |pilot| pilot.ship.spec.signature_radius);
-            if resolution > 0.0 && signature > 0.0 { (signature / resolution).min(1.0) } else { 1.0 }
+        let hostile = what.hostile();
+        let share = if hostile { share } else { crate::health::round6(share) };
+        let energy_multiplier = |resolution: f64| {
+            let signature = self.pilots[&target].ship.spec.signature_radius;
+            let size =
+                if resolution > 0.0 && signature > 0.0 { (signature / resolution).min(1.0) } else { 1.0 };
+            let resistance = crate::health::round6(self.capacitor_warfare_multiplier(target).min(1.0));
+            crate::health::round6(share * resistance * size)
         };
         // The director owns the five reservoirs, including their recharge and support ships.
         let objective = self.pilots[&target].objective;
@@ -413,10 +417,7 @@ impl Scene {
             Remote::Transfer { amount } if array => array_change(amount * share),
             Remote::Transfer { amount } => self.give_capacitor(target, amount * share, at),
             Remote::Neutralize { amount, signature_resolution } => {
-                let strength = amount
-                    * share
-                    * resolved(*signature_resolution)
-                    * self.capacitor_warfare_multiplier(target);
+                let strength = amount * energy_multiplier(*signature_resolution);
                 if array {
                     array_change(-strength)
                 } else if charging
@@ -428,14 +429,11 @@ impl Scene {
                 }
             }
             Remote::Drain { amount, signature_resolution, ignore_capacitor_comparison } => {
-                let strength = amount
-                    * share
-                    * resolved(*signature_resolution)
-                    * self.capacitor_warfare_multiplier(target);
+                let strength = amount * energy_multiplier(*signature_resolution);
                 self.drain_capacitor(session, target, strength, *ignore_capacitor_comparison, at)
             }
         };
-        if what.hostile() {
+        if hostile {
             let attacker_ship = self.pilots.get(&session).map_or(0, |pilot| pilot.ship.spec.ship_id);
             let target_type_id = self.pilots.get(&target).map_or(0, |pilot| pilot.ship.spec.type_id);
             let source_owner_id = self.combat_owner(session);

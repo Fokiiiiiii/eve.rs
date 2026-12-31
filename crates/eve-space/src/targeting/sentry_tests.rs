@@ -57,8 +57,8 @@ fn an_automatic_battery_damages_only_the_attacker_and_observes_its_cycle() {
     let hit = scene.authorize_sentry_shot(BATTERY, request, 230, [10.0, 20.0, 30.0, 40.0], at);
     assert!(scene.authorize_sentry_shot(BATTERY, request, 230, [10.0, 20.0, 30.0, 40.0], at).is_empty());
     let left = scene.pilots[&B].ship.health.state_at(at).shield;
-    // The target fixture has 220 shield and resonances [0, 0.8, 0.6, 0.5]: this hit removes 54 points.
-    assert!((left - 166.0 / 220.0).abs() < 0.000001);
+    // The target fixture has 220 shield and resonances [1, 0.8, 0.6, 0.5]: this hit removes 64 points.
+    assert!((left - 156.0 / 220.0).abs() < 0.000001);
     assert_eq!(scene.pilots[&A].ship.health.state_at(at).shield, 1.0);
     assert!(hit.iter().any(|out| matches!(out, Out::Notify { session: B, name: "OnDamageMessage", .. })));
     assert!(scene.settle_batteries(at + SECOND).is_empty());

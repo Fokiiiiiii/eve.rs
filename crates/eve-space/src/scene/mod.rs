@@ -1676,8 +1676,6 @@ const HEAT_NOTIFY_INTERVAL_MIN_DELTA: f64 = 0.2;
 
 const HEAT_MAX_ADVANCE_SECONDS: f64 = 60.0;
 
-const HEAT_ZERO_EPSILON: f64 = 0.05;
-
 #[derive(Debug, Default, Clone)]
 struct HeatState {
     profile: Option<HeatProfile>,

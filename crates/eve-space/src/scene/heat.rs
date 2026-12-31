@@ -455,12 +455,12 @@ pub(super) fn rack_heat_after(
         return previous.max(0.0);
     }
     let previous = previous.clamp(0.0, capacity);
-    let next = if incoming_rate > 0.0 && generation_multiplier > 0.0 {
-        capacity - (capacity - previous) * (-(incoming_rate * generation_multiplier * delta_seconds)).exp()
-    } else if dissipation_rate > 0.0 {
-        previous * (-(dissipation_rate * delta_seconds)).exp()
+    // CalculateHeat (heatAttribute.py:15-24) only clears residual heat during cooling.
+    let next = if incoming_rate < 5e-8 {
+        let cooled = previous * (-dissipation_rate * delta_seconds).exp();
+        if cooled < 0.5 { 0.0 } else { cooled }
     } else {
-        previous
+        capacity - (capacity - previous) * (-(incoming_rate * generation_multiplier * delta_seconds)).exp()
     };
     next.clamp(0.0, capacity)
 }
@@ -638,7 +638,7 @@ pub(super) fn advance_rack_heat(state: &mut HeatState, cycling: &BTreeSet<i64>, 
     let dissipation = profile.dissipation_rate;
     for rack in HeatRack::ALL {
         let index = rack.index();
-        let next = rack_heat_after(
+        state.levels[index] = rack_heat_after(
             state.levels[index],
             capacities[index],
             incoming[index],
@@ -646,7 +646,6 @@ pub(super) fn advance_rack_heat(state: &mut HeatState, cycling: &BTreeSet<i64>, 
             dissipation[index],
             delta_seconds,
         );
-        state.levels[index] = if next < HEAT_ZERO_EPSILON { 0.0 } else { next };
     }
 }
 

@@ -161,16 +161,14 @@ fn penalty(n: usize) -> f64 {
 
 /// The factor percentages of one attribute make together: those that raise it and those that lower it are each worked from the strongest, which counts in full, down.
 fn stacked(percents: impl IntoIterator<Item = f64>) -> f64 {
-    stacked_with_limit(percents, usize::MAX)
-}
-
-fn stacked_with_limit(percents: impl IntoIterator<Item = f64>, limit: usize) -> f64 {
+    // stackingNurfedAttribute.py:12-13,97-100 limits each sign independently.
+    const LIMIT: usize = 8;
     let (mut up, mut down): (Vec<f64>, Vec<f64>) = percents.into_iter().partition(|p| *p >= 0.0);
     up.sort_by(|a, b| b.total_cmp(a));
     down.sort_by(|a, b| a.total_cmp(b));
     let work = |list: &[f64]| {
         list.iter()
-            .take(limit)
+            .take(LIMIT)
             .enumerate()
             .fold(1.0, |factor, (n, p)| factor * (1.0 + p / 100.0 * penalty(n)))
     };
@@ -285,8 +283,6 @@ impl Incoming {
     /// The numbers of the ship with what lands on it worked into `base`.
     pub(crate) fn worked(&self, base: &Base, stacks: &[crate::ship::AttributeStack]) -> Base {
         // These cycling effects all use PostPercent. Only that row joins the fitted sources.
-        // The client zips each sign with its eight denominators (stackingNurfedAttribute.py:12-13,97-100).
-        const LIMIT: usize = 8;
         let value = |attribute, local, pick: fn(&Lasting) -> Option<f64>| {
             if attribute == MAX_VELOCITY && local == 0.0 {
                 return 0.0;
@@ -297,10 +293,10 @@ impl Incoming {
                 return local;
             }
             if let Some(row) = stacks.iter().find(|row| row.attribute_id == attribute) {
-                let factor = stacked_with_limit(row.percents.iter().copied().chain(projected), LIMIT);
+                let factor = stacked(row.percents.iter().copied().chain(projected));
                 (row.basis * factor).clamp(row.floor, row.cap)
             } else {
-                local * stacked_with_limit(projected, LIMIT)
+                local * stacked(projected)
             }
         };
         Base {

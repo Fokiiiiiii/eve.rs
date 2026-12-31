@@ -116,13 +116,16 @@ fn a_hit_that_does_nothing_does_not_change_the_ship() {
 }
 
 #[test]
-fn a_kind_of_damage_the_shield_does_not_resist_at_all_goes_through_to_the_armor() {
-    // the shield's em resonance is 0: nothing of it is taken there (a layer that would take nothing is skipped), the armor takes it at 0.5
-    let mut health = health();
-    let applied = health.apply(0, [50.0, 0.0, 0.0, 0.0]).unwrap();
-    assert_eq!(applied.taken.shield, 0.0);
-    assert_eq!(applied.taken.armor, 25.0);
-    assert_eq!(applied.after.shield, 220.0);
+fn a_live_immune_layer_absorbs_the_hit_but_an_empty_layer_does_not() {
+    let mut ship = health();
+    let em = [50.0, 0.0, 0.0, 0.0];
+    let blocked = ship.apply(0, em).unwrap();
+    assert_eq!(blocked.before, blocked.after);
+    assert!(blocked.attribute_changes().is_empty());
+    assert_eq!(ship.condition_at(0), Condition::FULL);
+
+    ship.apply(0, [0.0, 0.0, 0.0, 440.0]).unwrap();
+    assert_eq!(ship.apply(0, em).unwrap().taken.armor, 25.0);
 }
 
 #[test]

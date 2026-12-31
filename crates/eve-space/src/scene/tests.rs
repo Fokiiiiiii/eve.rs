@@ -74,7 +74,7 @@ pub(crate) fn spec() -> ShipSpec {
             armor_hp: 137.5,
             structure_hp: 201.25,
             resonances: crate::health::Resonances {
-                shield: [0.0, 0.8, 0.6, 0.5],
+                shield: [1.0, 0.8, 0.6, 0.5], // SDE type 601, attributes 271, 274, 273, 272
                 armor: [0.5, 0.35, 0.25, 0.1],
                 structure: [0.33, 0.33, 0.33, 0.33],
             },
@@ -3671,6 +3671,30 @@ fn rack_heat_uses_exponential_generation_and_dissipation() {
 }
 
 #[test]
+fn dogma_rack_heat_rounds_to_zero_only_while_cooling() {
+    // heatAttribute.py:15-24 uses the rounded value only for the cooling cutoff.
+    assert_eq!(rack_heat_after(0.5, 100.0, 0.0, 1.0, 0.01, 1.0), 0.0);
+    assert_eq!(rack_heat_after(0.5, 100.0, 0.0, 1.0, 0.0, 1.0), 0.5);
+    assert_eq!(rack_heat_after(0.4, 100.0, 4e-8, 1.0, 0.01, 1.0), 0.0);
+    assert_eq!(rack_heat_after(1.0, 100.0, 5e-8, 0.0, 0.01, 1.0), 1.0);
+
+    let mut scene = scene();
+    let profile = heat_profile_for_spec(1);
+    let module = &profile.modules[0];
+    let module_id = module.module_id;
+    let (rack, _) = heat_rack_slot(module.flag).unwrap();
+    scene.set_heat_profile(SESSION, profile, NOON).unwrap();
+    scene.set_module_overheat(SESSION, module_id, true, NOON).unwrap();
+    let state = &mut scene.pilots.get_mut(&SESSION).unwrap().heat;
+    let cycling = BTreeSet::from([module_id]);
+    for step in 1..=100 {
+        advance_rack_heat(state, &cycling, NOON + step * (TICKS_PER_SECOND / 100));
+    }
+    let expected = 100.0 * (1.0 - (-0.01_f64).exp());
+    assert!((state.levels[rack.index()] - expected).abs() < 1e-9);
+}
+
+#[test]
 fn heat_damage_chance_is_zero_when_cold_and_falls_off_by_slot_distance() {
     assert_eq!(heat_damage_chance(0.0, 100.0, 0.63, 0), 0.0);
     assert_eq!(heat_damage_chance(100.0, 100.0, 0.63, 0), 1.0);
@@ -4803,6 +4827,8 @@ fn silo_reports_shield_crossing_and_only_takes_damage_in_the_window() {
     use crate::link::SlimValue;
     let mut scene = scene();
     let mut placement = reinforced_once_placement(&scene, 4_736, 81_933);
+    // SDE type 81933 has no damage limits. OrbitalWorld sends zero for missing attributes.
+    placement.limits.per_second = [0.0; 3];
     placement.status.state = 0;
     let parent = placement.planet_id;
     scene.place_structure(placement, NOON);
@@ -4901,7 +4927,8 @@ fn a_skyhook_is_reinforced_when_its_shield_is_empty_and_can_be_shot_afterwards()
 fn a_mercenary_den_is_a_deployable_with_its_component_fields_and_reports_its_shield_once_a_second() {
     use crate::link::SlimValue;
     let mut scene = scene();
-    let placement = reinforced_once_placement(&scene, 4_810, 85_230);
+    let mut placement = reinforced_once_placement(&scene, 4_810, 85_230);
+    placement.limits.per_second = [0.0; 3]; // SDE type 85230 omits attributes 2034-2036.
     scene.place_structure(placement, NOON);
     assert_eq!(structure_field(&scene, "categoryID"), Some(crate::wire::int(22)));
     assert_eq!(structure_field(&scene, "state"), None, "a den has no structure state");

@@ -96,11 +96,11 @@ pub fn application_factor_of(
     let velocity_factor = if speed <= 0.000_001 {
         1.0
     } else {
-        let base = (round6(signature_factor) * velocity) / speed.max(0.000_001);
+        let base = signature_factor * velocity / speed;
         let raised = base.powf(reduction_exponent_of(reduction_factor, reduction_sensitivity));
         if raised.is_finite() { raised } else { 1.0 }
     };
-    round6(1.0_f64.min(round6(signature_factor)).min(velocity_factor))
+    round6(1.0_f64.min(signature_factor).min(velocity_factor))
 }
 
 /// The explosion of a missile as its launcher's numbers give it (a fighter's missiles: the squadron's own, no missile in flight). What a target takes is the
@@ -527,6 +527,18 @@ mod tests {
             application_factor_of(20.0, 170.0, 1.0, DEFAULT_REDUCTION_SENSITIVITY, 10.0, 680.0),
             0.125
         );
+    }
+
+    #[test]
+    fn the_speed_term_uses_the_unrounded_signature_ratio() {
+        // (20 / 30) * (160 / 200) = 8 / 15. Rounding 2 / 3 first would give 0.533334.
+        let blast = Blast {
+            explosion_radius: 30.0,
+            explosion_velocity: 160.0,
+            reduction_factor: 1.0,
+            reduction_sensitivity: DEFAULT_REDUCTION_SENSITIVITY,
+        };
+        assert_eq!(blast.applied([100.0; 4], 20.0, 200.0), [53.333_3; 4]);
     }
 
     #[test]

@@ -113,6 +113,11 @@ impl Reach {
     /// The share of a cycle's strength that lands on a target `apart` metres off (surface to surface), or None when it is out of range (the reference's
     /// `resolveAssistanceMultiplier` and `resolveHostileRangeMultiplier`: a metre of slack at each limit).
     pub fn share(&self, apart: f64) -> Option<f64> {
+        self.exact_share(apart).map(crate::health::round6)
+    }
+
+    // Hostile effects keep full precision through falloff; assistance rounds the range factor.
+    fn exact_share(&self, apart: f64) -> Option<f64> {
         let (optimal, falloff) = (self.optimal.max(0.0), self.falloff.max(0.0));
         if apart <= optimal + 1.0 {
             return Some(1.0);
@@ -121,8 +126,7 @@ impl Reach {
         if falloff <= 0.0 || beyond > falloff + 1.0 {
             return None;
         }
-        let share = 0.5_f64.powf((beyond / falloff.max(1.0)).powi(2));
-        Some((share * 1e6).round() / 1e6)
+        Some(0.5_f64.powf((beyond / falloff.max(1.0)).powi(2)))
     }
 
     /// The farthest a target may be for the effect to reach it (what the client is told when a module is asked to reach too far).

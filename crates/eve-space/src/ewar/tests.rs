@@ -144,6 +144,46 @@ fn guidance_disruptions_stack_with_the_penalty_and_work_on_the_missiles_alone() 
 }
 
 #[test]
+fn dogma_disruption_uses_the_eight_strongest_modifiers_per_direction() {
+    // stackingNurfedAttribute.py:12-13,97-100 pairs each sorted side with eight weights.
+    let mut incoming = Incoming::default();
+    for source in 1..=9 {
+        let amount = if source == 1 { 10.0 } else { 20.0 };
+        incoming.upsert(
+            source,
+            10,
+            Lasting::Disrupt { range_percent: -amount, falloff_percent: -amount, tracking_percent: -amount },
+            100,
+        );
+        incoming.upsert(
+            source,
+            11,
+            Lasting::GuidanceDisrupt {
+                velocity_percent: -amount,
+                delay_percent: -amount,
+                aoe_velocity_percent: -amount,
+                aoe_cloud_percent: amount,
+            },
+            100,
+        );
+    }
+    let factor = |percent: f64| {
+        (0..8).map(|i| 1.0 + percent / (100.0 * (f64::from(i) / 2.67).powi(2).exp())).product::<f64>()
+    };
+    let down = factor(-20.0);
+    let up = factor(20.0);
+    let (range, falloff, tracking) = incoming.weapon_factors();
+    let guidance = incoming.missile_factors();
+    let reductions =
+        [range, falloff, tracking, guidance.velocity, guidance.flight_time, guidance.explosion_velocity];
+    for actual in reductions {
+        assert!((actual - down).abs() < 1e-12);
+    }
+    assert!((guidance.explosion_radius - up).abs() < 1e-12);
+    assert!((stacked([-20.0, 20.0].repeat(9)) - down * up).abs() < 1e-12);
+}
+
+#[test]
 fn a_record_is_renewed_by_the_same_module_and_the_numbers_are_worked_from_the_base() {
     let base = Base {
         max_velocity: 400.0,

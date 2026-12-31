@@ -52,6 +52,23 @@ public sealed class ContractEscrowContentsTests
             ContractType: type, EndStationId: type == 3 ? Rig.Station : 0, NumDays: type == 3 ? 1 : 0, RequestedItems: wanted);
 
     [PgFact]
+    public async Task AcademyCargoCannotChangeOwnerInsideAnOrdinaryShip()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var issuer = await rig.Pilot();
+        var ship = await rig.Make(new NewItem(587, issuer, Rig.Station, ItemFlags.Hangar, Singleton: true));
+        var cargo = await rig.Make(new NewItem(555, issuer, ship, ItemFlags.Cargo, Quantity: 12));
+        var writer = rig.Writer;
+        writer.IsAcademyType = type => type == 555;
+        var error = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
+            writer.CreateContractAsync(Req(issuer, 1, [new(ship, 1)], []), default).AsTask());
+        Assert.Equal("CannotTradeNonTradable", error.Message);
+        Assert.Equal(issuer, (await rig.Items.GetAsync(ship))!.OwnerId);
+        Assert.Equal(issuer, (await rig.Items.GetAsync(cargo))!.OwnerId);
+        Assert.Equal(ship, (await rig.Items.GetAsync(cargo))!.LocationId);
+    }
+
+    [PgFact]
     public async Task Exchange_requests_store_all_types_and_quantities_with_one_insert()
     {
         await using var r = await Rig.CreateAsync();
@@ -164,6 +181,44 @@ public sealed class ContractEscrowContentsTests
         var refused = await Assert.ThrowsAsync<ContractUserErrorException>(() => r.Writer.CreateContractAsync(Req(pilot, 1, [new(ship, 1)], []), default).AsTask());
         Assert.Equal("ConCannotTradeCurrentShip", refused.Message);
         Assert.Equal(pilot, (await r.Items.GetAsync(ship))!.OwnerId);
+    }
+
+    [PgFact]
+    public async Task AnExchangeCannotTakeAnOrdinaryShipContainingAcademyCargo()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var issuer = await rig.Pilot();
+        var pilot = await rig.Pilot();
+        var ship = await rig.Make(new NewItem(587, pilot, Rig.Station, ItemFlags.Hangar, Singleton: true));
+        var cargo = await rig.Make(new NewItem(555, pilot, ship, ItemFlags.Cargo, Quantity: 12));
+        var writer = rig.Writer;
+        writer.IsAcademyType = type => type == 555;
+        var contract = await writer.CreateContractAsync(Req(issuer, 1, [], [new(587, 1)]), default);
+        var error = await Assert.ThrowsAsync<ContractUserErrorException>(async () =>
+            await writer.AcceptItemExchangeAsync(contract.ContractId, pilot, 200, 0, false, 1000, default));
+        Assert.Equal("CannotTradeNonTradable", error.Message);
+        Assert.Equal(pilot, (await rig.Items.GetAsync(ship))!.OwnerId);
+        Assert.Equal(pilot, (await rig.Items.GetAsync(cargo))!.OwnerId);
+    }
+
+    [PgFact]
+    public async Task AnExchangeSelectsEligibleCargoWhenTwoLoadedShipsMatch()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var issuer = await rig.Pilot();
+        var pilot = await rig.Pilot();
+        var blocked = await rig.Make(new NewItem(587, pilot, Rig.Station, ItemFlags.Hangar, Singleton: true));
+        var available = await rig.Make(new NewItem(587, pilot, Rig.Station, ItemFlags.Hangar, Singleton: true));
+        var restricted = await rig.Make(new NewItem(555, pilot, blocked, ItemFlags.Cargo, Quantity: 12));
+        var goods = await rig.Make(new NewItem(34, pilot, available, ItemFlags.Cargo, Quantity: 2));
+        var writer = rig.Writer;
+        writer.IsAcademyType = type => type == 555;
+        var contract = await writer.CreateContractAsync(Req(issuer, 1, [], [new(587, 1)]), default);
+        await writer.AcceptItemExchangeAsync(contract.ContractId, pilot, 200, 0, false, 1000, default);
+        Assert.Equal(pilot, (await rig.Items.GetAsync(blocked))!.OwnerId);
+        Assert.Equal(pilot, (await rig.Items.GetAsync(restricted))!.OwnerId);
+        Assert.Equal(issuer, (await rig.Items.GetAsync(available))!.OwnerId);
+        Assert.Equal(issuer, (await rig.Items.GetAsync(goods))!.OwnerId);
     }
 
     [PgFact]

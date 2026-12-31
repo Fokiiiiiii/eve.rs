@@ -910,7 +910,7 @@ public sealed partial class CharacterShips(
             || request.LocationId != dockedLocationId || request.Flag != ItemFlags.Hangar
             || await items.GetAsync(request.ItemId, cancellationToken) is not { } item
             || item.OwnerId != characterId || item.LocationId != dockedLocationId
-            || item.Flag != ItemFlags.Hangar || !item.Singleton || item.Id == active.Ship.Id)
+            || item.Flag != ItemFlags.Hangar || !item.Singleton || item.Id == active.Ship.Id || statics.IsAcademyType(item.TypeId))
             return false;
 
         await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
@@ -957,7 +957,7 @@ public sealed partial class CharacterShips(
 
         await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         var type = statics.Type(item.TypeId);
-        if (type is null) return (null, false, false);
+        if (type is null || statics.IsAcademyType(item.TypeId)) return (null, false, false);
         var category = statics.CategoryName(type.CategoryId);
         var isShip = string.Equals(category, "Ship", StringComparison.OrdinalIgnoreCase);
         var isDrone = string.Equals(category, "Drone", StringComparison.OrdinalIgnoreCase);

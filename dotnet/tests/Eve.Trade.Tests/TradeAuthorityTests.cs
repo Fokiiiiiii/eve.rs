@@ -54,6 +54,33 @@ public sealed class TradeAuthorityTests
     }
 
     [PgFact]
+    public async Task AcademyItemsInsideAnOrdinaryShipAreNotTradable()
+    {
+        await using var rig = await RigWithTwoPilotsAsync();
+        var view = await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142);
+        var ship = await rig.CreateItemAsync(Alice, TradeRig.Station, TradeRig.Hangar, singleton: true, typeId: 587);
+        var sde = new Eve.Sde.SdeReader(rig.Source);
+        var list = Assert.Single(await sde.ReadAsync("typeLists", [992L]));
+        var types = new ItemTypeCatalog(sde);
+        var academy = await types.GetAsync(list.Doc.GetProperty("includedTypeIDs").EnumerateArray().Select(id => id.GetInt32()));
+        var charge = academy.Values.First(type => type.CategoryId == 8);
+        var stack = await rig.CreateItemAsync(Alice, ship, TradeRig.Cargo, quantity: 12, typeId: charge.TypeId);
+        var error = await Assert.ThrowsAsync<TradeRefusedException>(() => rig.Trades.StageAsync(view.TradeId, Alice, ship, 0));
+        Assert.Equal("ItemCannotBeTraded", error.ErrorName);
+        Assert.Equal(charge.TypeId, Assert.Single(error.TypeIds));
+        Assert.Equal(TradeRig.Station, (await rig.Items.GetAsync(ship))!.LocationId);
+        Assert.Equal(ship, (await rig.Items.GetAsync(stack))!.LocationId);
+
+        var staged = await rig.CreateItemAsync(Alice, TradeRig.Station, TradeRig.Hangar, singleton: true, typeId: 587);
+        await rig.Trades.StageAsync(view.TradeId, Alice, staged, 0);
+        await rig.CreateItemAsync(Alice, staged, TradeRig.Cargo, quantity: 12, typeId: charge.TypeId);
+        var changed = await Assert.ThrowsAsync<TradeRefusedException>(() =>
+            rig.Trades.OfferAsync(view.TradeId, Alice, [0m, 0m], new HashSet<long> { staged }));
+        Assert.Equal(charge.TypeId, Assert.Single(changed.TypeIds));
+        Assert.Equal(Alice, (await rig.Items.GetAsync(staged))!.OwnerId);
+    }
+
+    [PgFact]
     public async Task Stage_moves_a_whole_item_into_the_container_and_abort_returns_it_to_its_origin()
     {
         await using var rig = await RigWithTwoPilotsAsync();

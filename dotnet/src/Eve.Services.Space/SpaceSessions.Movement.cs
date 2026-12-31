@@ -283,6 +283,8 @@ public sealed partial class SpaceSessions
         {
             return false;
         }
+        if (DeclineAcademyAction(pilot.CharacterId, pilot.TypeId, AcademyDecline.Warp, pilot.SolarSystemId))
+            return false;
         if (TournamentRestricted?.Invoke(pilot.CharacterId, TournamentRestriction.Warp) == true)
             throw MachoErrors.Notice("Warping is restricted by the tournament referee.");
         if (pilot.SimulationScene.InstanceId > 0) throw MachoErrors.Notice(AbyssalWarpBlockedMessage);
@@ -439,6 +441,10 @@ public sealed partial class SpaceSessions
         {
             throw JumpRefused("SHIP_ID_MISMATCH");
         }
+        var targetSystem = GateRules?.DestinationOf(gateId) is { } destinationGate
+            ? GateRules.SolarSystemOf(destinationGate) : null;
+        if (targetSystem is { } target && DeclineAcademyAction(pilot.CharacterId, pilot.TypeId, AcademyDecline.Travel, target))
+            return None;
         // a ship that its buffs keep from jumping (disallowDriveJumping 2453, a fleet grant of the invulnerability core); the client's wording for it is not in the tables read
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDriveJumping, cancellationToken))
         {
@@ -450,8 +456,7 @@ public sealed partial class SpaceSessions
             throw GatePolicyRefused(policy);
         }
         await CheckGateRulesAsync(pilot, gateId, cancellationToken);
-        if (GateRules?.DestinationOf(gateId) is { } destinationGate &&
-            GateRules.SolarSystemOf(destinationGate) is { } destinationSystem)
+        if (targetSystem is { } destinationSystem)
         {
             try
             {

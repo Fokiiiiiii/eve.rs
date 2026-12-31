@@ -291,6 +291,27 @@ public partial class HostServerTests
     }
 
     [PgFact]
+    public async Task Academy_ship_cannot_spend_the_starter_jump_on_an_outbound_trip()
+    {
+        // movementFunctions.py:609-612 sends academy ships directly to this RPC.
+        await using var fixture = await ShipcasterFixture.CreateAsync(shipTypeId: 95860);
+        await fixture.PublishAsync();
+        var notices = new List<(long, AcademyDecline)>();
+        fixture.Rig.Space.AcademyDeclined = (pilot, reason) => notices.Add((pilot, reason));
+        var session = new ClientSession { SessionId = 1 };
+        fixture.OpenSession(session);
+        var service = fixture.Services().Single(service => service.Name == "starterShipcasterTravelMgr");
+        var result = await service.CallAsync(new ServiceCall
+        {
+            Session = session, Method = "CmdJumpThroughStarterShipcaster", Args = [new PyLong(TestStarterShipcasterId)],
+        });
+        Assert.Equal(PyNone.Instance, result);
+        Assert.Equal([(fixture.CharacterId, AcademyDecline.Travel)], notices);
+        Assert.True(await fixture.Store.HasUnusedStarterAtAsync(fixture.CharacterId, fixture.OriginSystemId));
+        Assert.DoesNotContain(fixture.Simulation.Commands, command => command.Command == SimCommands.StructureJump);
+    }
+
+    [PgFact]
     public async Task Starter_claim_is_released_when_the_destination_rejects_arrival()
     {
         await using var fixture = await ShipcasterFixture.CreateAsync();
@@ -511,15 +532,20 @@ public partial class HostServerTests
         public int DestinationSystemId { get; }
         public ClientSession Session(int index) => _sessions[index] ?? throw new InvalidOperationException("Host session is not open");
 
-        public static async Task<ShipcasterFixture> CreateAsync()
+        public static async Task<ShipcasterFixture> CreateAsync(int? shipTypeId = null)
         {
             var simulationContract = DispatchProxy.Create<ISimulation, JumpBridgeSimulation>();
             var simulation = (JumpBridgeSimulation)(object)simulationContract;
-            var rig = await AbyssalHostFlowTests.Rig.Create(simulationContract);
+            var rig = await AbyssalHostFlowTests.Rig.Create(simulationContract, async statics =>
+            {
+                if (shipTypeId is { } type)
+                    await statics.EnsureTypesAsync([type]);
+                return statics;
+            });
             var schema = "shipcaster_hf_" + Guid.NewGuid().ToString("N")[..16];
             try
             {
-                var run = await rig.CreateRun(enter: false);
+                var run = await rig.CreateRun(enter: false, shipTypeId: shipTypeId);
                 var character = await rig.Characters.GetAsync(run.Data.CreatorCharacterId)
                     ?? throw new InvalidOperationException("test character was not created");
                 var shipId = character.ShipId ?? throw new InvalidOperationException("test ship was not created");

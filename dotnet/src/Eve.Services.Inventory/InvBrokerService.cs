@@ -424,7 +424,7 @@ public sealed partial class InvBrokerService(
                 CorporationHangarOperation.Query, cancellationToken))
                 visible.AddRange((await items.InLocationAsync(stationId, ownerId, cancellationToken))
                     .Where(item => item.Flag == ItemFlags.CorpDeliveries));
-            return await RowsAsync(visible.OrderBy(item => item.Id), cancellationToken);
+            return await RowsAsync(visible.Where(item => !statics.IsAcademyType(item.TypeId)).OrderBy(item => item.Id), cancellationToken);
         }
         var canQueryDeliveries = forCorporation && await CorporationAccessAsync(character, ownerId, stationId,
             ItemFlags.CorpDeliveries, CorporationHangarOperation.Query, cancellationToken);
@@ -432,7 +432,7 @@ public sealed partial class InvBrokerService(
             ? await StationItemsAsync(session, character, stationId, cancellationToken, canQueryDeliveries)
             : await items.InLocationAsync(stationId, character, cancellationToken);
         return await RowsAsync(itemsAtStation
-            .Where(item => item.OwnerId == ownerId && (forCorporation
+            .Where(item => !statics.IsAcademyType(item.TypeId) && item.OwnerId == ownerId && (forCorporation
                 ? ItemFlags.IsCorporationHangar(item.Flag) || canQueryDeliveries && item.Flag == ItemFlags.CorpDeliveries
                 : item.Flag == 4))
             .OrderBy(item => item.Id), cancellationToken);

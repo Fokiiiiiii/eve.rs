@@ -51,7 +51,8 @@ internal sealed partial class CharacterServicesComposition
                 var office = await corporationOfficeStore.GetAsync(connection, transaction, owner, station, true, ct)
                     ?? throw MachoErrors.ThrowUserError("FakeItemNotFound");
                 var delivery = new PublicGateway.ProjectContribution(2, quantity, Type: item.TypeId, Facility: office.OfficeId, OfficeFolder: office.OfficeFolderId);
-                var accepted = await corporations.DeliverProjectItemsAsync(connection, transaction, actor, owner, quantity, delivery.Count, ct);
+                var accepted = dogma.IsAcademyType(item.TypeId) ? 0 :
+                    await corporations.DeliverProjectItemsAsync(connection, transaction, actor, owner, quantity, delivery.Count, ct);
                 if (accepted != quantity)
                 {
                     var name = (await corporations.GetAsync(owner, ct))?.Name ?? "";

@@ -276,13 +276,15 @@ public sealed class TradeAuthority
                 throw new TradeRefusedException("Secure container password required.", "SCGeneralPasswordRequired");
             selected.Add((item, quantity, chain, officeId));
         }
-        await _itemTypes.GetAsync(selected.Select(value => value.Item.TypeId).Distinct(), cancellationToken).ConfigureAwait(false);
-        var nonTradableTypes = new HashSet<int>();
+        var offeredTypes = new HashSet<int>();
         foreach (var (item, _, _, _) in selected)
-            if (!await _itemTypes.IsTradableAsync(item.TypeId, cancellationToken).ConfigureAwait(false))
-                nonTradableTypes.Add(item.TypeId);
-        if (nonTradableTypes.Count > 0)
-            throw new TradeRefusedException("This item cannot be traded.", "ItemCannotBeTraded", nonTradableTypes);
+        {
+            offeredTypes.Add(item.TypeId);
+            if (item.Singleton)
+                foreach (var child in await _items.TreeAsync(connection, transaction, item.Id, cancellationToken))
+                    offeredTypes.Add(child.TypeId);
+        }
+        await CheckTradableAsync(offeredTypes, cancellationToken);
         for (var i = 0; i < selected.Count; i++)
         for (var j = i + 1; j < selected.Count; j++)
         {
@@ -731,14 +733,30 @@ public sealed class TradeAuthority
         return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 
+    private async Task CheckTradableAsync(HashSet<int> types, CancellationToken cancellationToken)
+    {
+        await _itemTypes.GetAsync(types, cancellationToken).ConfigureAwait(false);
+        var blocked = new HashSet<int>();
+        foreach (var type in types)
+            if (!await _itemTypes.IsTradableAsync(type, cancellationToken).ConfigureAwait(false))
+                blocked.Add(type);
+        if (blocked.Count > 0)
+            throw new TradeRefusedException("This item cannot be traded.", "ItemCannotBeTraded", blocked);
+    }
+
     /// <summary>A digest of every offered item and everything inside it: what it is, how many, and where it lies.</summary>
     private async Task<string> ContentsDigestAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long tradeId, CancellationToken cancellationToken)
     {
         var text = new System.Text.StringBuilder();
+        var types = new HashSet<int>();
         foreach (var staged in await StagedRowsAsync(connection, transaction, tradeId, cancellationToken))
             foreach (var item in await _items.TreeAsync(connection, transaction, staged.ItemId, cancellationToken))
+            {
+                types.Add(item.TypeId);
                 text.Append(System.Globalization.CultureInfo.InvariantCulture,
                     $"{item.Id}:{item.TypeId}:{item.LocationId}:{item.Flag}:{item.Quantity}:{item.Singleton}:{item.BlueprintCopy}:{item.BlueprintRuns}:{item.MaterialEfficiency}:{item.TimeEfficiency};");
+            }
+        await CheckTradableAsync(types, cancellationToken);
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text.ToString())));
     }
 

@@ -23,6 +23,7 @@ internal sealed record PublicGatewayRoutes(IReadOnlyDictionary<string, GatewayHa
 {
     public Modding.ModWebhooks? Webhooks { get; init; }
     public CharacterTitleRewardService? CharacterTitleRewards { get; init; }
+    public bool AcademyShipsEnabled { get; init; }
     public DefinitionGateway Definitions { get; init; } = DefinitionGateway.Unavailable;
 }
 
@@ -68,7 +69,7 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
             var sharedPort = certificate is not null && port != 0
                 && (port == cdnPort || port == GatewayCdnAsset.ClientPort);
             if (certificate is not null && cdnPort is { } assetPort && (assetPort != port || port == 0))
-                cdn = await TryStartCdnAsync(address, assetPort, certificate, routes.Definitions, cancellationToken);
+                cdn = await TryStartCdnAsync(address, assetPort, certificate, routes, cancellationToken);
 
             var boundCdnPort = cdn is null ? (int?)null : BoundPort(cdn);
             var cdnOnClientPort = boundCdnPort == GatewayCdnAsset.ClientPort;
@@ -85,11 +86,11 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
     }
 
     private static async Task<WebApplication?> TryStartCdnAsync(
-        IPAddress address, int port, X509Certificate2 certificate, DefinitionGateway definitions, CancellationToken cancellationToken)
+        IPAddress address, int port, X509Certificate2 certificate, PublicGatewayRoutes routes, CancellationToken cancellationToken)
     {
         try
         {
-            var app = await ListenAsync(address, port, certificate, HttpProtocols.Http1, context => ServeCdn(context, definitions), cancellationToken);
+            var app = await ListenAsync(address, port, certificate, HttpProtocols.Http1, context => ServeCdn(context, routes), cancellationToken);
             Console.Error.WriteLine($"eve-host: public gateway CDN listening on {address}:{BoundPort(app)} (HTTPS)");
             return app;
         }
@@ -167,7 +168,7 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
     {
         if (routes.Webhooks is { } hooks && context.Request.Path.StartsWithSegments("/mods"))
             return hooks.DispatchAsync(context);
-        if (AssetResponse(context, routes.Definitions) is { } response)
+        if (AssetResponse(context, routes) is { } response)
             return response;
 
         return context.Request.Path.Value switch
@@ -180,21 +181,81 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
         };
     }
 
-    private static Task ServeCdn(HttpContext context, DefinitionGateway definitions)
+    private static Task ServeCdn(HttpContext context, PublicGatewayRoutes routes)
     {
-        if (AssetResponse(context, definitions) is { } response)
+        if (AssetResponse(context, routes) is { } response)
             return response;
         context.Response.StatusCode = StatusCodes.Status404NotFound;
         return Task.CompletedTask;
     }
 
-    private static Task? AssetResponse(HttpContext context, DefinitionGateway definitions)
+    private static Task? AssetResponse(HttpContext context, PublicGatewayRoutes routes)
     {
+        if (AcademyFlags(context, routes.AcademyShipsEnabled) is { } flags)
+            return flags;
         if (!HttpMethods.IsGet(context.Request.Method))
             return null;
         var path = context.Request.Path.Value;
-        var asset = path == MapTagsGateway.Asset.Path ? MapTagsGateway.Asset : definitions.AssetAt(path);
+        var asset = path == MapTagsGateway.Asset.Path ? MapTagsGateway.Asset : routes.Definitions.AssetAt(path);
         return asset is null ? null : ServeAsset(context, asset.Content);
+    }
+
+    // academyships/client/feature_flag.py:9-10 and express/server.js:268-292,329-361.
+    internal static Task? AcademyFlags(HttpContext context, bool enabled)
+    {
+        var request = context.Request;
+        if (!enabled ||
+            request.Host.Host.ToLowerInvariant() is not ("localhost" or "127.0.0.1" or "[::1]"))
+            return null;
+
+        var path = new PathString("/" + request.Path.Value?.TrimStart('/'));
+        var stream = path.StartsWithSegments("/meval") || path.StartsWithSegments("/eval") ||
+            path.StartsWithSegments("/mping") || path.StartsWithSegments("/ping") || path.StartsWithSegments("/all");
+        var evaluationPath = stream || path.StartsWithSegments("/msdk/evalx/contexts") ||
+            path.StartsWithSegments("/msdk/evalx/context") || path.StartsWithSegments("/sdk/latest-all") ||
+            path.StartsWithSegments("/flags");
+        var eventPath = path.StartsWithSegments("/events/bulk") || path.StartsWithSegments("/diagnostic") ||
+            path.StartsWithSegments("/mobile") || path.StartsWithSegments("/bulk");
+        if (HttpMethods.IsOptions(request.Method) && (evaluationPath || eventPath) ||
+            HttpMethods.IsPost(request.Method) && eventPath)
+        {
+            context.Response.StatusCode = HttpMethods.IsOptions(request.Method)
+                ? StatusCodes.Status204NoContent : StatusCodes.Status202Accepted;
+            context.Response.Headers.CacheControl = "no-store";
+            return Task.CompletedTask;
+        }
+        if (!evaluationPath || request.Method is not ("GET" or "REPORT"))
+            return null;
+
+        var evaluation = new
+        {
+            value = true, variation = 0, version = 1, flagVersion = 1, trackEvents = false,
+            trackReason = false, debugEventsUntilDate = (long?)null, reason = new { kind = "OFF" },
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            academy_ships_enabled = evaluation,
+            academy_ships_tutorial_enabled = evaluation,
+        });
+        context.Response.Headers.CacheControl = "no-store";
+        if (stream || request.Headers.Accept.ToString().Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
+            return StreamFlagsAsync(context, json);
+        context.Response.ContentType = "application/json";
+        return context.Response.WriteAsync(json, context.RequestAborted);
+    }
+
+    private static async Task StreamFlagsAsync(HttpContext context, string json)
+    {
+        context.Response.ContentType = "text/event-stream";
+        var token = context.RequestAborted;
+        try
+        {
+            await context.Response.WriteAsync($"event: put\ndata: {json}\n\n", token);
+            using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(15));
+            while (await heartbeat.WaitForNextTickAsync(token))
+                await context.Response.WriteAsync(":\n\n", token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     private static async Task ServeAsset(HttpContext context, ReadOnlyMemory<byte> asset)

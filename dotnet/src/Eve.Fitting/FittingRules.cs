@@ -82,6 +82,9 @@ public static class FittingRules
 
     public static FitFailure? MissingSkill(DogmaWorld world, long ownerId, TypeDef type)
     {
+        // dogma/required_skills.py:get_modifier_skills keeps these attributes for bonuses only.
+        if (world.IsAcademyType(type.TypeId))
+            return null;
         var missing = new List<(int SkillTypeId, int RequiredLevel, int CurrentLevel)>();
         foreach (var (skill, level) in RequiredSkills(type))
         {
@@ -223,6 +226,9 @@ public static class FittingRules
         {
             return FitFailure.Of(FitError.ChargesUseLoadAmmo);
         }
+        // baseDogmaStaticSvc.CanFitModuleToShipTypeOrGroup checks the academy list first.
+        if (statics.IsAcademyType(type.TypeId) && (shipType.CategoryId != 6 || !statics.IsAcademyType(ship.TypeId)))
+            return FitFailure.Of(FitError.InvalidShipType);
         if (Slots.FamilyOfType(type) is not { } family)
         {
             return FitFailure.Of(FitError.TypeNotFittable);

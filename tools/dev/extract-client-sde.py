@@ -7,6 +7,8 @@
 For a private graph export, load this module inside the client Python runtime and
 call export_node_graphs(directory), or use --node-graphs <directory> there.
 The graph file is never embedded. The directory must be outside the checkout.
+For AIR loans, use --academy-ships <directory> in the same runtime to write
+academyShipAuthority.json to the host's EVE_CLIENT_SDE_DIR.
 
 Reads native/solarsystemcontent, native/spacecomponentsbytype, native/systems and native/missions (gzipped JSONL) and
 metadata/summary.json (clientBuild). Writes an NPC flag map with its source build and four gzipped JSONL files. Each
@@ -154,12 +156,36 @@ def export_node_graphs(directory):
             for key in ("nodeParameters", "atomParameters", "connections"):
                 if node.get(key) is None:
                     node[key] = {}
-    target = os.path.join(directory, "node-graphs.json")
+    write_private_export(directory, "node-graphs.json", data)
+
+def write_private_export(directory, filename, data):
+    target = os.path.join(directory, filename)
     payload = json.dumps(data, separators=(",", ":")).encode("utf-8")
     with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), "wb") as handle:
         handle.write(payload)
 
+def export_academy_ships(directory):
+    """Join the mounted client tables by fitting ID, as academyships/common/offer.py does."""
+    from academyships.common.data import get_academy_ships
+    from evefitting.storage import get_fitting_by_id
+
+    def stacks(items):
+        return [{"typeID": item.type_id, "amount": item.amount} for item in items]
+
+    offers = []
+    for fitting_id in sorted(get_academy_ships()):
+        fitting = get_fitting_by_id(fitting_id)
+        offers.append({"fittingID": fitting_id, "shipTypeID": fitting.ship_type_id,
+                       "shouldOnlineModules": bool(fitting.should_online_modules),
+                       "modules": stacks(fitting.modules), "cargo": stacks(fitting.cargo)})
+    if not offers:
+        raise ValueError("Empty academy ship export")
+    write_private_export(directory, "academyShipAuthority.json", {"offers": offers})
+
 def main():
+    if sys.argv[1:2] == ["--academy-ships"]:
+        export_academy_ships(sys.argv[2] if len(sys.argv) > 2 else os.environ["EVE_CLIENT_SDE_DIR"])
+        return
     if sys.argv[1:2] == ["--node-graphs"]:
         export_node_graphs(sys.argv[2] if len(sys.argv) > 2 else os.environ["EVE_CLIENT_SDE_DIR"])
         return

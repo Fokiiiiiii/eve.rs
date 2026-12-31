@@ -286,9 +286,11 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         return StrategicCruisers.IncompleteFit(contents.Where(item => IsSubsystem(item.TypeId)).Select(item => item.Flag));
     }
 
-    private static async Task<BoardingSkillDeficit?> MissingBoardingSkillsAsync(
+    private async Task<BoardingSkillDeficit?> MissingBoardingSkillsAsync(
         TypeDef type, Func<Task<IReadOnlyList<CharacterSkill>>> readSkills)
     {
+        if (statics.IsAcademyType(type.TypeId))
+            return null;
         var required = FittingRules.RequiredSkills(type).ToArray();
         if (required.Length == 0)
             return null;
@@ -351,6 +353,14 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         }
 
         var consumedCapsule = hasCurrent && currentType?.GroupId == 29 && nextType.GroupId != 29 ? current : null;
+        await SelectDockedShipAsync(connection, transaction, characterId, stationId, shipId, currentShipId, consumedCapsule, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return (true, null, consumedCapsule);
+    }
+
+    private async Task SelectDockedShipAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
+        long stationId, long shipId, long currentShipId, Item? consumedCapsule, CancellationToken cancellationToken)
+    {
         if (consumedCapsule is not null)
         {
             await items.DeleteAsync(connection, transaction, consumedCapsule.Id, cancellationToken);
@@ -360,8 +370,6 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         await WriteTransitionAsync(connection, transaction,
             new ShipTransitionEvent("board", characterId, shipId, currentShipId, stationId, ItemFlags.Hangar,
                 stationId, ItemFlags.Hangar), cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return (true, null, consumedCapsule);
     }
 
     /// <summary>
@@ -439,6 +447,16 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             return (ship, false);
         }
 
+        var result = await SelectCapsuleAsync(connection, transaction, characterId, stationId, shipId, cancellationToken);
+        if (result.Capsule is not null)
+            await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    private async Task<(Item? Capsule, bool Created)> SelectCapsuleAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long stationId, long shipId,
+        CancellationToken cancellationToken)
+    {
         var inventory = await items.InLocationAsync(stationId, characterId, cancellationToken) ?? [];
         var capsule = inventory.FirstOrDefault(item => item.TypeId == CapsuleTypeId && item.Singleton && item.Flag == ItemFlags.Hangar);
         var created = capsule is null;
@@ -460,7 +478,6 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             new ShipTransitionEvent("leave-ship", characterId, shipId, capsule.Id, stationId, ItemFlags.Hangar,
                 stationId, ItemFlags.Hangar), cancellationToken);
         await characters.SetShipAsync(connection, transaction, characterId, capsule.Id, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
         return (capsule, created);
     }
 

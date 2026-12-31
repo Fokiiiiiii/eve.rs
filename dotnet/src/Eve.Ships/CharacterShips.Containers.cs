@@ -282,6 +282,9 @@ public sealed partial class CharacterShips
         await statics.EnsureTypesAsync(itemTypeIds.Append(destinationTypeId).Distinct().ToArray(), cancellationToken);
         if (statics.Type(destinationTypeId) is not { } destinationType || !IsCargoContainerType(destinationType))
             return null;
+        var restricted = itemTypeIds.Where(statics.IsAcademyType).Distinct().Order().ToArray();
+        if (restricted.Length > 0)
+            return new ShipRefused(ShipRefusal.CannotAddToContainer) { RestrictedTypes = restricted };
         foreach (var itemTypeId in itemTypeIds.Distinct())
         {
             if (statics.Type(itemTypeId) is { } itemType && IsCargoContainerType(itemType))

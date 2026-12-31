@@ -143,6 +143,10 @@ internal sealed class ShipcasterTravel(
             systems.Get(destinationSystemId) is null)
             throw MachoErrors.Notice(StarterFailure);
 
+        // movementFunctions.py:609-612 and exit_block.py:13-23. A declined trip must not consume the one-way jump.
+        if (space!.DeclineAcademyTravel(call.Session, destinationSystemId))
+            return PyNone.Instance;
+
         var claimId = Guid.NewGuid();
         if (!await store.ClaimStarterJumpAsync(pilot.CharacterId, launcher.ItemId, destinationSystemId,
                 destinationPadId, now(), claimId, call.Cancellation).ConfigureAwait(false))

@@ -34,6 +34,11 @@ public static class ShipErrors
 
         switch (refused.Reason)
         {
+            case ShipRefusal.CannotAddToContainer:
+                return MachoErrors.ThrowUserError("CannotAddItemListToThatLocation",
+                    ("itemList", Py.Tuple(new PyInt(UeTypeIdList), new PyList([.. refused.RestrictedTypes.Select(id => (PyValue)new PyInt(id))]))));
+            case ShipRefusal.AcademyChargeNeedsAcademyModule:
+                return MachoErrors.ThrowUserError("AcademyChargeNeedsAcademyModule");
             case ShipRefusal.NotEnoughBankCharges:
                 return MachoErrors.ThrowUserError("CannotLoadNotEnoughCharges");
             case ShipRefusal.CannotUnfitItem:

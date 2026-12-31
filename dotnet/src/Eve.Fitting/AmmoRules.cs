@@ -27,12 +27,18 @@ public static class AmmoRules
         [.. ChargeGroupAttributes.Where(module.Attributes.ContainsKey).Select(a => (int)module.Attributes[a]).Where(g => g > 0).Distinct().Order()];
 
     /// <summary>
+    /// dogma/ammoloadingUtils.py:40 limits academy charges to academy modules.
+    /// </summary>
+    public static bool NeedsAcademyModule(DogmaStatic statics, int moduleTypeId, int chargeTypeId) =>
+        statics.IsAcademyType(chargeTypeId) && !statics.IsAcademyType(moduleTypeId);
+
+    /// <summary>
     /// How many rounds of <paramref name="charge"/> a module of this type holds, or 0 when it does not take it (its group is not one the module names, its size is not the
     /// one the module asks for, or one round does not fit).
     /// </summary>
     public static long Capacity(DogmaStatic statics, TypeDef module, TypeDef charge)
     {
-        if ((statics.IsAcademyType(charge.TypeId) && !statics.IsAcademyType(module.TypeId))
+        if (NeedsAcademyModule(statics, module.TypeId, charge.TypeId)
             || !ChargeGroups(module).Contains(charge.GroupId))
         {
             return 0;

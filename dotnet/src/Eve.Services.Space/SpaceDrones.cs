@@ -310,6 +310,8 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 results.Add(Refusal("That drone is not available in the active ship drone bay."));
                 continue;
             }
+            if (_space.DeclineAcademyAction(characterId, snapshot.Ship.TypeId, AcademyDecline.Drone, droneTypeId: source.TypeId))
+                continue;
             // a drone flies with the numbers dogma has of it: a mutated one takes its base from its input and its rolls from its own record
             var attributes = await _ships.DroneAttributesAsync(source, cancellationToken).ConfigureAwait(false);
             var stats = type with { Attributes = attributes };

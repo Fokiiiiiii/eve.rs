@@ -290,7 +290,8 @@ public sealed partial class CharacterShips
         return true;
     }
 
-    private static bool MeetsChargeSkills(ShipSnapshot snapshot, TypeDef charge) =>
+    private bool MeetsChargeSkills(ShipSnapshot snapshot, TypeDef charge) =>
+        statics.IsAcademyType(charge.TypeId) ||
         FittingRules.HasRequiredSkills(charge, skillId => snapshot.Skills.FirstOrDefault(skill => skill.TypeId == skillId)?.Level ?? 0);
 
     private static bool IsAmmoSource(Item item, int typeId, bool damageable, IReadOnlySet<long> named) =>
@@ -436,12 +437,15 @@ public sealed partial class CharacterShips
     }
 
     // A direct inventory drop tops up one module from the selected stack and clamps the move to the slot's free capacity.
-    private async Task<Reloaded?> LoadFittedChargeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+    private async Task<ShipOutcome?> LoadFittedChargeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         ShipSnapshot snapshot, Item stack, TypeDef chargeType, int slot, long? quantity, CancellationToken cancellationToken)
     {
         if (snapshot.Fitted.FirstOrDefault(item => item.Flag == slot) is not { } module
-            || statics.Type(module.TypeId) is not { } moduleType
-            || AmmoRules.Capacity(statics, moduleType, chargeType) is not (> 0 and var capacity)
+            || statics.Type(module.TypeId) is not { } moduleType)
+            return null;
+        if (AmmoRules.NeedsAcademyModule(statics, module.TypeId, chargeType.TypeId))
+            return new ShipRefused(ShipRefusal.AcademyChargeNeedsAcademyModule);
+        if (AmmoRules.Capacity(statics, moduleType, chargeType) is not (> 0 and var capacity)
             || !MeetsChargeSkills(snapshot, chargeType))
             return null;
 
@@ -517,6 +521,9 @@ public sealed partial class CharacterShips
         await work.LockAsync(work.Stacks.Values.Where(s => s.Flag == place.Flag && kinds.Contains(s.TypeId)).Concat(inModules));
 
         var explicitType = requested.FirstOrDefault(item => item.OwnerId == work.SourceOwnerId)?.TypeId ?? 0;
+        if (statics.Type(explicitType)?.CategoryId == ChargeCategory &&
+            asked.Any(module => AmmoRules.NeedsAcademyModule(statics, module.TypeId, explicitType)))
+            return new ShipRefused(ShipRefusal.AcademyChargeNeedsAcademyModule);
         var shared = SharedLoadTarget(work.Snapshot, groups, explicitType);
         var bankTargets = new Dictionary<(long Master, int ChargeType), long>();
         foreach (var (moduleId, bank) in groups)
@@ -910,12 +917,12 @@ public sealed partial class CharacterShips
         int chargeTypeId = 0, long? sourceOwnerId = null) =>
         (await PlanReloadsCoreAsync(characterId, shipId, moduleIds, chargeItemIds, ammoLocationId, cancellationToken, chargeTypeId, sourceOwnerId)).Plans;
 
-    public async Task<(ReloadPlan? Plan, long LoadedId)> PlanInventoryChargeReloadAsync(
+    public async Task<(ReloadPlan? Plan, long LoadedId, ShipRefused? Refusal)> PlanInventoryChargeReloadAsync(
         long characterId, long shipId, int slot, IReadOnlyList<long> stackIds, long sourceId, long? quantity, long? sourceOwnerId,
         CancellationToken cancellationToken)
     {
         if (quantity is <= 0)
-            return (null, 0);
+            return (null, 0, null);
 
         var named = stackIds.ToHashSet();
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -924,7 +931,7 @@ public sealed partial class CharacterShips
             sourceOwnerId: sourceOwnerId, containerSource: sourceId != shipId, namedSourceIds: named, includeAmmoBay: true) is not { } work ||
             work.Snapshot.Fitted.FirstOrDefault(item => item.Flag == slot) is not { } module ||
             statics.Type(module.TypeId) is not { } moduleType)
-            return (null, 0);
+            return (null, 0, null);
 
         var selected = stackIds.Select(id => work.Stacks.GetValueOrDefault(id)).OfType<Item>()
             .Where(stack => stack.Singleton || quantity is null || stack.Quantity >= quantity).ToArray();
@@ -932,6 +939,9 @@ public sealed partial class CharacterShips
         var loaded = work.Snapshot.ChargeOf(module);
         foreach (var stack in selected)
         {
+            if (statics.Type(stack.TypeId)?.CategoryId == ChargeCategory &&
+                AmmoRules.NeedsAcademyModule(statics, module.TypeId, stack.TypeId))
+                return (null, 0, new ShipRefused(ShipRefusal.AcademyChargeNeedsAcademyModule));
             if (statics.Type(stack.TypeId) is not { CategoryId: ChargeCategory } chargeType ||
                 loaded is not null && loaded.TypeId != stack.TypeId || !MeetsChargeSkills(work.Snapshot, chargeType) ||
                 AmmoRules.Capacity(statics, moduleType, chargeType) is not (> 0 and var capacity))
@@ -942,31 +952,31 @@ public sealed partial class CharacterShips
             if (sources.Length == 0)
                 continue;
             if (loaded is not null && (loaded.Singleton || loaded.Quantity >= capacity))
-                return (null, loaded.Id);
+                return (null, loaded.Id, null);
 
             return (new ReloadPlan(shipId, module.Id, module.TypeId, slot, stack.TypeId, sources,
                 ReloadMs(work.World, module.Id), sourceId, work.SourceOwnerId, stack.Flag)
             {
                 TopUpOnly = true,
                 MaxPerSourceStack = quantity,
-            }, loaded?.Id ?? 0);
+            }, loaded?.Id ?? 0, null);
         }
-        return (null, 0);
+        return (null, 0, null);
     }
 
-    public Task<(IReadOnlyList<ReloadPlan> Plans, bool NotEnoughBankCharges)> PlanManualReloadsAsync(
+    public Task<(IReadOnlyList<ReloadPlan> Plans, ShipRefused? Refusal)> PlanManualReloadsAsync(
         long characterId, long shipId, IReadOnlyList<long> moduleIds, IReadOnlyList<long> chargeItemIds, long ammoLocationId,
         CancellationToken cancellationToken, long? sourceOwnerId) =>
         PlanReloadsCoreAsync(characterId, shipId, moduleIds, chargeItemIds, ammoLocationId, cancellationToken, 0, sourceOwnerId);
 
-    private async Task<(IReadOnlyList<ReloadPlan> Plans, bool NotEnoughBankCharges)> PlanReloadsCoreAsync(
+    private async Task<(IReadOnlyList<ReloadPlan> Plans, ShipRefused? Refusal)> PlanReloadsCoreAsync(
         long characterId, long shipId, IReadOnlyList<long> moduleIds, IReadOnlyList<long> chargeItemIds, long ammoLocationId,
         CancellationToken cancellationToken, int chargeTypeId, long? sourceOwnerId)
     {
         var containerSource = ammoLocationId != shipId;
         if (containerSource && sourceOwnerId is null)
         {
-            return ([], false);
+            return ([], null);
         }
         var named = chargeItemIds.ToHashSet();
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -974,7 +984,7 @@ public sealed partial class CharacterShips
         if (await BeginAmmoAsync(connection, transaction, characterId, shipId, ammoLocationId, AmmoWhere.Space, cancellationToken,
                 sourceOwnerId: sourceOwnerId, containerSource: containerSource, namedSourceIds: named, includeAmmoBay: true) is not { } work)
         {
-            return ([], false);
+            return ([], null);
         }
         var place = PlaceOf(work.Snapshot, ammoLocationId) ?? (ammoLocationId, ContainerFlag);
         if (place.Location == shipId && chargeItemIds.Select(id => work.Stacks.GetValueOrDefault(id)).OfType<Item>().FirstOrDefault() is { } namedStack)
@@ -1002,6 +1012,9 @@ public sealed partial class CharacterShips
             }
             charges.TryGetValue(module.Flag, out var charge);
             // the kind asked for: the one named, else the one given, else the kind of the charge the module has (a reloading gun whose slot is empty names its kind)
+            if (statics.Type(explicitType)?.CategoryId == ChargeCategory &&
+                AmmoRules.NeedsAcademyModule(statics, module.TypeId, explicitType))
+                return ([], new ShipRefused(ShipRefusal.AcademyChargeNeedsAcademyModule));
             var typeId = explicitType > 0 ? explicitType : chargeTypeId > 0 ? chargeTypeId : charge?.TypeId ?? 0;
             if (typeId <= 0 || statics.Type(typeId) is not { } chargeType || AmmoRules.Capacity(statics, moduleType, chargeType) is not (> 0 and var capacity)
                 || !MeetsChargeSkills(work.Snapshot, chargeType))
@@ -1024,7 +1037,7 @@ public sealed partial class CharacterShips
                     target = BankLoadLevel(work.Snapshot, charges, members, typeId, maximum, sources.Sum(stack => stack.Quantity));
                     if (sources.Count > 0 && BankNeedsRounds(work.Snapshot, charges, members, typeId, maximum)
                         && !BankNeedsRounds(work.Snapshot, charges, members, typeId, target))
-                        return ([], true);
+                        return ([], new ShipRefused(ShipRefusal.NotEnoughBankCharges));
                     bankTargets.Add(key, target);
                 }
                 if (target <= HeldRounds(charge, typeId))
@@ -1049,7 +1062,7 @@ public sealed partial class CharacterShips
             });
         }
         await transaction.CommitAsync(cancellationToken);
-        return (plans, false);
+        return (plans, null);
     }
 
     /// <summary>

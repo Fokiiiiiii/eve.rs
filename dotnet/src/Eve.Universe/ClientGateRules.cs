@@ -101,10 +101,11 @@ public static class ClientGateRules
     private static double Number(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetDouble() : 0d;
 
-    /// <summary>The rows of a gzipped JSONL export, one at a time (each row is valid until the next one is read).</summary>
-    internal static async IAsyncEnumerable<JsonElement> RowsAsync(Stream gzipped, [EnumeratorCancellation] CancellationToken cancellationToken)
+    /// <summary>The rows of a JSONL export, one at a time (each row is valid until the next one is read).</summary>
+    public static async IAsyncEnumerable<JsonElement> RowsAsync(Stream stream,
+        [EnumeratorCancellation] CancellationToken cancellationToken, bool compressed = true)
     {
-        using var reader = new StreamReader(new GZipStream(gzipped, CompressionMode.Decompress), leaveOpen: false);
+        using var reader = new StreamReader(compressed ? new GZipStream(stream, CompressionMode.Decompress) : stream);
         while (await reader.ReadLineAsync(cancellationToken) is { } line)
         {
             if (line.Length == 0)

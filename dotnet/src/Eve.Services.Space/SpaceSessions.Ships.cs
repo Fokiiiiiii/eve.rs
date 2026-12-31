@@ -71,6 +71,8 @@ public sealed partial class SpaceSessions
         {
             throw MachoErrors.ThrowUserError("ShipNotInHangar");
         }
+        if (DeclineAcademyAction(characterId, snapshot.Ship.TypeId, AcademyDecline.Undock, snapshot.Character.SolarSystemId))
+            return None;
         if (!ignoreContraband && InspectUndockContrabandAsync is { } inspect)
         {
             var contraband = await inspect(characterId, snapshot.Ship.Id, snapshot.Character.SolarSystemId, cancellationToken);
@@ -325,13 +327,15 @@ public sealed partial class SpaceSessions
     private async ValueTask<PyValue> EjectPhysicalShipAsync(ClientSession session, long expectedSessionShipId,
         bool exitStructure, CancellationToken cancellationToken, MaintenanceBayStorage? storage = null)
     {
-        AssertAbyssalShipSwapAllowed(session);
         var id = (ulong)session.SessionId;
-        CancelSafeLogoff(session);
         if (!_pilots.TryGetValue(id, out var pilot)
             || session.CharacterId != pilot.CharacterId || session.GetInt("shipid") != expectedSessionShipId
             || !IsInSpace(session))
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        if (DeclineAcademyAction(pilot.CharacterId, pilot.TypeId, AcademyDecline.Eject))
+            return None;
+        AssertAbyssalShipSwapAllowed(session);
+        CancelSafeLogoff(session);
         if (_dying.ContainsKey(pilot.ShipId) || _deaths.ContainsKey(pilot.ShipId))
             throw MachoErrors.Notice("You cannot eject while your ship is being destroyed.");
         if (await _ships.LoadAsync(pilot.CharacterId, cancellationToken) is not { } fitting || fitting.Ship.Id != pilot.ShipId)
@@ -544,7 +548,7 @@ public sealed partial class SpaceSessions
                     var next = fitting.Ship;
                     ShipNotifications.SendItemChange(session, new ItemChanged(next, next.LocationId, next.Flag, next.Quantity),
                         item => ShipRow(item, _statics.Type(item.TypeId)));
-                    session.Change(("shipid", new PyLong(shipId)));
+                    ChangeActiveShip(session, next, _statics);
                     SendConsumedCapsuleRemoval(session, result.ConsumedCapsule);
                     return true;
                 },
@@ -705,9 +709,17 @@ public sealed partial class SpaceSessions
     /// <summary>Selects the docked capsule and primes its inventory before announcing the active ship.</summary>
     public async ValueTask<PyValue> LeaveShipAsync(ClientSession session, long shipId, CancellationToken cancellationToken)
     {
-        var locationId = session.GetInt("stationid") ?? session.GetInt("structureid");
-        if (session.CharacterId is not { } characterId || session.GetInt("shipid") != shipId
-            || locationId is not { } dockLocationId || IsInSpace(session))
+        if (session.CharacterId is not { } characterId || session.GetInt("shipid") != shipId)
+            return None;
+        // shipService.js:1995-2003 treats LeaveShip in space as an ejection attempt.
+        if (IsInSpace(session))
+        {
+            if (_pilots.TryGetValue((ulong)session.SessionId, out var pilot) &&
+                pilot.CharacterId == characterId && pilot.ShipId == shipId)
+                DeclineAcademyAction(characterId, pilot.TypeId, AcademyDecline.Eject);
+            return None;
+        }
+        if ((session.GetInt("stationid") ?? session.GetInt("structureid")) is not { } dockLocationId)
             return None;
         if (_dying.ContainsKey(shipId) || _deaths.ContainsKey(shipId))
             throw MachoErrors.Notice("The ship is being destroyed.");
@@ -725,7 +737,7 @@ public sealed partial class SpaceSessions
                     ShipNotifications.SendItemChange(session, new ItemChanged(next, 0, 0, 0),
                         item => ShipRow(item, _statics.Type(item.TypeId)));
                 if (next.Id != shipId)
-                    session.Change(("shipid", new PyLong(next.Id)));
+                    ChangeActiveShip(session, next, _statics);
                 return Task.FromResult(true);
             },
             notify: null,
@@ -733,6 +745,10 @@ public sealed partial class SpaceSessions
             (ulong)session.SessionId);
         return capsule is null ? None : InventoryWire.Id(capsule.Id);
     }
+
+    internal static void ChangeActiveShip(ClientSession session, Item ship, DogmaStatic statics) =>
+        session.Change(("shipid", new PyLong(ship.Id)), ("shipTypeID", new PyInt(ship.TypeId)),
+            ("shipName", new PyStr(ship.CustomName ?? statics.Type(ship.TypeId)?.Name ?? "Ship")));
 
     private static ItemRow ShipRow(Item ship, TypeDef? type) =>
         new(ship.Id, ship.TypeId, ship.OwnerId, ship.LocationId, ship.Flag, -1, type?.GroupId ?? 0, type?.CategoryId ?? 0);

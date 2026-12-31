@@ -7,8 +7,8 @@ internal static class ContractContents
 {
     public static Task StageAsync(PgItemStore items, string schema, NpgsqlConnection connection,
         NpgsqlTransaction transaction, long contractId, long rootId, long ownerId, long escrowOwner,
-        CancellationToken token) =>
-        MoveChildrenAsync(items, connection, transaction, rootId, ownerId, escrowOwner, token,
+        CancellationToken token, Func<int, bool>? isAcademyType = null) =>
+        MoveChildrenAsync(items, connection, transaction, rootId, ownerId, escrowOwner, token, isAcademyType,
             async (child, parent) =>
             {
                 await using var insert = new NpgsqlCommand($"""
@@ -25,8 +25,8 @@ internal static class ContractContents
             });
 
     public static Task TransferAsync(PgItemStore items, NpgsqlConnection connection, NpgsqlTransaction transaction,
-        long rootId, long oldOwner, long newOwner, CancellationToken token) =>
-        MoveChildrenAsync(items, connection, transaction, rootId, oldOwner, newOwner, token);
+        long rootId, long oldOwner, long newOwner, CancellationToken token, Func<int, bool>? isAcademyType) =>
+        MoveChildrenAsync(items, connection, transaction, rootId, oldOwner, newOwner, token, isAcademyType);
 
     /// <summary>
     /// Gives everything inside a courier's item to the owner the item went to. It goes by what is there, so that it also settles a contract
@@ -52,13 +52,16 @@ internal static class ContractContents
 
     private static async Task MoveChildrenAsync(PgItemStore items, NpgsqlConnection connection,
         NpgsqlTransaction transaction, long rootId, long ownerId, long newOwner, CancellationToken token,
-        Func<Item, long, Task>? record = null)
+        Func<int, bool>? isAcademyType, Func<Item, long, Task>? record = null)
     {
         var parents = new Queue<long>();
         parents.Enqueue(rootId);
         while (parents.TryDequeue(out var parent))
         {
-            foreach (var child in await items.LockAllInLocationAsync(connection, transaction, parent, ownerId, token))
+            var children = await items.LockAllInLocationAsync(connection, transaction, parent, ownerId, token);
+            if (isAcademyType is not null && children.Count > 0)
+                PersistenceContractWriteModel.CheckAcademyItems(children.Select(item => item.TypeId), isAcademyType);
+            foreach (var child in children)
             {
                 if (record is not null)
                     await record(child, parent);

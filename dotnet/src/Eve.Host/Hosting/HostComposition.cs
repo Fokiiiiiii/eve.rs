@@ -239,7 +239,7 @@ internal static class HostComposition
                 receiveModGame: game => modGame = game,
                 raffles: raffleProxyStore, configuredGmAccounts: configuredGmAccounts,
                 receiveSkyhookGateway: value => skyhookGateway = value, shipLogos: shipLogos, catalogs: settings.Catalogs,
-                milestoneElapsedMs: clockOverride, contractInventory: contractCustodyItems);
+                milestoneElapsedMs: clockOverride, contractInventory: contractCustodyItems, contractWriter: contractWriter);
             if (characterSessions is not null && raffleProxyStore is { } composedRaffleStore)
             {
                 composedRaffleStore.SetCharacterSessions(characterSessions);
@@ -509,6 +509,7 @@ internal static class HostComposition
             {
                 CharacterTitleRewards = titleRewards,
                 Definitions = definitions,
+                AcademyShipsEnabled = characterServices.OfType<AcademyShipService>().Any(service => service.HasOffers),
             };
             // Retry detached bound-object cleanup under the scheduler's server-owned lifetime.
             foundations.Scheduler.Register("services.bound-release.retry", async (_, ct) => await registry.RetryPendingBoundReleasesAsync(ct));

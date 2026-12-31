@@ -60,6 +60,7 @@ internal sealed partial class CharacterServicesComposition
             .. EconomyRpc(),
             .. CorporationRpc(),
             .. FittingRpc(),
+            await AcademyShipsAsync(),
             .. FleetRpc(),
             .. MailRpc(),
             .. RewardRpc(),

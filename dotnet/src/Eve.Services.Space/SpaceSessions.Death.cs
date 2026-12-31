@@ -729,7 +729,7 @@ public sealed partial class SpaceSessions
                     await CompleteBoundObjectReleasesAsync(
                         DetachBoundObjects(session, oid => IsShipInventory(session, oid, lost.Ship.Id)), CancellationToken.None);
                     NotifyDeathClient(pilot, lost);
-                    session.Change(("shipid", new PyLong(survivor.Id)));
+                    ChangeActiveShip(session, survivor, _statics);
                     Background(() => RefreshTetherPolicyAsync(session));
                     handedOver = true;
                     return true;

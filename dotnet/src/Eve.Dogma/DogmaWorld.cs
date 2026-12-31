@@ -435,6 +435,8 @@ public sealed class DogmaWorld
         return CharacterId != 0 && (source.Id == CharacterId || source.LocationId == CharacterId) ? rootId : -1;
     }
 
+    public bool IsAcademyType(int typeId) => _static.IsAcademyType(typeId);
+
     /// <summary>Whether an item is a charge (ammunition, a crystal, a missile: the items that are loaded into a module).</summary>
     public bool IsCharge(DogmaItem item) => _static.Type(item.TypeId)?.CategoryId == ChargeCategory;
 

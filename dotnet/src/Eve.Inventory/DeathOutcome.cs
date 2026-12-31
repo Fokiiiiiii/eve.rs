@@ -6,7 +6,10 @@ namespace Eve.Inventory;
 
 /// <summary>An item in what a destroyed place held, with what it holds in turn.</summary>
 public sealed record DeathNode(long ItemId, int TypeId, int Flag, bool Singleton, long Quantity,
-    IReadOnlyList<DeathNode> Children, bool BlueprintCopy = false);
+    IReadOnlyList<DeathNode> Children, bool BlueprintCopy = false)
+{
+    public bool CanDropAsLoot { get; init; } = true;
+}
 
 /// <summary>What is done with an item of a destroyed place: moved to the wreck (a stack: this many of it), or gone.</summary>
 public abstract record DeathAction(long ItemId);
@@ -104,16 +107,11 @@ public static class DeathOutcome
     {
         var quantity = Math.Max(1, node.Quantity);
         var singleton = node.Singleton || quantity == 1;
-        var stack = StackDropCounts(node.ItemId, node.Flag, quantity, seed, options);
-        var children = node.Children.Select(child => Resolve(child, seed, options)).ToList();
-        if (!singleton)
-        {
-            return new Resolved(node, false, stack.Dropped, stack.Destroyed, []);
-        }
-        var dropped = options.ForceAllDestroyed || IsAlwaysDestroyedFlag(node.Flag) ? 0
-            : options.ForceAllDropped ? 1
-            : HashToDrop(seed, node.ItemId, 0) ? 1 : 0;
-        return new Resolved(node, true, dropped, 1 - dropped, children);
+        var itemOptions = node.CanDropAsLoot ? options : new DeathOptions(ForceAllDestroyed: true);
+        var stack = StackDropCounts(node.ItemId, node.Flag, singleton ? 1 : quantity, seed, itemOptions);
+        // A restriction on the parent does not change the eligibility of its contents.
+        var children = singleton ? node.Children.Select(child => Resolve(child, seed, options)).ToList() : [];
+        return new Resolved(node, singleton, stack.Dropped, stack.Destroyed, children);
     }
 
     private static void Apply(Resolved resolution, bool parentDropped, List<DeathAction> actions)

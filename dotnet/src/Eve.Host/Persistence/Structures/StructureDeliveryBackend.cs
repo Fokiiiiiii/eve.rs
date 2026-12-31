@@ -126,7 +126,8 @@ public sealed class StructureDeliveryBackend(
             RequireDocked(call, characterID, structureID);
             foreach (var id in ids)
             {
-                if (!locked.TryGetValue(id, out var item) || !ValidItem(item))
+                if (!locked.TryGetValue(id, out var item) || !ValidItem(item) ||
+                    dogma.IsAcademyType(item.TypeId) && dogma.Type(item.TypeId)?.CategoryId == 6)
                     continue;
                 long? officeId = null;
                 if (!PersonalRoot(item))

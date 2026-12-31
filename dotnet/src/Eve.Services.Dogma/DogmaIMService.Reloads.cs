@@ -87,8 +87,10 @@ public sealed partial class DogmaIMService
                 (sourceOwner = await resolveOwner(session, characterId, shipId, sourceId, cancellationToken)) is null)
                 return (false, false, 0);
         }
-        var (plan, loadedId) = await ships.PlanInventoryChargeReloadAsync(characterId, shipId, slot, stackIds, sourceId, quantity,
+        var (plan, loadedId, refusal) = await ships.PlanInventoryChargeReloadAsync(characterId, shipId, slot, stackIds, sourceId, quantity,
             sourceOwner, cancellationToken);
+        if (refusal is not null)
+            throw ShipErrors.Of(refusal, statics);
         if (plan is null)
             return (loadedId > 0, loadedId > 0, loadedId);
         if (!await QueueReloadAsync(session, characterId, [plan]))
@@ -104,10 +106,10 @@ public sealed partial class DogmaIMService
         CancellationToken cancellationToken, long? sourceOwnerId = null)
     {
         var accepted = false;
-        var (plans, notEnoughBankCharges) = await ships.PlanManualReloadsAsync(characterId, shipId, moduleIds, chargeItemIds,
+        var (plans, refusal) = await ships.PlanManualReloadsAsync(characterId, shipId, moduleIds, chargeItemIds,
             ammoLocationId, cancellationToken, sourceOwnerId);
-        if (notEnoughBankCharges)
-            throw MachoErrors.ThrowUserError("CannotLoadNotEnoughCharges");
+        if (refusal is not null)
+            throw ShipErrors.Of(refusal, statics);
         foreach (var group in plans.GroupBy(plan => plan.BankModuleIds.Count == 0 ? plan.ModuleId : plan.BankModuleIds[0]))
         {
             accepted |= await QueueReloadAsync(session, characterId, group.ToArray());

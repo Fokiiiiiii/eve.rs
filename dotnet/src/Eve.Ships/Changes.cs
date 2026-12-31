@@ -80,6 +80,8 @@ public enum ShipRefusal
     MaintenanceBayCargoRestricted,
 
     DeliveryRecipientNotCorporationMember,
+    AcademyChargeNeedsAcademyModule,
+    CannotAddToContainer,
 }
 
 public abstract record ShipOutcome;
@@ -93,6 +95,7 @@ public sealed record ShipRefused(
     int GroupId = 0, int MaxGroupOnline = 0, double Used = 0, double CapacityAfter = 0) : ShipOutcome
 {
     public int? DestinationHoldFlag { get; init; }
+    public IReadOnlyList<int> RestrictedTypes { get; init; } = [];
 
     /// <summary>The ship's live capacitor charge as a percentage when onlining was refused.</summary>
     public double CapacitorPercent { get; init; }

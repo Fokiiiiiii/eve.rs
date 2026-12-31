@@ -313,6 +313,8 @@ internal sealed partial class CharacterServicesComposition
             // the stargate lists and tolls: the embedded client data, or the export named by EVE_CLIENT_SDE_DIR where it holds the file
             var clientDirectory = Env(Eve.Universe.ClientStaticData.DirectoryVariable, "");
             spaceSessions.GateRules = await Eve.Services.Space.Gates.GateRules.LoadAsync(sde, clientDirectory);
+            spaceSessions.AcademyDeclined = (character, reason) =>
+                notices.Publish("eve_public.academy.ships.api.DeclinedNotice", PublicGateway.ProtoWriter.Identifier((int)reason), character);
             spaceSessions.EnforcedNpcFlags = await Eve.Universe.ClientStaticData.EnforcedNpcFlagsAsync(clientDirectory);
 
             var beaconEffects = await Eve.Universe.WormholeEffects.LoadAsync(sde);

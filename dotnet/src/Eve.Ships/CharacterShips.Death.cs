@@ -333,6 +333,8 @@ public sealed partial class CharacterShips
     {
         var inside = (await items.TreeAsync(connection, transaction, locationId, cancellationToken))
             .Where(item => item.Id != locationId).ToLookup(item => item.LocationId);
+        var restricted = await statics.RestrictedAcademyLootAsync(
+            inside.SelectMany(group => group).Select(item => item.TypeId), cancellationToken);
         return Nodes(locationId, 0);
 
         IReadOnlyList<DeathNode> Nodes(long parent, int depth)
@@ -345,7 +347,7 @@ public sealed partial class CharacterShips
                 if (!snapshot.TryAdd(item.Id, item))
                     throw new InvalidOperationException("DEATH_OUTCOME_CONTAINMENT_INVALID");
                 nodes.Add(new DeathNode(item.Id, item.TypeId, item.Flag, item.Singleton, Math.Max(1, item.Quantity),
-                    Nodes(item.Id, depth + 1), item.BlueprintCopy));
+                    Nodes(item.Id, depth + 1), item.BlueprintCopy) { CanDropAsLoot = !restricted.Contains(item.TypeId) });
             }
             return nodes;
         }

@@ -23,6 +23,18 @@ public sealed partial class PersistenceContractWriteModel(
     Eve.Services.Inventory.CorporationHangarAccess? hangarAccess = null,
     Eve.Characters.PgCharacterStore? characters = null) : IContractWriteModel
 {
+    internal Func<int, bool>? IsAcademyType { get; set; }
+
+    // inventoryrestrictions/common/checks.py:18-31. List 992 is covered by 142 (hulls)
+    // and 337/36 (equipment). Check the locked items as well as the requested types.
+    internal static void CheckAcademyItems(IEnumerable<int> types, Func<int, bool> isAcademyType)
+    {
+        var blocked = types.Where(isAcademyType).Distinct().Order().ToArray();
+        if (blocked.Length > 0)
+            throw new ContractUserErrorException("CannotTradeNonTradable",
+                ("itemList", Py.Tuple(new PyInt(29), new PyList([.. blocked.Select(id => (PyValue)new PyInt(id))]))));
+    }
+
     private const long EscrowOwnerId = 1;
     private const long EscrowLocationBase = Eve.Inventory.ItemCustody.ContractEscrowBase;
     private const int ContractBrokerFeeRef = 72;
@@ -169,6 +181,9 @@ public sealed partial class PersistenceContractWriteModel(
                 throw new ContractUserErrorException("ConCannotTradeCurrentShip");
         }
         var locked = await items.LockManyAsync(connection, transaction, request.Items.Select(item => item.ItemId), cancellationToken);
+        if (IsAcademyType is { } restricted)
+            CheckAcademyItems(locked.Values.Where(item => item.OwnerId == ownerId).Select(item => item.TypeId)
+                .Concat(request.RequestedItems?.Select(item => item.TypeId) ?? []), restricted);
         foreach (var offered in request.Items.OrderBy(item => item.ItemId))
         {
             var item = locked.GetValueOrDefault(offered.ItemId);
@@ -208,7 +223,7 @@ public sealed partial class PersistenceContractWriteModel(
             escrowItemIds.Add(moved.Id);
             courierItems?.Add(moved);
             if (request.ContractType is 1 or 2 or 3 && moved.Singleton)
-                await ContractContents.StageAsync(items, _schema, connection, transaction, contractId, moved.Id, ownerId, EscrowOwnerId, cancellationToken);
+                await ContractContents.StageAsync(items, _schema, connection, transaction, contractId, moved.Id, ownerId, EscrowOwnerId, cancellationToken, IsAcademyType);
             await using var itemCommand = new NpgsqlCommand($"""
                 INSERT INTO {_schema}.contract_items (contract_id, item_id, type_id, quantity, in_crate, is_package)
                 VALUES ($1, $2, $3, $4, true, $5)
@@ -366,6 +381,8 @@ public sealed partial class PersistenceContractWriteModel(
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken)) requested.Add((reader.GetInt32(0), reader.GetInt64(1)));
         }
+        if (IsAcademyType is { } restricted)
+            CheckAcademyItems(requested.Select(row => row.TypeId), restricted);
         var requestedMoves = new List<(Item Item, long Quantity)>();
         if (requested.Count > 0)
         {
@@ -380,17 +397,30 @@ public sealed partial class PersistenceContractWriteModel(
             var remaining = requested.ToDictionary(row => row.TypeId, row => row.Quantity);
             // Packaged goods go first and an empty assembled item before a loaded one: the pilot is not told which one is taken.
             var loaded = new HashSet<long>();
-            foreach (var item in candidates.Where(item => item.Singleton))
-                if ((await items.LockAllInLocationAsync(connection, transaction, item.Id, characterId, cancellationToken)).Count > 0)
+            var blocked = new HashSet<long>();
+            var blockedCargo = new List<(int RequestedType, int CargoType)>();
+            foreach (var item in candidates.Where(item => item.Singleton && item.Id != activeShipId))
+            {
+                foreach (var child in await items.TreeAsync(connection, transaction, item.Id, cancellationToken))
+                {
+                    if (child.Id == item.Id || child.OwnerId != characterId) continue;
                     loaded.Add(item.Id);
+                    if (IsAcademyType?.Invoke(child.TypeId) != true) continue;
+                    blocked.Add(item.Id);
+                    blockedCargo.Add((item.TypeId, child.TypeId));
+                }
+            }
             foreach (var item in candidates.OrderBy(item => item.Singleton).ThenBy(item => loaded.Contains(item.Id)).ThenBy(item => item.Id))
             {
-                if (item.Id == activeShipId || !remaining.TryGetValue(item.TypeId, out var need) || need <= 0) continue;
+                if (item.Id == activeShipId || blocked.Contains(item.Id) ||
+                    !remaining.TryGetValue(item.TypeId, out var need) || need <= 0) continue;
                 var quantity = item.Singleton ? 1 : Math.Min(need, item.Quantity);
                 requestedMoves.Add((item, quantity));
                 remaining[item.TypeId] = need - quantity;
             }
             var missing = remaining.FirstOrDefault(entry => entry.Value > 0);
+            if (missing.Value > 0 && blockedCargo.Count > 0 && IsAcademyType is { } check)
+                CheckAcademyItems(blockedCargo.Where(row => row.RequestedType == missing.Key).Select(row => row.CargoType), check);
             if (missing.Value > 0)
                 throw new ContractUserErrorException("ConReturnItemsMissingNonSingleton",
                     ("example", Py.Tuple(new PyInt(4), new PyInt(missing.Key))),
@@ -401,7 +431,7 @@ public sealed partial class PersistenceContractWriteModel(
                 if (item.Singleton || quantity == item.Quantity)
                 {
                     if (item.Singleton)
-                        await ContractContents.TransferAsync(items, connection, transaction, item.Id, characterId, issuerOwner, cancellationToken);
+                        await ContractContents.TransferAsync(items, connection, transaction, item.Id, characterId, issuerOwner, cancellationToken, IsAcademyType);
                     await items.MoveToOwnerAsync(connection, transaction, item.Id, issuerOwner, startStationId, issuerFlag, cancellationToken);
                     var delivered = item with { OwnerId = issuerOwner, Flag = issuerFlag };
                     await PublishItemChangeAsync(connection, transaction, contractId, characterId, delivered, item, cancellationToken);

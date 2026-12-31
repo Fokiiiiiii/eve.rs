@@ -151,6 +151,8 @@ public sealed class DogmaStatic
 
     public TypeDef? Type(int typeId) => _tables.Types.GetValueOrDefault(typeId);
 
+    public IReadOnlySet<int> AcademyTypeIds => _tables.AcademyTypeIds;
+
     public bool IsAcademyType(int typeId) => _tables.AcademyTypeIds.Contains(typeId);
 
     /// <summary>Whether the SDE's Capital Ships type list includes this hull group.</summary>
@@ -266,6 +268,19 @@ public sealed class DogmaStatic
             return false;
         }
         return (await _sde.ReadAsync("typeLists", [(long)listId], cancellationToken)).Any(list => SdeTypeList.Of(list.Doc).Names(typeId, type.GroupId, type.CategoryId));
+    }
+
+    // inventoryrestrictions/common/checks.py:34-35 and evetypes/const.py:17,22.
+    public async Task<IReadOnlySet<int>> RestrictedAcademyLootAsync(IEnumerable<int> typeIds, CancellationToken token)
+    {
+        var academy = typeIds.Where(IsAcademyType).Distinct().ToArray();
+        if (academy.Length == 0 || _sde is null)
+            return FrozenSet<int>.Empty;
+        await EnsureTypesAsync(academy, token);
+        var lists = (await _sde.ReadAsync("typeLists", [38L, 142L], token))
+            .Select(row => SdeTypeList.Of(row.Doc)).ToArray();
+        return academy.Where(id => Type(id) is { } type &&
+            lists.Any(list => list.Names(id, type.GroupId, type.CategoryId))).ToHashSet();
     }
 
     /// <summary>The type a source type compresses into (the SDE's <c>compressibleTypes</c>: ore, ice, gas and moon ore), or null when the type cannot be compressed.</summary>

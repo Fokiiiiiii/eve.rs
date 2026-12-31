@@ -1155,8 +1155,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         }
         else if (session.GetInt("shipid") != snapshot.Ship.Id)
         {
-            session.Change(("shipid", new PyLong(snapshot.Ship.Id)), ("shipTypeID", new PyInt(snapshot.Ship.TypeId)),
-                ("shipName", new PyStr(snapshot.Ship.CustomName ?? _statics.Type(snapshot.Ship.TypeId)?.Name ?? "Ship")));
+            ChangeActiveShip(session, snapshot.Ship, _statics);
         }
         _log?.Invoke($"pilot {characterId} entered space in system {systemId} (session {sessionId})");
         await RefreshTetherPolicyAsync(session, cancellationToken);

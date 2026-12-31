@@ -216,7 +216,8 @@ public sealed class SpaceStructures
             _sim.RemoveStructure(change.StructureId);
             return;
         }
-        _sim.SetStructureState(new SimSetStructureState(change.SolarSystemId, change.StructureId, StatusOf(change.State, change.Upkeep, change.Timer, change.UnanchorEndsMs)));
+        _sim.SetStructureState(new SimSetStructureState(change.SolarSystemId, change.StructureId, StatusOf(change.State, change.Upkeep,
+            change.Timer, change.UnanchorEndsMs, change.DeployStartedMs, change.DeployEndsMs)));
     }
 
     private async Task<bool> SynchronizeRepairDamageAsync(int system, long structureId, CancellationToken token)
@@ -283,7 +284,7 @@ public sealed class SpaceStructures
             health,
             StatusOf(snapshot.State, snapshot.Upkeep, snapshot.StateEndsMs > 0
                 ? new StructureTimerInfo(snapshot.StateStartedMs, snapshot.StateEndsMs, snapshot.TimerPausedMs)
-                : null, snapshot.UnanchorEndsMs),
+                : null, snapshot.UnanchorEndsMs, snapshot.DeployStartedMs, snapshot.DeployEndsMs),
             PlanetId: type.GroupId == 4736 && long.TryParse(record.Doc["planetID"]?.ToString(),
                 System.Globalization.CultureInfo.InvariantCulture, out var planetId) ? planetId : 0,
             Modules: moonMining.Modules,
@@ -295,14 +296,19 @@ public sealed class SpaceStructures
     }
 
     /// <summary>The structure's operating state and timers as shown on its slim item.</summary>
-    private static SimStructureStatus StatusOf(int state, int upkeep, StructureTimerInfo? timer, long unanchorEndsMs) => new(
+    private static SimStructureStatus StatusOf(int state, int upkeep, StructureTimerInfo? timer, long unanchorEndsMs,
+        long deployStartedMs, long deployEndsMs) => new(
         state,
         upkeep,
         timer is { EndsMs: > 0 }
             ? (FileTime(timer.StartedMs), FileTime(timer.EndsMs), timer.PausedMs > 0 ? FileTime(timer.PausedMs) : null)
             : null,
         unanchorEndsMs > 0 ? FileTime(unanchorEndsMs) : null,
-        null);
+        state == StructureState.DeployVulnerable && deployEndsMs > 0 && timer is { EndsMs: > 0 }
+            ? timer.PausedMs == 0 : null,
+        state == StructureState.DeployVulnerable && deployEndsMs > 0
+            ? (FileTime(deployStartedMs), FileTime(deployEndsMs))
+            : null);
 
     private static long FileTime(long unixMs) => unixMs * 10_000 + UnixEpochFileTime;
 
@@ -310,7 +316,7 @@ public sealed class SpaceStructures
     private static StructureLayer LayerOf(int state) => state switch
     {
         StructureState.ArmorReinforce or StructureState.ArmorVulnerable => StructureLayer.Armor,
-        StructureState.HullReinforce or StructureState.HullVulnerable => StructureLayer.Hull,
+        StructureState.HullReinforce or StructureState.HullVulnerable or StructureState.DeployVulnerable => StructureLayer.Hull,
         _ => StructureLayer.Shield,
     };
 }

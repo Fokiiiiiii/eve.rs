@@ -3047,6 +3047,9 @@ fn status_of(value: &serde_json::Value) -> eve_space::world::StructureStatus {
             .map(|t| (t[0].as_i64().unwrap(), t[1].as_i64().unwrap(), t[2].as_i64())),
         unanchoring: value["unanchoring"].as_i64(),
         repairing: value["repairing"].as_bool(),
+        deployment: value["deployment"]
+            .as_array()
+            .map(|times| (times[0].as_i64().unwrap(), times[1].as_i64().unwrap())),
     }
 }
 

@@ -16,10 +16,16 @@ internal static class FleetBroadcasts
     internal static bool ShouldReceive(FleetMemberSnapshot recipient, FleetMemberSnapshot sender, int scope)
     {
         if (scope == 3 || recipient.CharacterId == sender.CharacterId) return true;
+        // Broadcast ranges use evefleet/util.py's recipient predicates, including non-commanding squad peers.
+        var sameWing = sender.WingId == recipient.WingId;
+        var inSquad = sender.SquadId > 0;
         return scope switch
         {
-            1 => FleetStore.IsInCommandChain(sender, recipient),
-            2 => FleetStore.IsInCommandChain(recipient, sender),
+            1 => sender.Role == FleetStore.Leader ||
+                (inSquad && sender.SquadId == recipient.SquadId) ||
+                (sender.Role == FleetStore.WingCommander && sameWing),
+            2 => sender.Role != FleetStore.Leader && (recipient.Role == FleetStore.Leader ||
+                (inSquad && sameWing && recipient.Role != FleetStore.Member)),
             _ => false,
         };
     }

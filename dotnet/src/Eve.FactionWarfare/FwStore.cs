@@ -347,7 +347,7 @@ public sealed partial class FwStore
         CancellationToken cancellationToken = default)
     {
         await Sql.ExecuteAsync(connection, transaction, Q("""
-            UPDATE {schema}.fw_complexes c SET progress_ms = -c.progress_ms, progress_updated_ms = $3
+            UPDATE {schema}.fw_complexes c SET progress_ms = -c.progress_ms, progress_updated_ms = $3, capture_faction_id = 0
             FROM {schema}.fw_systems s
             WHERE c.solar_system_id = $1 AND c.closed_ms IS NULL
                 AND s.solar_system_id = c.solar_system_id AND s.occupier_id <> $2
@@ -400,7 +400,7 @@ public sealed partial class FwStore
     {
         await using var command = Sql.Command(connection, transaction, Q(
             """
-            SELECT complex_id, solar_system_id, size, progress_ms, progress_updated_ms, spawned_ms, instance_id, dungeon_id
+            SELECT complex_id, solar_system_id, size, progress_ms, progress_updated_ms, spawned_ms, instance_id, dungeon_id, capture_faction_id
             FROM {schema}.fw_complexes
             WHERE closed_ms IS NULL AND ($1 = 0 OR solar_system_id = $1) AND ($2 = 0 OR instance_id = $2)
             ORDER BY solar_system_id, size
@@ -408,7 +408,7 @@ public sealed partial class FwStore
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var rows = new List<FwComplex>();
         while (await reader.ReadAsync(cancellationToken))
-            rows.Add(new FwComplex(reader.GetInt64(0), reader.GetInt64(1), (ComplexSize)reader.GetInt16(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.IsDBNull(6) ? 0 : reader.GetInt64(6), reader.GetInt64(7)));
+            rows.Add(new FwComplex(reader.GetInt64(0), reader.GetInt64(1), (ComplexSize)reader.GetInt16(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.IsDBNull(6) ? 0 : reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8)));
         return rows;
     }
 
@@ -481,9 +481,9 @@ public sealed partial class FwStore
 
     /// <summary>Stores the signed capture timer of an open complex, and the time it was counted to.</summary>
     public Task SetComplexProgressAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long complexId, long progressMs, long nowMs,
-        CancellationToken cancellationToken = default) =>
-        Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.fw_complexes SET progress_ms = $2, progress_updated_ms = $3 WHERE complex_id = $1 AND closed_ms IS NULL"),
-            cancellationToken, complexId, progressMs, nowMs);
+        CancellationToken cancellationToken = default, long captureFactionId = 0) =>
+        Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.fw_complexes SET progress_ms = $2, progress_updated_ms = $3, capture_faction_id = $4 WHERE complex_id = $1 AND closed_ms IS NULL"),
+            cancellationToken, complexId, progressMs, nowMs, captureFactionId);
 
     /// <summary>Closes a complex (captured by either side); it has no guards any more.</summary>
     public async Task CloseComplexAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long complexId, long nowMs, CancellationToken cancellationToken = default)

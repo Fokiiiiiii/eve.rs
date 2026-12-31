@@ -723,6 +723,7 @@ pub(super) fn steer(ship: &mut Ship, target: Option<Target>, command: Command) -
         | Command::DockingDecision { .. }
         | Command::WarpTo { .. }
         | Command::WarpToPoint { .. }
+        | Command::CurrentWarpDestination
         | Command::ResolveWarpTarget { .. }
         | Command::PositionOf { .. }
         | Command::DropPoint { .. }

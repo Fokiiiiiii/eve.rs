@@ -127,6 +127,9 @@ public sealed partial class SpaceSessions
         CancellationToken cancellationToken) =>
         WarpCommandAsync(session, SimCommands.WarpToPoint, [x, y, z, range], "to coordinates", cancellationToken);
 
+    internal Task<WarpCoordinates?> WarpFormationAnchorAsync(ClientSession session, CancellationToken cancellationToken) =>
+        QueryPositionAsync(session, SimCommands.ResolveWarpTarget, [], cancellationToken);
+
     public Task<WarpCoordinates?> WarpTargetPointAsync(
         ClientSession session,
         long targetId,

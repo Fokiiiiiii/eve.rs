@@ -402,6 +402,32 @@ public class StateMachineTests
     }
 
     [Fact]
+    public void Flex_deployment_waits_forty_five_minutes_and_repairs_hull_on_its_own_clock()
+    {
+        var flex = StructureRules.Of(StructureSize.Flex, SecurityBand.LowSec);
+        var deployed = Do(Fresh(), flex, new AnchorPlaced(), T0);
+        var deadline = T0 + 2_700 * Second;
+
+        Assert.Equal(StructureState.DeployVulnerable, deployed.State);
+        Assert.Equal(T0, deployed.DeployStartedMs);
+        Assert.Equal(deadline, deployed.DeployEndsMs);
+        Assert.Equal(0, deployed.StateEndsMs);
+        Assert.Equal(deadline, StructureStateMachine.NextDue(deployed, flex));
+
+        var hitAt = deadline - Second;
+        var damaged = Do(deployed, flex, new Damaged(StructureLayer.Hull, false, true), hitAt);
+        Assert.Equal(deadline, damaged.DeployEndsMs);
+        Assert.True(damaged.StateEndsMs > deadline);
+        Assert.False(StructureStateMachine.Apply(damaged, flex, new TimerDue(), deadline).Changed);
+
+        var online = Do(damaged, flex, new TimerDue(), damaged.StateEndsMs);
+        Assert.Equal(StructureState.ShieldVulnerable, online.State);
+        Assert.Equal(0, online.DeployEndsMs);
+        Assert.Equal(UpkeepState.LowPower, online.Upkeep);
+        Assert.False(online.CoreInstalled);
+    }
+
+    [Fact]
     public void A_flex_structure_unanchors_in_forty_five_minutes()
     {
         var flex = StructureRules.Of(StructureSize.Flex, SecurityBand.NullSec);

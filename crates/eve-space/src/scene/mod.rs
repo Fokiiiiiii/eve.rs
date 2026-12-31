@@ -182,6 +182,8 @@ pub enum Command {
         destination: Vec3,
         range: f64,
     },
+    /// Read the accepted warp's current landing point (host query).
+    CurrentWarpDestination,
     /// Resolve a body's warp-in point without beginning the warp (host query).
     ResolveWarpTarget {
         target_id: i64,
@@ -278,7 +280,7 @@ impl Command {
             Self::ConduitJump { .. } => 32,
             Self::AccelerationGateTransit { .. } => 34,
             Self::WarpToPoint { .. } => 21,
-            Self::ResolveWarpTarget { .. } => 22,
+            Self::ResolveWarpTarget { .. } | Self::CurrentWarpDestination => 22,
             Self::PositionOf { .. } => 23,
             Self::DropPoint { .. } => 25,
             Self::ScanTargets => 27,
@@ -934,6 +936,7 @@ pub(crate) struct Pilot {
     pub(crate) flight: Option<Flight>,
     /// What the ship's last warp was to (the body), kept until the next warp: where it came to rest is judged against it.
     pub(crate) warp_target: Option<i64>,
+    warp_formation_anchor: Vec3,
     warp_orders: u64,
     /// The jump the ship has begun, until it leaves for the other system.
     pub(crate) jump: Option<PendingJump>,
@@ -1004,6 +1007,7 @@ impl Pilot {
             docking_approach: None,
             flight: None,
             warp_target: None,
+            warp_formation_anchor: Vec3::new(0.0, 0.0, 0.0),
             warp_orders: 0,
             jump: None,
             jumped_in: false,

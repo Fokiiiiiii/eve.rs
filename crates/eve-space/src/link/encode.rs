@@ -253,6 +253,13 @@ pub(super) fn put_structure_status(out: &mut Vec<u8>, status: &crate::world::Str
         Some(false) => 1,
         Some(true) => 2,
     });
+    if status.state == crate::world::DEPLOY_VULNERABLE {
+        out.push(u8::from(status.deployment.is_some()));
+        if let Some((start, end)) = status.deployment {
+            out.extend_from_slice(&start.to_le_bytes());
+            out.extend_from_slice(&end.to_le_bytes());
+        }
+    }
 }
 
 pub(super) fn put_structure_modules(out: &mut Vec<u8>, modules: &[StructureModule]) {

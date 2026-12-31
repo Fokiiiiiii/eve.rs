@@ -349,6 +349,8 @@ public sealed partial class WarRegistryService
                     currentNegotiation.WarId, 1, "ally offer accepted", new
                     {
                         side = "defender",
+                        aggressorID = currentWar.Subject,
+                        defenderID = currentWar.Object,
                         timeStarted = allyStartAt.ToString(CultureInfo.InvariantCulture),
                         timeFinished = allyEnd.ToString(CultureInfo.InvariantCulture),
                     }, allyEndUnixMs, call.Cancellation);

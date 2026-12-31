@@ -297,32 +297,38 @@ public sealed partial class StructureStore
         return rows;
     }
 
-    private static StructureRecord Read(NpgsqlDataReader r) => new(
-        new StructureSnapshot
-        {
-            StructureId = r.GetInt64(0),
-            State = r.GetInt16(12),
-            StateStartedMs = r.GetInt64(13),
-            StateEndsMs = r.GetInt64(14),
-            AnchoringMs = r.GetInt64(31),
-            TimerPausedMs = r.GetInt64(15),
-            Upkeep = r.GetInt16(16),
-            CoreInstalled = r.GetBoolean(17),
-            ReinforceWeekday = r.GetInt16(18),
-            ReinforceHour = r.GetInt16(19),
-            FightWeekday = r.GetInt16(20),
-            FightHour = r.GetInt16(21),
-            PendingWeekday = r.GetInt16(22),
-            PendingHour = r.GetInt16(23),
-            PendingEffectiveMs = r.GetInt64(24),
-            UnanchorEndsMs = r.GetInt64(25),
-            LowPowerSinceMs = r.GetInt64(26),
-            DestroyedMs = r.GetInt64(27),
-            OnlineServices = (int)r.GetInt64(30),
-            AbandonAtMs = r.GetInt64(32),
-        },
-        r.GetInt32(1), r.GetInt32(2), r.GetDouble(3), r.GetDouble(4), r.GetDouble(5), r.GetDouble(6), r.GetInt64(7), r.GetInt64(8), r.GetString(9), r.GetString(10),
-        r.GetInt64(11), JsonNode.Parse(r.GetString(28)) as JsonObject ?? new JsonObject(), r.GetInt64(29));
+    private static StructureRecord Read(NpgsqlDataReader r)
+    {
+        var doc = JsonNode.Parse(r.GetString(28)) as JsonObject ?? new JsonObject();
+        return new StructureRecord(
+            new StructureSnapshot
+            {
+                StructureId = r.GetInt64(0),
+                State = r.GetInt16(12),
+                StateStartedMs = r.GetInt64(13),
+                StateEndsMs = r.GetInt64(14),
+                DeployStartedMs = Integer(doc["deployStartedAt"]),
+                DeployEndsMs = Integer(doc["deployEndsAt"]),
+                AnchoringMs = r.GetInt64(31),
+                TimerPausedMs = r.GetInt64(15),
+                Upkeep = r.GetInt16(16),
+                CoreInstalled = r.GetBoolean(17),
+                ReinforceWeekday = r.GetInt16(18),
+                ReinforceHour = r.GetInt16(19),
+                FightWeekday = r.GetInt16(20),
+                FightHour = r.GetInt16(21),
+                PendingWeekday = r.GetInt16(22),
+                PendingHour = r.GetInt16(23),
+                PendingEffectiveMs = r.GetInt64(24),
+                UnanchorEndsMs = r.GetInt64(25),
+                LowPowerSinceMs = r.GetInt64(26),
+                DestroyedMs = r.GetInt64(27),
+                OnlineServices = (int)r.GetInt64(30),
+                AbandonAtMs = r.GetInt64(32),
+            },
+            r.GetInt32(1), r.GetInt32(2), r.GetDouble(3), r.GetDouble(4), r.GetDouble(5), r.GetDouble(6), r.GetInt64(7), r.GetInt64(8), r.GetString(9), r.GetString(10),
+            r.GetInt64(11), doc, r.GetInt64(29));
+    }
 
     public async Task<IReadOnlyDictionary<int, int>> ServicesAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long structureId, CancellationToken cancellationToken = default)
     {
@@ -378,14 +384,17 @@ public sealed partial class StructureStore
     public async Task SaveAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureSnapshot s, CancellationToken cancellationToken = default) =>
         await Sql.ExecuteAsync(connection, transaction, Q("""
             UPDATE {schema}.structures SET state = $2, state_started_ms = $3, state_ends_ms = $4, timer_paused_ms = $5, upkeep = $6, core_installed = $7,
-                doc = CASE WHEN state <> $2 OR (state_ends_ms > 0 AND $4 = 0 AND state = 110) OR $17 > 0
-                           THEN doc - 'damageCheckpoint' ELSE doc END,
+                doc = (CASE WHEN state <> $2 OR (state_ends_ms > 0 AND $4 = 0 AND state IN (110, 116)) OR $17 > 0
+                            THEN doc - 'damageCheckpoint' ELSE doc END) - 'deployStartedAt' - 'deployEndsAt'
+                    || CASE WHEN $21::bigint > 0 AND $17 = 0 THEN
+                           jsonb_build_object('deployStartedAt', $20::bigint, 'deployEndsAt', $21::bigint)
+                       ELSE '{}'::jsonb END,
                 reinforce_weekday = $8, reinforce_hour = $9, fight_weekday = $10, fight_hour = $11, pending_weekday = $12, pending_hour = $13, pending_effective_ms = $14,
                 unanchor_ends_ms = $15, low_power_since_ms = $16, destroyed_ms = $17, anchoring_ms = $18, abandon_at_ms = $19, version = version + 1
             WHERE structure_id = $1
             """), cancellationToken, s.StructureId, (short)s.State, s.StateStartedMs, s.StateEndsMs, s.TimerPausedMs, (short)s.Upkeep, s.CoreInstalled,
             (short)s.ReinforceWeekday, (short)s.ReinforceHour, (short)s.FightWeekday, (short)s.FightHour, (short)s.PendingWeekday, (short)s.PendingHour,
-            s.PendingEffectiveMs, s.UnanchorEndsMs, s.LowPowerSinceMs, s.DestroyedMs, s.AnchoringMs, s.AbandonAtMs);
+            s.PendingEffectiveMs, s.UnanchorEndsMs, s.LowPowerSinceMs, s.DestroyedMs, s.AnchoringMs, s.AbandonAtMs, s.DeployStartedMs, s.DeployEndsMs);
 
     /// <summary>Sets a service's state. An online service records <paramref name="nowMs"/> as the time it came online; an offline one holds 0.</summary>
     public async Task SetServiceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, int serviceId, int state, long nowMs, CancellationToken cancellationToken = default, bool manageFuelCycle = true) =>

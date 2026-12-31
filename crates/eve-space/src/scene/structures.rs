@@ -371,7 +371,9 @@ impl Scene {
                 body.category_id == STRUCTURE_CATEGORY
                     && body.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID
                     && (previous.state != status.state
-                        || (status.state == 110 && previous.timer.is_some() && status.timer.is_none()))
+                        || (matches!(status.state, 110 | crate::world::DEPLOY_VULNERABLE)
+                            && previous.timer.is_some()
+                            && status.timer.is_none()))
             })
             && let Some(health) = self.structure_health.get_mut(&structure_id)
         {

@@ -94,7 +94,10 @@ public partial class HostServerTests
             await reconnectHook.OnSessionDisconnectedAsync(leader, leaderId, CancellationToken.None);
             await reconnectHook.OnSessionDisconnectedAsync(member, memberId, CancellationToken.None);
 
-            Start(strictRpc: true, configure: registry => registry.Register(lifecycle), sessionOpened: session =>
+            now += 60_000;
+            var restarted = new FleetObjectService(new FleetStore(source, schema), () => now);
+            await restarted.RecoverOnStartupAsync();
+            Start(strictRpc: true, configure: registry => registry.Register(restarted), sessionOpened: session =>
             {
                 session.CharacterId = leaderId;
                 session.Set("charid", new PyLong(leaderId));
@@ -102,13 +105,12 @@ public partial class HostServerTests
             var fresh = new ClientSession { CharacterId = leaderId };
             Assert.All(await reconnectHook.GetSessionAttributesAsync(fresh, leaderId, CancellationToken.None),
                 attribute => Assert.Equal(PyNone.Instance, attribute.Value));
-            now += 60_000;
             var back = await OpenFleetFrontAsync(leaderId, 59);
             var oid = await BindFleetAsync(back.Front, back.Open, newFleet, 1);
             var reconnected = await BoundFleetCallAsync(back.Front, back.Open, oid, 2, "Reconnect");
             Assert.Equal(PyBool.True, Result(MarshalCodec.Decode(reconnected.Payload)));
             now += 60_000;
-            await lifecycle.SweepExpiredReconnectsAsync(CancellationToken.None);
+            await restarted.SweepExpiredReconnectsAsync(CancellationToken.None);
             Assert.Null(await store.MemberForCharacterAsync(memberId));
             Assert.True(FleetStore.HasBossJob((await store.MemberForCharacterAsync(leaderId))!.Job));
         }

@@ -110,6 +110,12 @@ impl Scene {
         if !gate_transit && immediate {
             return refused("WARP_DISTANCE_TOO_CLOSE");
         }
+        let requested_direction = motion::unit(to_destination).unwrap_or(ship.direction);
+        let formation_anchor = Vec3::new(
+            raw.x - requested_direction.x * stop,
+            raw.y - requested_direction.y * stop,
+            raw.z - requested_direction.z * stop,
+        );
         let pilot_warp = !gate_transit && !crate::npc::is_npc_session(session);
         let raw = if pilot_warp {
             let seed = seed_of(ship.spec.ship_id, pilot.warp_orders as i64, now);
@@ -224,6 +230,7 @@ impl Scene {
             Flight::begin(now, raw, stop)
         });
         pilot.warp_target = target_id;
+        pilot.warp_formation_anchor = formation_anchor;
         let capacitor_update = if cost > 0.0
             && let Some(capacitor) = pilot.modules.capacitor.as_mut()
         {
@@ -359,6 +366,24 @@ impl Scene {
             .values()
             .find(|target| target.ship.spec.ship_id == target_id)
             .map(|target| (target.ship.position, entity_stop_distance(target.ship.spec.radius)))
+    }
+
+    pub(super) fn current_warp_destination(&self, session: SessionId) -> Vec<Out> {
+        let command = Command::CurrentWarpDestination.code();
+        if let Some(pilot) = self.pilots.get(&session)
+            && matches!(pilot.ship.course, Course::Warp { .. })
+        {
+            // Followers use the requested landing, before the leader's own warp changes it.
+            vec![Out::Position {
+                session,
+                command,
+                position: pilot.warp_formation_anchor,
+                direction: None,
+                radius: None,
+            }]
+        } else {
+            vec![Out::Refused { session, command, reason: "TARGET_NOT_FOUND" }]
+        }
     }
 
     pub(super) fn resolve_warp_target(&self, session: SessionId, target_id: i64, range: f64) -> Vec<Out> {

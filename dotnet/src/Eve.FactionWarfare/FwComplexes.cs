@@ -15,7 +15,7 @@ public enum ComplexSize : short
 
 /// <summary>An open complex of an occupied system: its progress is signed (positive: the attacking side, negative: the defending side), in milliseconds.</summary>
 public sealed record FwComplex(long ComplexId, long SolarSystemId, ComplexSize Size, long ProgressMs, long ProgressUpdatedMs, long SpawnedMs, long InstanceId,
-    long DungeonId);
+    long DungeonId, long CaptureFactionId = 0);
 
 /// <summary>
 /// A guard's place in a complex: the militia it fights for, the ship in it (0: none), how often it was destroyed, and when the next one comes after a death.
@@ -122,7 +122,7 @@ public static class FwComplexTicker
     public static async Task<IReadOnlyList<FwComplexResolution>> TickAsync(FwStore store, IFwComplexSites sites, NpgsqlConnection connection, NpgsqlTransaction transaction,
         long nowMs, CancellationToken cancellationToken, Func<FwComplexCaptureState, CancellationToken, Task>? publishCapture = null,
         Func<CancellationToken, ValueTask<IReadOnlyDictionary<long, IReadOnlyCollection<long>>>>? readNeighbors = null,
-        IFwRewards? rewards = null, ICollection<LoyaltyPointChange>? loyaltyChanges = null)
+        IFwRewards? rewards = null, ICollection<LoyaltyPointChange>? loyaltyChanges = null, long captureEpochMs = 0)
     {
         await store.LockOccupationSitesAsync(connection, transaction, cancellationToken);
         var systems = await store.SystemsAsync(connection, transaction, cancellationToken);
@@ -205,7 +205,11 @@ public static class FwComplexTicker
             if (alone != 0 && (against.Count == 0 || !await sites.GuardAtPointAsync(complex.SolarSystemId, complex.InstanceId, against, cancellationToken)))
             {
                 activeFaction = alone;
-                progress = FwComplexes.Advance(progress, attackers, defenders, elapsed, (long)FwComplexes.Tick.TotalMilliseconds);
+                // The first observation after arrival, opposition or downtime starts the timer.
+                var tickMs = (long)FwComplexes.Tick.TotalMilliseconds;
+                if (complex.CaptureFactionId == activeFaction && complex.ProgressUpdatedMs >= captureEpochMs &&
+                    elapsed > 0 && elapsed <= 2 * tickMs)
+                    progress = FwComplexes.Advance(progress, attackers, defenders, elapsed, tickMs);
             }
             var won = FwComplexes.Resolved(progress, variant.CaptureSeconds);
             if (publishCapture is not null && (won is not null || inside.Length > 0 || sites.PilotsIn(complex.SolarSystemId)))
@@ -218,7 +222,7 @@ public static class FwComplexTicker
             }
             if (won is null)
             {
-                await store.SetComplexProgressAsync(connection, transaction, complex.ComplexId, progress, nowMs, cancellationToken);
+                await store.SetComplexProgressAsync(connection, transaction, complex.ComplexId, progress, nowMs, cancellationToken, activeFaction);
                 continue;
             }
             var beforeSystem = await store.SystemAsync(connection, transaction, system.SolarSystemId, forUpdate: true, cancellationToken);

@@ -337,6 +337,12 @@ internal sealed partial class CharacterServicesComposition
                 dungeonWavesDirector.GateRadii, containers.PlaceAccelerationGateAsync, now, DungeonNameIdsAsync);
             dungeonWavesDirector.ClearedSharedSitesAsync = fwComplexAnomalies.ClearedOpenSitesAsync;
         }
+        var hullRestrictions = (await sde.ReadAsync("dungeons", FwComplexVariants.ByDungeon.Keys.ToArray()))
+            .Where(row => row.Doc.TryGetProperty("allowedShipsList", out _))
+            .ToDictionary(row => row.Key, row => row.Doc.GetProperty("allowedShipsList").EnumerateArray()
+                .Select(value => value.GetInt64()).ToArray());
+        var hullLists = (await sde.ReadAsync("typeLists", hullRestrictions.Values.SelectMany(ids => ids).Distinct().ToArray()))
+            .ToDictionary(row => row.Key, row => Eve.Sde.SdeTypeList.Of(row.Doc));
         var sites = new FwComplexSites(dungeonWavesDirector, fwDungeons, foundations.Content, fwSpace, foundations.Events,
             fwSpace.SessionsInSystem,
             (session, cancellationToken) => spaceSessions is { } space && space.ShipIdOf(session) is > 0 and var ship
@@ -344,7 +350,10 @@ internal sealed partial class CharacterServicesComposition
                 : Task.FromResult<WarpCoordinates?>(null),
             FwPilotOfCharacterAsync,
             session => spaceSessions is { } space && !space.IsWarping(session) && !space.IsCloaked(session)
-                && space.ShipTypeIdOf(session) is { } hull && dogma.Type(hull)?.GroupId is not (29 or 328));
+                && space.ShipTypeIdOf(session) is { } hull && dogma.Type(hull) is { GroupId: not (29 or 328) },
+            (session, dungeonId) => !hullRestrictions.TryGetValue(dungeonId, out var lists) || lists.Length == 0 ||
+                (fwSpace.ShipTypeIdOf(session) is { } typeId && dogma.Type(typeId) is { } type &&
+                    lists.Any(id => hullLists.TryGetValue(id, out var list) && list.Names(typeId, type.GroupId, type.CategoryId))));
         await using (var reconcileConnection = await source.OpenConnectionAsync())
         await using (var reconcileTransaction = await reconcileConnection.BeginTransactionAsync())
         {

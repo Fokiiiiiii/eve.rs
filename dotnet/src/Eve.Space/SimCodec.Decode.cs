@@ -148,7 +148,9 @@ public static partial class SimCodec
             2 => true,
             _ => throw new SimLinkException(SimLinkError.BadValue, "bad structure repairing"),
         };
-        return new SimStructureStatus(state, upkeep, timer, unanchoring, repairing);
+        (long, long)? deployment = state == 116 && ReadFlag(ref r, "structure deployment")
+            ? (r.I64(), r.I64()) : null;
+        return new SimStructureStatus(state, upkeep, timer, unanchoring, repairing, deployment);
     }
 
     private static SimStructureModule[] ReadStructureModules(ref Reader r)

@@ -3475,7 +3475,7 @@ public class SpaceServiceTests
 
             SimCommand[] WarpCommandsSince(int index) =>
                 rig.Sim.Heard.Skip(index).OfType<SimCommand>()
-                    .Where(command => command.Code == SimCommands.WarpTo).ToArray();
+                    .Where(command => command.Code is SimCommands.WarpTo or SimCommands.WarpToPoint).ToArray();
             void AssertWarpSessions(int index, params ClientSession[] expected)
             {
                 Assert.Equal(expected.Select(session => (ulong)session.SessionId).OrderBy(id => id),
@@ -3515,13 +3515,41 @@ public class SpaceServiceTests
                 entry => JsSemantics.StringValue(entry.Key) == "leader").Value;
             Assert.Equal(new PyValue[] { new PyInt(2), new PyLong(leader.CharacterId) }, Assert.IsType<PyTuple>(leaderArgument).Items);
 
+            await FinishWarps(wingSession, squadSession, memberSession, otherWingSession);
             var beforeWing = rig.Sim.Heard.Count;
             Assert.Equal(PyNone.Instance, await Warp(wingSession, new PyLong(90_003), true));
             AssertWarpSessions(beforeWing, wingSession, squadSession, memberSession);
 
+            await FinishWarps(squadSession, memberSession);
             var beforeSquad = rig.Sim.Heard.Count;
             Assert.Equal(PyNone.Instance, await Warp(squadSession, new PyLong(90_004), true));
             AssertWarpSessions(beforeSquad, squadSession, memberSession);
+
+            await FinishWarps(wingSession, squadSession);
+            Assert.NotNull(await store.SetMemberOptionsAsync(fleetId, optOutMember.CharacterId, acceptsFleetWarp: true));
+            rig.Sim.WarpReplyForSession = id => id == (ulong)squadSession.SessionId
+                ? new CommandReply(false, 0, "WARP_BLOCKED_BY_CLOAK")
+                : id == (ulong)optOutSession.SessionId ? new CommandReply(false, 0, "WARP_SCRAMBLED") : null;
+            Events.Of(squadSession);
+            Events.Of(optOutSession);
+            var beforeMixedWing = rig.Sim.Heard.Count;
+            Assert.Equal(PyNone.Instance, await Warp(wingSession, new PyLong(90_006), true));
+            AssertWarpSessions(beforeMixedWing, wingSession, squadSession, optOutSession);
+            Assert.True(rig.Space.IsWarping(memberSession));
+            Assert.False(rig.Space.IsWarping(squadSession));
+            Assert.False(rig.Space.IsWarping(optOutSession));
+            Assert.DoesNotContain(Events.Of(squadSession), item =>
+                item.Name == "OnRemoteMessage" && JsSemantics.StringValue(item.Args[0]) == "FleetWarp");
+            Assert.DoesNotContain(Events.Of(optOutSession), item =>
+                item.Name == "OnRemoteMessage" && JsSemantics.StringValue(item.Args[0]) == "FleetWarp");
+            rig.Sim.WarpReplyForSession = null;
+            Assert.NotNull(await store.SetMemberOptionsAsync(fleetId, optOutMember.CharacterId, acceptsFleetWarp: false));
+            await FinishWarps(wingSession);
+
+            var beforeMixedSquad = rig.Sim.Heard.Count;
+            Assert.Equal(PyNone.Instance, await Warp(squadSession, new PyLong(90_007), true));
+            AssertWarpSessions(beforeMixedSquad, squadSession);
+            await FinishWarps(squadSession);
 
             const long moonId = 40_491_234;
             const int pointWarpRange = 35_000;
@@ -3530,6 +3558,7 @@ public class SpaceServiceTests
                 Task.FromResult<WarpCoordinates?>(requestedMoonId == moonId && requestedSystemId == fleetWarpSystem
                     ? new WarpCoordinates(fleetWarpSystem, 101, 202, 303)
                     : null);
+            await FinishWarps(memberSession);
             var beforeMission = rig.Sim.Heard.Count;
             await rig.Beyonce.WarpFleetToLocationAsync(squadSession, fleetWarpSystem, 0,
                 new WarpCoordinates(fleetWarpSystem, 301, 202, 103), pointWarpRange, PyNone.Instance, CancellationToken.None);
@@ -3537,9 +3566,12 @@ public class SpaceServiceTests
                 .Where(command => command.Code == SimCommands.WarpToPoint).ToArray();
             Assert.Equal(new[] { squadSession, memberSession }.Select(session => (ulong)session.SessionId).Order(),
                 missionCommands.Select(command => command.SessionId).Order());
-            Assert.All(missionCommands, command => Assert.Equal(
-                Describe(new SimCommand(command.SessionId, SimCommands.WarpToPoint, [301, 202, 103, pointWarpRange])), Describe(command)));
+            Assert.Equal(new double[] { 301, 202, 103, pointWarpRange },
+                Assert.Single(missionCommands, command => command.SessionId == (ulong)squadSession.SessionId).Args);
+            Assert.Equal(new double[] { 0 },
+                Assert.Single(missionCommands, command => command.SessionId == (ulong)memberSession.SessionId).Args.Skip(3));
 
+            await FinishWarps(wingSession, squadSession, memberSession);
             var beforeMoonPointFleet = rig.Sim.Heard.Count;
             Assert.Equal(PyNone.Instance, await rig.BeyonceCallWithAsync(
                 leaderSession, "CmdWarpToStuff", bounds[leader.CharacterId],
@@ -3550,21 +3582,26 @@ public class SpaceServiceTests
             Assert.Equal(new[] { leaderSession, wingSession, squadSession, memberSession, otherWingSession }
                 .Select(session => (ulong)session.SessionId).OrderBy(id => id),
                 moonPointFleetCommands.Select(command => command.SessionId).OrderBy(id => id));
-            Assert.All(moonPointFleetCommands, command => Assert.Equal(
-                Describe(new SimCommand(command.SessionId, SimCommands.WarpToPoint, [101, 202, 303, pointWarpRange])),
-                Describe(command)));
+            Assert.Equal(new double[] { 101, 202, 303, pointWarpRange },
+                Assert.Single(moonPointFleetCommands, command => command.SessionId == (ulong)leaderSession.SessionId).Args);
+            Assert.All(moonPointFleetCommands.Where(command => command.SessionId != (ulong)leaderSession.SessionId),
+                command => Assert.Equal(new double[] { 0 }, command.Args.Skip(3)));
 
             const string signature = "SIG-147";
             double[] scanPoint = [1e9, 2e9, 3e9];
             rig.Space.WarpAuthority.Record(squadSession, fleetWarpSystem,
                 [new Scanning.ScanResultRow(101, 3, 502, 19_728, 0, 101, 1, scanPoint, 0, true, Code: signature)]);
+            await FinishWarps(memberSession);
             var beforeScan = rig.Sim.Heard.Count;
             Assert.Equal(PyNone.Instance, await Warp(squadSession, new PyStr(signature), true, "scan"));
             var scanWarps = rig.Sim.Heard.Skip(beforeScan).OfType<SimCommand>()
                 .Where(command => command.Code == SimCommands.WarpToPoint).ToArray();
             Assert.Equal(new[] { squadSession, memberSession }.Select(session => (ulong)session.SessionId).Order(),
                 scanWarps.Select(command => command.SessionId).Order());
-            Assert.All(scanWarps, command => Assert.Equal(new double[] { 1e9, 2e9, 3e9, 0 }, command.Args));
+            Assert.Equal(new double[] { 1e9, 2e9, 3e9, 0 },
+                Assert.Single(scanWarps, command => command.SessionId == (ulong)squadSession.SessionId).Args);
+            Assert.Equal(new double[] { 0 },
+                Assert.Single(scanWarps, command => command.SessionId == (ulong)memberSession.SessionId).Args.Skip(3));
 
             Events.Of(memberSession);
             var savedWarpAnswer = rig.Sim.WarpAnswer;
@@ -3593,6 +3630,7 @@ public class SpaceServiceTests
             var otherWingFrom = (int)otherWingSession.GetInt("solarsystemid2")!.Value;
             rig.Sim.Say(new SimJumped((ulong)otherWingSession.SessionId, otherWingFrom, Gate, NextSystem, NextGate));
             await Rig.UntilAsync(() => otherWingSession.GetInt("solarsystemid") == NextSystem);
+            await FinishWarps(wingSession, squadSession, memberSession);
             var beforeOtherSystem = rig.Sim.Heard.Count;
             Assert.Equal(PyNone.Instance, await Warp(leaderSession, new PyLong(90_005), true));
             AssertWarpSessions(beforeOtherSystem, leaderSession, wingSession, squadSession, memberSession);
@@ -3606,6 +3644,14 @@ public class SpaceServiceTests
             await Assert.ThrowsAsync<Eve.Services.MachoWrappedException>(() =>
                 Warp(leaderSession, new PyLong(dockedMember.CharacterId), true, "char"));
             Assert.Empty(WarpCommandsSince(beforeDockedTarget));
+
+            async Task FinishWarps(params ClientSession[] completed)
+            {
+                foreach (var pilot in completed)
+                    rig.Sim.Say(new SimWarpExited((ulong)pilot.SessionId));
+                foreach (var pilot in completed)
+                    await Rig.UntilAsync(() => !rig.Space.IsWarping(pilot));
+            }
         }
         finally
         {
@@ -3640,7 +3686,7 @@ public class SpaceServiceTests
                     ("fleet", fleet ? PyBool.True : PyBool.False));
             SimCommand[] WarpCommandsSince(int index) =>
                 rig.Sim.Heard.Skip(index).OfType<SimCommand>()
-                    .Where(command => command.Code == SimCommands.WarpTo).ToArray();
+                    .Where(command => command.Code is SimCommands.WarpTo or SimCommands.WarpToPoint).ToArray();
 
             var soloStart = rig.Sim.Heard.Count;
             Assert.Equal(PyNone.Instance, await WarpCharacter(false));
@@ -3652,8 +3698,17 @@ public class SpaceServiceTests
             var fleetStart = rig.Sim.Heard.Count;
             Assert.Equal(PyNone.Instance, await WarpCharacter(true));
             var fleetCommands = WarpCommandsSince(fleetStart);
-            Assert.Equal(2, fleetCommands.Length);
-            Assert.All(fleetCommands, command => Assert.Equal((double)member.ShipId, command.Args[0]));
+            Assert.Collection(fleetCommands,
+                leaderWarp =>
+                {
+                    Assert.Equal(SimCommands.WarpTo, leaderWarp.Code);
+                    Assert.Equal((double)member.ShipId, leaderWarp.Args[0]);
+                },
+                followerWarp =>
+                {
+                    Assert.Equal(SimCommands.WarpToPoint, followerWarp.Code);
+                    Assert.Equal(new double[] { 0 }, followerWarp.Args.Skip(3));
+                });
 
             rig.Sim.WarpAnswer = new CommandReply(false, 0, "WARP_SCRAMBLED");
             var refusalStart = rig.Sim.Heard.Count;
@@ -3662,7 +3717,7 @@ public class SpaceServiceTests
             var notify = (PyDict)((PyTuple)((PyTuple)((PyObjectEx)refusal.Error.Payload).Header).Items[1]).Items[1];
             Assert.Equal("You cannot warp because you are warp scrambled.",
                 JsSemantics.StringValue(notify.Entries.Single().Value));
-            Assert.Equal(2, WarpCommandsSince(refusalStart).Length);
+            Assert.Single(WarpCommandsSince(refusalStart));
 
             var memberFrom = (int)memberSession.GetInt("solarsystemid2")!.Value;
             rig.Sim.Say(new SimJumped((ulong)memberSession.SessionId, memberFrom, Gate, NextSystem, NextGate));
@@ -5314,7 +5369,7 @@ public class SpaceServiceTests
     }
 
     [Fact]
-    public void Fleet_broadcasts_follow_the_command_chain()
+    public void Fleet_broadcasts_include_squad_peers_and_commanders_in_the_senders_wing()
     {
         var leader = new FleetMemberSnapshot(1, -1, -1, FleetStore.Leader, 0);
         var wing = new FleetMemberSnapshot(2, 10, -1, FleetStore.WingCommander, 0);
@@ -5326,8 +5381,8 @@ public class SpaceServiceTests
         Assert.True(FleetBroadcasts.ShouldReceive(leader, member, 2));
         Assert.True(FleetBroadcasts.ShouldReceive(wing, member, 2));
         Assert.True(FleetBroadcasts.ShouldReceive(squad, member, 2));
-        Assert.False(FleetBroadcasts.ShouldReceive(otherSquad, member, 2));
-        Assert.False(FleetBroadcasts.ShouldReceive(peer, member, 1));
+        Assert.True(FleetBroadcasts.ShouldReceive(otherSquad, member, 2));
+        Assert.True(FleetBroadcasts.ShouldReceive(peer, member, 1));
         Assert.True(FleetBroadcasts.ShouldReceive(member, squad, 1));
         Assert.False(FleetBroadcasts.ShouldReceive(otherSquad, squad, 1));
         Assert.True(FleetBroadcasts.ShouldReceive(otherSquad, wing, 1));
@@ -5376,7 +5431,7 @@ public class SpaceServiceTests
                     Math.Pow(point!.Value.X - landing.X, 2)
                     + Math.Pow(point.Value.Y - landing.Y, 2)
                     + Math.Pow(point.Value.Z - landing.Z, 2));
-                Assert.InRange(distance, 1, 20_000);
+                Assert.InRange(distance, 1, 20_000.000001);
             });
         }
 
@@ -5386,8 +5441,8 @@ public class SpaceServiceTests
         Assert.Equal(
             new WarpCoordinates(30_000_142, landing.X + 10_000, landing.Y + 5_000, landing.Z - 2_000),
             nearLanding);
-        Assert.Null(FleetWarpFormation.Destination(
-            relative, 0, 1, start, landing, new WarpCoordinates(30_000_142, 200_001, 0, 0)));
+        Assert.Equal(landing with { X = landing.X + 200_000 }, FleetWarpFormation.Destination(
+            relative, 0, 1, start, landing, new WarpCoordinates(30_000_142, 250_000, 0, 0)));
     }
 
     [Fact]
@@ -5405,10 +5460,14 @@ public class SpaceServiceTests
             Math.Sqrt(Math.Pow(point.X - center.X, 2) + Math.Pow(point.Y - center.Y, 2) + Math.Pow(point.Z - center.Z, 2));
 
         var point = Destinations(0);
-        Assert.All(point, destination => Assert.InRange(Distance(destination!.Value, landing), 0, 2_000));
+        Assert.All(point, destination => Assert.Equal(500d, Distance(destination!.Value, landing)));
+        var capitalSlots = FleetWarpFormation.PointDestinations(8, origin, landing, 3_000, 0);
+        Assert.Equal(landing with { Y = -6_100 }, capitalSlots[0]);
+        foreach (var a in capitalSlots)
+            Assert.All(capitalSlots.Where(b => b != a), b => Assert.True(Distance(a, b) >= 6_100));
 
         var sphere = Destinations(1);
-        Assert.All(sphere, destination => Assert.InRange(Distance(destination!.Value, landing), 0, 10_000));
+        Assert.All(sphere, destination => Assert.Equal(20_000, Distance(destination!.Value, landing), precision: 6));
 
         var plane = Destinations(2);
         Assert.All(plane, destination => Assert.Equal(landing.Y, destination!.Value.Y));
@@ -5765,14 +5824,20 @@ public class SpaceServiceTests
             Assert.Equal(new ulong[] { 2 }, acceptedWarps.Select(command => command.SessionId));
             var memberWarp = Assert.Single(formationWarps);
             Assert.Equal((ulong)3, memberWarp.SessionId);
-            Assert.Equal(4, memberWarp.Args.Count);
-            Assert.NotEqual(new double[] { 1_000_000, 0, 0 }, memberWarp.Args.Take(3));
-            Assert.Contains(acceptedCommands, command => command.Code == SimCommands.ResolveWarpTarget);
+            Assert.Equal(new double[] { 995_000, 0, -5_000, 0 }, memberWarp.Args);
+            Assert.Contains(acceptedCommands, command => command.Code == SimCommands.ResolveWarpTarget && command.Args.Count == 0);
             Assert.Contains(acceptedCommands, command => command.Code == SimCommands.PositionOf);
             var beforeRepeat = rig.Sim.Heard.Count;
             Assert.True(rig.Space.IsWarping(inScopeSession));
             Assert.Equal(PyNone.Instance, await WarpInFormation());
             Assert.DoesNotContain(rig.Sim.Heard.Skip(beforeRepeat).OfType<SimCommand>(),
+                command => command.SessionId == (ulong)inScopeSession.SessionId);
+
+            var pointWarpStart = rig.Sim.Heard.Count;
+            Assert.Equal(PyNone.Instance, await rig.BeyonceCallWithAsync(
+                wingCommanderSession, "CmdWarpToStuff", oid, [new PyStr("item"), new PyLong(40491233)],
+                ("fleet", new PyInt(1))));
+            Assert.DoesNotContain(rig.Sim.Heard.Skip(pointWarpStart).OfType<SimCommand>(),
                 command => command.SessionId == (ulong)inScopeSession.SessionId);
             await WarpArrivalAssertions.AssertArrivalAllowsAnotherWarpAndDockAsync(rig, wingCommanderSession, oid);
             var memberOid = await rig.BindBeyonceAsync(inScopeSession);
@@ -5813,11 +5878,14 @@ public class SpaceServiceTests
 
             Assert.Equal(PyNone.Instance, answer);
             var warps = rig.Sim.Heard.Skip(before).OfType<SimCommand>()
-                .Where(command => command.Code == SimCommands.WarpTo)
+                .Where(command => command.Code is SimCommands.WarpTo or SimCommands.WarpToPoint)
                 .OrderBy(command => command.SessionId)
                 .ToArray();
             Assert.Equal(new ulong[] { 1, 2 }, warps.Select(command => command.SessionId));
-            Assert.All(warps, command => Assert.Equal((double)member.ShipId, command.Args[0]));
+            Assert.Equal(SimCommands.WarpTo, warps[0].Code);
+            Assert.Equal((double)member.ShipId, warps[0].Args[0]);
+            Assert.Equal(SimCommands.WarpToPoint, warps[1].Code);
+            Assert.Equal(new double[] { 0 }, warps[1].Args.Skip(3));
         }
         finally
         {
@@ -6375,9 +6443,9 @@ public class SpaceServiceTests
             roster.Where(recipient => FleetBroadcasts.ShouldReceive(recipient, sender, scope))
                 .Select(recipient => recipient.CharacterId).ToArray();
 
-        Assert.Equal([1L, 2, 3, 5], Recipients(member, 2));
+        Assert.Equal([1L, 2, 3, 4, 5], Recipients(member, 2));
         Assert.Equal([1L, 2], Recipients(wing, 2));
-        Assert.Equal([5L], Recipients(member, 1));
+        Assert.Equal([3L, 5], Recipients(member, 1));
         Assert.Equal([3L, 5], Recipients(squad, 1));
         Assert.Equal([2L, 3, 4, 5], Recipients(wing, 1));
         Assert.Equal([1L, 2, 3, 4, 5, 6], Recipients(member, 3));

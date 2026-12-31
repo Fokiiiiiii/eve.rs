@@ -15,6 +15,7 @@ internal sealed partial class CharacterServicesComposition
     private void SubscribeWarInbox()
     {
         foundations.Events.Subscribe("war.inbox", ["relation.war.changed"], WarChangedAsync);
+        foundations.Events.Subscribe("war.ally-expiry", ["relation.war.ally.ended"], AllyExpiredAsync);
         foundations.Scheduler.Register(FightingLegal, async (job, token) =>
         {
             var warId = job.Payload<long>();
@@ -39,12 +40,39 @@ internal sealed partial class CharacterServicesComposition
         });
     }
 
+    private async Task AllyExpiredAsync(EventContext context, CancellationToken token)
+    {
+        var change = context.Event.Payload<RelationChange>()!;
+        if (change.Reason != "expired" || change.OldAttrs is not { } attrs)
+            return;
+
+        var relations = foundations.Relations;
+        var war = await relations.GetByIdAsync(change.Object, context.Connection, context.Transaction, token);
+        var attacker = war?.Subject ?? WarRelationTimes.ReadLong(attrs, "aggressorID");
+        var defender = war?.Object ?? WarRelationTimes.ReadLong(attrs, "defenderID");
+        if (attacker is not > 0 || defender is not > 0)
+            return;
+
+        var finished = WarRelationTimes.ReadLong(attrs, "timeFinished") ?? Py.FileTimeFromUnixMs(context.Event.OccurredMs);
+        // notificationconst.py: notificationTypeAllyContractCancelled.
+        await NotifyWarOwnersAsync([attacker.Value, defender.Value, change.Subject], attacker.Value, 109, new JsonObject
+        {
+            ["aggressorID"] = attacker.Value, ["defenderID"] = defender.Value, ["timeFinished"] = FiletimeLong(finished),
+        }, $"war-ally-ended:{change.RelationId}:{finished}", token, context);
+
+        if (war is not null)
+        {
+            context.AfterCommit(ct => Eve.Services.Corporations.WarRegistryService.NotifyAllyExpiredAsync(
+                relations, characterSessions, war.Id, change.Subject, ct));
+        }
+    }
+
     private async Task WarChangedAsync(EventContext context, CancellationToken token)
     {
         var change = context.Event.Payload<RelationChange>()!;
         if (change.NewAttrs is not { } attrs || change.Reason is not
             ("declared" or "mutual" or "mutual invitation accepted" or "mutual retracted" or
-             "alliance-inherited" or "alliance-ally-inherited")) return;
+             "alliance-inherited" or "alliance-ally-inherited" or "war-unpaid-bill")) return;
 
         var attacker = change.Subject;
         var defender = change.Object;
@@ -119,8 +147,22 @@ internal sealed partial class CharacterServicesComposition
 
         if (change.Reason == "mutual retracted")
         {
+            // The older defender notice is still registered in notificationconst.py.
+            var legacyType = await corporations.AllianceAsync(defender, token) is { Deleted: false } ? 7 : 30;
+            await NotifyWarOwnersAsync([defender], attacker, legacyType, data, $"{key}:{legacyType}", token, context);
             if (WarRelationTimes.ReadLong(attrs, "retractedBy") is { } sender)
                 await NotifyWarOwnersAsync([.. participants], sender, 238, data, $"{key}:238", token, context);
+            return;
+        }
+
+        if (change.Reason == "war-unpaid-bill")
+        {
+            // notifications/common/formatters/war.py: ConcordRetractsWar.
+            if (WarRelationTimes.ReadLong(attrs, "timeFinished") is { } endDate)
+            {
+                data["endDate"] = FiletimeLong(endDate);
+                await NotifyWarOwnersAsync([.. participants], attacker, 239, data, $"{key}:239", token, context);
+            }
             return;
         }
 

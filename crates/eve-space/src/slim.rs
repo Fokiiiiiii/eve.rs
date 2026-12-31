@@ -276,6 +276,12 @@ fn structure_fields(body: &Body, entries: &mut Entries) {
         None => Value::None,
     };
     entries.push(("timer", timer));
+    if status.state == crate::world::DEPLOY_VULNERABLE {
+        entries.push((
+            "deployTimes",
+            status.deployment.map_or(Value::None, |(start, end)| tuple([filetime(start), filetime(end)])),
+        ));
+    }
     entries.push(("unanchoring", status.unanchoring.map_or(Value::None, filetime)));
     entries.push(("repairing", status.repairing.map_or(Value::None, Value::Bool)));
     if body.group_id == SKYHOOK_GROUP {

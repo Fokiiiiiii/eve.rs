@@ -537,23 +537,18 @@ private static double RelationshipValue(PyValue value)
             .LastOrDefault(item => item.CorporationId == corporationId);
         if (application is null) throw new CorporationError("ALLIANCE_APPLICATION_NOT_FOUND");
 
-        AllianceApplication updated;
+        if (state == 2 && scheduleAllianceApplication is null)
+            throw new CorporationError("ALLIANCE_DUE_SCHEDULER_UNAVAILABLE");
+        var (before, after) = await store.RespondToAllianceWithChangesAsync(actor, application.Id, applicationText,
+            (int)state, scheduleAllianceApplication, call.Cancellation);
         if (state == 2)
-        {
-            if (scheduleAllianceApplication is null) throw new CorporationError("ALLIANCE_DUE_SCHEDULER_UNAVAILABLE");
-            updated = await store.RespondToAllianceAsync(actor, application.Id, applicationText, (int)state,
-                scheduleAllianceApplication, call.Cancellation);
             wakeAllianceApplicationScheduler?.Invoke();
-        }
-        else
-        {
-            updated = await store.RespondToAllianceAsync(actor, application.Id, applicationText, (int)state,
-                call.Cancellation);
-        }
+        if (before == after) return PyNone.Instance;
+
         var recipients = await CorporationNotificationAdapter.AllianceApplicationRecipientCharacterIdsAsync(
             store,allianceId,corporationId,call.Cancellation);
         CorporationNotificationAdapter.AllianceApplicationChanged(
-            characterSessions,call,allianceId,corporationId,application,updated,recipients);
+            characterSessions,call,allianceId,corporationId,before,after,recipients);
         return PyNone.Instance;
     }
 

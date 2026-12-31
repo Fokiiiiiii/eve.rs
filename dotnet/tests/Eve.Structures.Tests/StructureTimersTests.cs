@@ -92,6 +92,40 @@ public class StructureTimersTests
     }
 
     [PgFact]
+    public async Task An_abandonment_warning_runs_three_days_early_and_is_not_repeated_after_restart()
+    {
+        await using var rig = await Rig.Create();
+        const long structureId = 1001;
+        await rig.Working(structureId);
+        var lowPower = await rig.Commit((c, t) => rig.Timers.SetServiceAsync(c, t, structureId, 1, false));
+        var abandonAt = lowPower!.Next.AbandonAtMs;
+        var warningAt = abandonAt - 3 * Day;
+
+        Assert.Equal(warningAt, (await rig.Job(structureId))!.RunAtMs);
+        rig.Now = warningAt - 1;
+        await rig.Tick();
+        Assert.Equal(0L, await WarningCount());
+
+        rig.Now = warningAt;
+        await rig.Tick();
+        Assert.Equal(1L, await WarningCount());
+        Assert.Equal(UpkeepState.LowPower, (await rig.Snapshot(structureId)).Upkeep);
+
+        await rig.Restart();
+        await rig.Apply(structureId, new TimerDue());
+        Assert.Equal(abandonAt, (await rig.Job(structureId))!.RunAtMs);
+        rig.Now = abandonAt;
+        await rig.Tick();
+        Assert.Equal(UpkeepState.Abandoned, (await rig.Snapshot(structureId)).Upkeep);
+        Assert.Equal(1L, await WarningCount());
+
+        Task<long> WarningCount() => rig.Commit(async (c, t) =>
+            (long)(await Eve.Data.Sql.ScalarAsync(c, t,
+                $"SELECT count(*) FROM {rig.EventsSchema}.outbox WHERE topic = 'structure.abandonment_warning'",
+                CancellationToken.None))!);
+    }
+
+    [PgFact]
     public async Task A_refused_event_changes_nothing_and_announces_nothing()
     {
         await using var rig = await Rig.Create();

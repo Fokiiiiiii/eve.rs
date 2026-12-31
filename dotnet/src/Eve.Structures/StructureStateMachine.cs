@@ -21,7 +21,7 @@ public static class StructureStateMachine
         var transition = e switch
         {
             AnchorPlaced => s.State == StructureState.Unanchored
-                ? Moved(next, Enter(next, StructureState.AnchorVulnerable, now, now + StructureTimes.RepairMs) with
+                ? Moved(next, StartDeployment(next, rules, now) with
                 {
                     Upkeep = UpkeepState.LowPower,
                     LowPowerSinceMs = now,
@@ -67,6 +67,7 @@ public static class StructureStateMachine
         var due = 0L;
         void Offer(long at) => due = at > 0 && (due == 0 || at < due) ? at : due;
         Offer(s.StateEndsMs);
+        Offer(DeploymentDue(s));
         Offer(RepairResumesAt(s));
         if (CanApplyPendingReinforceTime(s))
         {
@@ -93,6 +94,15 @@ public static class StructureStateMachine
 
     // ---- events ---------------------------------------------------------------------------------------------------------------------------------
 
+    private static StructureSnapshot StartDeployment(StructureSnapshot s, StructureRules rules, long now) =>
+        rules.Size == StructureSize.Flex
+            ? Enter(s, StructureState.DeployVulnerable, now, 0) with
+            {
+                DeployStartedMs = now,
+                DeployEndsMs = now + StructureTimes.FlexDeployingMs,
+            }
+            : Enter(s, StructureState.AnchorVulnerable, now, now + StructureTimes.RepairMs);
+
     private static StructureTransition OnDamaged(StructureSnapshot s, StructureRules rules, Damaged hit, long now, double roll)
     {
         if (!StructureState.IsVulnerable(s.State))
@@ -101,7 +111,8 @@ public static class StructureStateMachine
         }
         var n = s;
         // a hit starts the repair countdown of the shield, armor and hull stages when none runs, and a hard hit holds it
-        if (n.StateEndsMs == 0 && n.State is (StructureState.ShieldVulnerable or StructureState.ArmorVulnerable or StructureState.HullVulnerable) && Repairs(rules, n.State))
+        if (n.StateEndsMs == 0 && (n.DeployEndsMs > 0 && n.State == StructureState.DeployVulnerable && hit.Layer == StructureLayer.Hull ||
+            n.State is (StructureState.ShieldVulnerable or StructureState.ArmorVulnerable or StructureState.HullVulnerable) && Repairs(rules, n.State)))
         {
             n = n with { StateEndsMs = now + RepairTime(n.State), StateStartedMs = now };
         }
@@ -148,7 +159,8 @@ public static class StructureStateMachine
             var abandonAt = AbandonAt(n, rules);
             var pendingAt = CanApplyPendingReinforceTime(n) ? n.PendingEffectiveMs : 0;
             var resumeAt = RepairResumesAt(n);
-            var at = new[] { pendingAt, n.UnanchorEndsMs, abandonAt, n.StateEndsMs, resumeAt }.Where(t => t > 0 && t <= now).DefaultIfEmpty(0).Min();
+            var deployAt = DeploymentDue(n);
+            var at = new[] { pendingAt, n.UnanchorEndsMs, abandonAt, n.StateEndsMs, deployAt, resumeAt }.Where(t => t > 0 && t <= now).DefaultIfEmpty(0).Min();
             if (at == 0)
             {
                 break;
@@ -170,6 +182,13 @@ public static class StructureStateMachine
             else if (resumeAt == at)
             {
                 n = n with { TimerPausedMs = 0 };
+            }
+            else if (deployAt == at)
+            {
+                n = Enter(n, StructureState.ShieldVulnerable, at, 0);
+                if (n.OnlineServices > 0)
+                    n = OnServiceOnline(n, at);
+                repaired = true;
             }
             else
             {
@@ -196,6 +215,8 @@ public static class StructureStateMachine
                 return s.OnlineServices > 0
                     ? (online with { Upkeep = UpkeepState.FullPower, LowPowerSinceMs = 0, AbandonAtMs = 0 }, true)
                     : (online, true);
+            case StructureState.DeployVulnerable when s.DeployEndsMs > 0:
+                return (Enter(s, StructureState.DeployVulnerable, at, 0), true);
             case StructureState.ArmorReinforce:
                 return (Enter(s, StructureState.ArmorVulnerable, at, Repairs(rules, StructureState.ArmorVulnerable) ? at + StructureTimes.RepairMs : 0), false);
             case StructureState.HullReinforce:
@@ -213,7 +234,7 @@ public static class StructureStateMachine
 
     private static StructureSnapshot OnServiceOnline(StructureSnapshot s, long now)
     {
-        if (s.OnlineServices <= 0 || s.State is StructureState.Unanchored or StructureState.AnchorVulnerable or StructureState.Anchoring)
+        if (s.OnlineServices <= 0 || s.State is StructureState.Unanchored or StructureState.AnchorVulnerable or StructureState.Anchoring or StructureState.DeployVulnerable)
         {
             return s;
         }
@@ -273,12 +294,19 @@ public static class StructureStateMachine
             State = state,
             StateStartedMs = at,
             StateEndsMs = ends,
+            DeployStartedMs = state == StructureState.DeployVulnerable ? s.DeployStartedMs : 0,
+            DeployEndsMs = state == StructureState.DeployVulnerable ? s.DeployEndsMs : 0,
             TimerPausedMs = 0,
             UnanchorEndsMs = StructureState.CancelsUnanchor(state) ? 0 : s.UnanchorEndsMs,
         };
 
     private static long AbandonAt(StructureSnapshot s, StructureRules rules) =>
         s.Upkeep == UpkeepState.LowPower && rules.CanBeAbandoned ? s.AbandonAtMs : 0;
+
+    private static long DeploymentDue(StructureSnapshot s) =>
+        s.State == StructureState.DeployVulnerable && s.DeployEndsMs > 0 && s.StateEndsMs == 0
+            ? Math.Max(s.DeployEndsMs, s.StateStartedMs)
+            : 0;
 
     private static long RepairResumesAt(StructureSnapshot s) =>
         s.TimerPausedMs > 0 ? s.TimerPausedMs + StructureTimes.RepairResumeMs : 0;

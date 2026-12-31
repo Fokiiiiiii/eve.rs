@@ -868,156 +868,90 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         CancellationToken token)
     {
         var characterId = requester.CharacterId;
-        if (sessionForCharacter is null || callerSystem is not { } warpSystem)
-        {
+        if (sessionForCharacter is null || callerSystem is not { } warpSystem || space.SolarSystemOf(commander) != warpSystem)
             throw WarpRefusal();
-        }
-
-        var scopedMembers = fleet.Members.Where(member => requester.Role switch
-        {
-            FleetStore.Leader => true,
-            FleetStore.WingCommander => member.WingId == requester.WingId,
-            FleetStore.SquadCommander => member.WingId == requester.WingId && member.SquadId == requester.SquadId,
-            _ => false
-        });
-        if (!scopedMembers.Any(member => member.CharacterId == characterId))
-        {
-            throw WarpRefusal();
-        }
 
         var settings = FleetWarpFormation.Parse(formationValue);
-        var recipients = scopedMembers
-            .Where(member => member.CharacterId == characterId || member.AcceptsFleetWarp)
-            .Select(member => (
-                Member: member,
-                Session: member.CharacterId == characterId ? commander : sessionForCharacter(member.CharacterId)))
-            .Where(recipient => recipient.Session is { } session && space.SolarSystemOf(session) == warpSystem &&
-                (settings is null || recipient.Member.CharacterId == characterId || !space.IsWarping(session)))
-            .OrderBy(recipient => recipient.Member.CharacterId == characterId ? 0 : 1)
+        if (formationValue is not null && formationValue != PyNone.Instance && settings is null)
+            throw WarpRefusal();
+
+        var formation = settings ?? new FleetFormationSettings(0, 1_000, 10_000);
+        var formationSkillLevel = 0;
+        var distanceSkillLevel = 0;
+        if (formation.Type != 0 && FormationSkillLevels is { } readSkills)
+        {
+            var formationSkill = FleetWarpFormation.FormationSkillTypeId;
+            var distanceSkill = FleetWarpFormation.FormationDistanceSkillTypeId;
+            var skills = await readSkills([characterId],
+                formation.Type is >= 1 and <= 4 ? [formationSkill, distanceSkill] : [formationSkill], token);
+            formationSkillLevel = skills.GetValueOrDefault((characterId, formationSkill));
+            distanceSkillLevel = skills.GetValueOrDefault((characterId, distanceSkill));
+        }
+        if (!FleetWarpFormation.Available(formation, formationSkillLevel, distanceSkillLevel))
+            throw WarpRefusal();
+
+        var followers = fleet.Members.Where(member => member.CharacterId != characterId && member.AcceptsFleetWarp)
+            .Where(member => requester.Role switch
+            {
+                FleetStore.Leader => true,
+                FleetStore.WingCommander => member.WingId == requester.WingId,
+                FleetStore.SquadCommander => member.WingId == requester.WingId && member.SquadId == requester.SquadId,
+                _ => false,
+            })
+            .OrderBy(member => member.CharacterId)
+            .Select(member => sessionForCharacter(member.CharacterId))
+            .OfType<ClientSession>()
+            .Where(session => space.SolarSystemOf(session) == warpSystem && !space.IsWarping(session))
             .ToArray();
 
-        if (formationValue is not null && formationValue != PyNone.Instance && settings is null)
-        {
-            throw WarpRefusal();
-        }
-        if (settings is { } requestedFormation)
-        {
-            var formationSkillLevel = 0;
-            var distanceSkillLevel = 0;
-            if (requestedFormation.Type != 0 && FormationSkillLevels is { } readSkills)
-            {
-                var formationSkill = FleetWarpFormation.FormationSkillTypeId;
-                var distanceSkill = FleetWarpFormation.FormationDistanceSkillTypeId;
-                var skills = await readSkills([characterId],
-                    requestedFormation.Type is >= 1 and <= 4 ? [formationSkill, distanceSkill] : [formationSkill], token);
-                formationSkillLevel = skills.GetValueOrDefault((characterId, formationSkill));
-                distanceSkillLevel = skills.GetValueOrDefault((characterId, distanceSkill));
-            }
-            if (!FleetWarpFormation.Available(requestedFormation, formationSkillLevel, distanceSkillLevel))
-            {
-                throw WarpRefusal();
-            }
-        }
-        Dictionary<long, WarpCoordinates> formationDestinations = [];
-        if (settings is { } formation)
-        {
-            var commanderShip = space.ShipIdOf(commander);
-            if (commanderShip is not { } commanderShipId
-                || await space.PositionOfAsync(commander, commanderShipId, token) is not { } commanderStart)
-            {
-                throw WarpRefusal();
-            }
-            var landingPoint = coordinate is { } requestedPoint
-                ? FleetWarpFormation.LandingPoint(requestedPoint, commanderStart, range)
-                : await space.WarpTargetPointAsync(commander, targetId, range, token);
-            if (landingPoint is not { } landing)
-            {
-                throw WarpRefusal();
-            }
+        var start = followers.Length > 0 && space.ShipIdOf(commander) is { } commanderShipId
+            ? await space.PositionOfAsync(commander, commanderShipId, token) : null;
+        var accepted = coordinate is { } point
+            ? await space.TryWarpToPointAsync(commander, point.X, point.Y, point.Z, range, token)
+            : await space.TryWarpAsync(commander, targetId, range, token);
+        if (!accepted || start is not { } origin || await space.WarpFormationAnchorAsync(commander, token) is not { } landing)
+            return None;
 
-            Dictionary<long, WarpCoordinates> starts = [];
-            if (formation.Type == 5)
-            {
-                foreach (var recipient in recipients.Where(item => item.Member.CharacterId != characterId))
-                {
-                    if (recipient.Session is not { } memberSession
-                        || space.ShipIdOf(memberSession) is not { } shipId
-                        || await space.PositionOfAsync(memberSession, shipId, token) is not { } memberStart)
-                    {
-                        continue;
-                    }
-                    starts[recipient.Member.CharacterId] = memberStart;
-                }
-            }
-
-            var followerCount = recipients.Count(item => item.Member.CharacterId != characterId);
-            var followerIndex = 0;
-            foreach (var recipient in recipients.Where(item => item.Member.CharacterId != characterId))
-            {
-                starts.TryGetValue(recipient.Member.CharacterId, out var memberStart);
-                if (FleetWarpFormation.Destination(
-                    formation,
-                    followerIndex++,
-                    followerCount,
-                    commanderStart,
-                    landing,
-                    starts.ContainsKey(recipient.Member.CharacterId) ? memberStart : null) is { } destination)
-                {
-                    formationDestinations[recipient.Member.CharacterId] = destination;
-                }
-            }
-        }
-
-        MachoWrappedException? requesterRefusal = null;
-        foreach (var recipient in recipients)
+        var starts = new WarpCoordinates?[followers.Length];
+        if (formation.Type is 0 or 5)
         {
-            if (recipient.Session is not { } session)
-            {
+            for (int i = 0; i < followers.Length; i++)
+                if (space.ShipIdOf(followers[i]) is { } shipId)
+                    starts[i] = await space.PositionOfAsync(followers[i], shipId, token);
+        }
+        var pointDestinations = formation.Type == 0
+            ? FleetWarpFormation.PointDestinations(followers.Length, origin, landing,
+                Math.Max(origin.Radius ?? 0, starts.Max(position => position?.Radius ?? 0)),
+                Random.Shared.NextDouble() * Math.Tau)
+            : null;
+
+        for (int slot = 0; slot < followers.Length; slot++)
+        {
+            var session = followers[slot];
+            if (space.SolarSystemOf(session) != warpSystem || space.IsWarping(session))
                 continue;
-            }
+            var destination = pointDestinations is not null
+                ? pointDestinations[slot]
+                : FleetWarpFormation.Destination(formation, slot, followers.Length, origin, landing, starts[slot]);
+            if (destination is not { } assignedPoint)
+                continue;
             try
             {
-                bool accepted;
-                if (recipient.Member.CharacterId != characterId
-                    && settings is not null)
-                {
-                    if (!formationDestinations.TryGetValue(recipient.Member.CharacterId, out var destination))
-                    {
-                        continue;
-                    }
-                    accepted = await space.TryWarpToPointAsync(session, destination.X, destination.Y, destination.Z, 0, token);
-                }
-                else if (coordinate is { } fleetPoint)
-                {
-                    accepted = await space.TryWarpToPointAsync(session, fleetPoint.X, fleetPoint.Y, fleetPoint.Z, range, token);
-                }
-                else
-                {
-                    accepted = await space.TryWarpAsync(session, targetId, range, token);
-                }
-                if (accepted && recipient.Member.CharacterId != characterId)
-                {
-                    List<System.Collections.Generic.KeyValuePair<PyValue, PyValue>> warpInfo =
-                    [
-                        new(new PyStr("leader"), Py.Tuple(new PyInt(2), new PyLong(characterId)))
-                    ];
-                    if (targetId > 0)
-                        warpInfo.Add(new(new PyStr("celestialID"), new PyLong(targetId)));
-                    session.SendNotification("OnRemoteMessage", "clientID", new PyStr("FleetWarp"), new PyDict(warpInfo));
-                }
-            }
-            catch (MachoWrappedException error) when (recipient.Member.CharacterId == characterId)
-            {
-                requesterRefusal = error;
+                if (!await space.TryWarpToPointAsync(session, assignedPoint.X, assignedPoint.Y, assignedPoint.Z, 0, token))
+                    continue;
             }
             catch (MachoWrappedException)
             {
-                // A single member's warp refusal must not stop the rest of the command scope.
+                // A follower's normal warp refusal must not stop the rest of the command scope.
+                continue;
             }
-        }
-        if (requesterRefusal is not null)
-        {
-            throw requesterRefusal;
+            List<KeyValuePair<PyValue, PyValue>> warpInfo =
+            [
+                new(new PyStr("leader"), Py.Tuple(new PyInt(2), new PyLong(characterId)))
+            ];
+            if (targetId > 0)
+                warpInfo.Add(new(new PyStr("celestialID"), new PyLong(targetId)));
+            session.SendNotification("OnRemoteMessage", "clientID", new PyStr("FleetWarp"), new PyDict(warpInfo));
         }
         return None;
     }

@@ -248,14 +248,19 @@ public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
     public Task<AllianceApplication> RespondToAllianceAsync(long actor,long applicationId,int status,CancellationToken token = default) =>
         RespondToAllianceAsync(actor,applicationId,null,status,token);
 
-    public Task<AllianceApplication> RespondToAllianceAsync(long actor, long applicationId, string? applicationText, int status, CancellationToken token = default) =>
-        RespondToAllianceCoreAsync(actor, applicationId, applicationText, status, null, token);
+    public async Task<AllianceApplication> RespondToAllianceAsync(long actor, long applicationId, string? applicationText, int status, CancellationToken token = default) =>
+        (await RespondToAllianceWithChangesAsync(actor, applicationId, applicationText, status, null, token)).After;
 
-    public Task<AllianceApplication> RespondToAllianceAsync(long actor, long applicationId, string? applicationText, int status,
+    public async Task<AllianceApplication> RespondToAllianceAsync(long actor, long applicationId, string? applicationText, int status,
         AllianceApplicationScheduleCallback scheduleDue, CancellationToken token = default) =>
+        (await RespondToAllianceWithChangesAsync(actor, applicationId, applicationText, status, scheduleDue, token)).After;
+
+    public Task<(AllianceApplication Before, AllianceApplication After)> RespondToAllianceWithChangesAsync(
+        long actor, long applicationId, string? applicationText, int status, AllianceApplicationScheduleCallback? scheduleDue,
+        CancellationToken token = default) =>
         RespondToAllianceCoreAsync(actor, applicationId, applicationText, status, scheduleDue, token);
 
-    private Task<AllianceApplication> RespondToAllianceCoreAsync(long actor, long applicationId, string? applicationText, int status,
+    private Task<(AllianceApplication Before, AllianceApplication After)> RespondToAllianceCoreAsync(long actor, long applicationId, string? applicationText, int status,
         AllianceApplicationScheduleCallback? scheduleDue, CancellationToken token, bool gameMaster = false)
     {
         if (status is not (2 or 4)) throw new CorporationError("ALLIANCE_APPLICATION_INVALID_STATE");
@@ -283,7 +288,7 @@ public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
                     throw new CorporationError("ALLIANCE_APPLICATION_REPLAY_MISMATCH");
                 if (status == 2 && app.DueMs is { } existingDue && scheduleDue is not null)
                     await scheduleDue(connection, tx, new(app.Id, app.AllianceId, app.CorporationId, existingDue), token);
-                return app;
+                return (app, app);
             }
             if (app.Archived || app.Status != 1) throw new CorporationError("ALLIANCE_APPLICATION_INVALID_STATE");
             var corp = await GetAsync(connection, tx, app.CorporationId, true, token);
@@ -298,14 +303,14 @@ public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
             var updated = app with { Text = text, Status = status, UpdatedMs = now, DueMs = due, Archived = status == 4 };
             if (status == 2 && due is { } dueAt && scheduleDue is not null)
                 await scheduleDue(connection, tx, new(app.Id, app.AllianceId, app.CorporationId, dueAt), token);
-            return updated;
+            return (app, updated);
         }, token);
     }
 
     /// <summary>Accepted applications are re-enqueued after restart from their persisted due dates.</summary>
-    public Task<AllianceApplication> ForceAcceptAllianceApplicationAsync(long applicationId,
+    public async Task<AllianceApplication> ForceAcceptAllianceApplicationAsync(long applicationId,
         AllianceApplicationScheduleCallback scheduleDue,CancellationToken token = default) =>
-        RespondToAllianceCoreAsync(0,applicationId,null,2,scheduleDue,token,gameMaster:true);
+        (await RespondToAllianceCoreAsync(0,applicationId,null,2,scheduleDue,token,gameMaster:true)).After;
 
     public async Task<IReadOnlyList<AllianceApplicationDueJob>> PendingAllianceApplicationJobsAsync(CancellationToken token = default)
     {

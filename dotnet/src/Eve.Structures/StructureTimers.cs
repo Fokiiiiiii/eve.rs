@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Eve.Events;
 using Eve.Scheduler;
 using Npgsql;
@@ -15,10 +16,14 @@ public sealed record StructureTimerInfo(long StartedMs, long EndsMs, long Paused
 
 /// <summary>The payload of <see cref="StructureTimers.StateChangedTopic"/>. <c>PreviousState</c>/<c>PreviousUpkeep</c>: what the structure was before the change. <c>Repaired</c>: a repair countdown completed, the simulation must make the layers whole. <c>Removal</c>: "unanchored" or "destroyed" when the structure is gone.</summary>
 public sealed record StructureStateChanged(long StructureId, int SolarSystemId, int State, int Upkeep, StructureTimerInfo Timer, bool Repaired, string? Removal, int PreviousState = 0, int PreviousUpkeep = 0, StructureUnanchorDrop? UnanchorDrop = null, long UnanchorEndsMs = 0, long PreviousUnanchorEndsMs = 0,
-    long OwnerCorporationId = 0, int TypeId = 0, bool DirectoryTimingChanged = false);
+    long OwnerCorporationId = 0, int TypeId = 0, bool DirectoryTimingChanged = false,
+    long DeployStartedMs = 0, long DeployEndsMs = 0);
 
 /// <summary>The payload of <c>structure.anchored</c> (<c>StructureAnchorAuthority.AnchoredTopic</c>): an Upwell structure was anchored from an item of the pilot's ship.</summary>
 public sealed record StructureAnchored(long StructureId, int SolarSystemId, int TypeId, long OwnerCorporationId);
+
+public sealed record StructureAbandonmentWarning(long StructureId, int SolarSystemId, int TypeId, long OwnerCorporationId,
+    string Name, long AbandonAtMs, int DaysRemaining);
 
 public sealed record StructureUnderAttack(long StructureId, int SolarSystemId, int TypeId, long OwnerCorporationId,
     int State, long RepairStartedMs, StructureAttackHit Hit);
@@ -39,6 +44,10 @@ public sealed class StructureTimers
     public const string JobKind = "structure.timer";
     public const string StateChangedTopic = "structure.state_changed";
     public const string UnderAttackTopic = "structure.under_attack";
+    public const string AbandonmentWarningTopic = "structure.abandonment_warning";
+
+    private const long AbandonmentWarningMs = 3 * StructureTimes.Day;
+    private const string WarnedForAbandonAt = "assetRiskNotifiedForAbandonAt";
     public const string ServiceChangedTopic = "structure.service_changed";
     public const string ServiceModulesOfflinedTopic = "structure.service_modules_offlined";
 
@@ -99,9 +108,7 @@ public sealed class StructureTimers
         }
         if (SynchronizeRepairDamageAsync is { } synchronize &&
             await _store.GetAsync(job.Connection, job.Transaction, payload.StructureId, false, cancellationToken) is { } record &&
-            record.Snapshot.DestroyedMs == 0 && record.Snapshot.StateEndsMs > 0 && record.Snapshot.StateEndsMs <= job.NowMs &&
-            record.Snapshot.State is (StructureState.OnliningVulnerable or StructureState.ShieldVulnerable or
-                StructureState.ArmorVulnerable or StructureState.HullVulnerable) &&
+            record.Snapshot.DestroyedMs == 0 && RepairOrDeploymentIsDue(record.Snapshot, job.NowMs) &&
             (!await synchronize(record.SolarSystemId, payload.StructureId, cancellationToken) ||
                 HasPendingDamage?.Invoke(payload.StructureId) == true))
         {
@@ -112,6 +119,15 @@ public sealed class StructureTimers
 
         // The runner holds the job row. Release it so the damage transaction can move the deadline.
         void DeferForDamage() => job.RunAgainAt(job.NowMs + 100, payload);
+    }
+
+    private static bool RepairOrDeploymentIsDue(StructureSnapshot snapshot, long now)
+    {
+        if (snapshot.StateEndsMs > 0 && snapshot.StateEndsMs <= now)
+            return snapshot.State is StructureState.OnliningVulnerable or StructureState.ShieldVulnerable or
+                StructureState.ArmorVulnerable or StructureState.HullVulnerable or StructureState.DeployVulnerable;
+        return snapshot.State == StructureState.DeployVulnerable && snapshot.StateEndsMs == 0 &&
+            snapshot.DeployEndsMs > 0 && snapshot.DeployEndsMs <= now;
     }
 
     /// <summary>
@@ -133,6 +149,18 @@ public sealed class StructureTimers
             rules = rules with { ActiveWarHeadquarters = await isHeadquarters(connection, transaction, structureId, now, cancellationToken) };
         var roll = _roll();
         var transition = StructureStateMachine.Apply(record.Snapshot, rules, e, now, roll);
+        var warnedFor = StructureStore.Integer(record.Doc[WarnedForAbandonAt]);
+        var warningAt = WarningAt(transition.Next, rules, warnedFor, now);
+        if (e is TimerDue && warningAt > 0 && warningAt <= now)
+        {
+            warnedFor = transition.Next.AbandonAtMs;
+            var daysRemaining = (int)((warnedFor - now + StructureTimes.Day - 1) / StructureTimes.Day);
+            await _events.PublishInTransactionAsync(connection, transaction, AbandonmentWarningTopic,
+                new StructureAbandonmentWarning(structureId, record.SolarSystemId, record.TypeId,
+                    record.OwnerCorporationId, record.Name, warnedFor, daysRemaining), $"structure:{structureId}", cancellationToken);
+            await _store.SetDocFieldsAsync(connection, transaction, structureId,
+                new JsonObject { [WarnedForAbandonAt] = warnedFor }, cancellationToken);
+        }
         StructureUnanchorDrop? unanchorDrop = null;
         if (transition.Changed && transition.Removal is StructureRemoval.Unanchored or StructureRemoval.Destroyed && ReleaseHeldItemsAsync is { } release)
             await release(connection, transaction, record, cancellationToken);
@@ -171,7 +199,7 @@ public sealed class StructureTimers
                 new StructureStateChanged(structureId, record.SolarSystemId, next.State, next.Upkeep, new StructureTimerInfo(next.StateStartedMs, next.StateEndsMs, next.TimerPausedMs),
                     transition.Repaired, transition.Removal switch { StructureRemoval.Unanchored => "unanchored", StructureRemoval.Destroyed => "destroyed", _ => null },
                     record.Snapshot.State, record.Snapshot.Upkeep, unanchorDrop, next.UnanchorEndsMs, record.Snapshot.UnanchorEndsMs,
-                    record.OwnerCorporationId, record.TypeId, DirectoryTimingChanged(record.Snapshot, next)),
+                    record.OwnerCorporationId, record.TypeId, DirectoryTimingChanged(record.Snapshot, next), next.DeployStartedMs, next.DeployEndsMs),
                 $"structure:{structureId}", cancellationToken);
         }
         foreach (var serviceId in offlinedServiceIds)
@@ -187,7 +215,7 @@ public sealed class StructureTimers
                 new StructureUnderAttack(structureId, record.SolarSystemId, record.TypeId, record.OwnerCorporationId,
                     hit.State, repairStart, hit), $"structure:{structureId}", cancellationToken);
         }
-        await ScheduleAsync(connection, transaction, transition.Next, rules, cancellationToken);
+        await ScheduleAsync(connection, transaction, transition.Next, rules, warnedFor, cancellationToken);
         return transition;
     }
 
@@ -200,6 +228,8 @@ public sealed class StructureTimers
                 State = state,
                 StateStartedMs = now,
                 StateEndsMs = 0,
+                DeployStartedMs = 0,
+                DeployEndsMs = 0,
                 TimerPausedMs = 0,
                 UnanchorEndsMs = StructureState.CancelsUnanchor(state) ? 0 : snapshot.UnanchorEndsMs,
             }, true), cancellationToken);
@@ -219,6 +249,8 @@ public sealed class StructureTimers
                 State = StructureState.DeployVulnerable,
                 StateStartedMs = now,
                 StateEndsMs = now + remainingMs,
+                DeployStartedMs = 0,
+                DeployEndsMs = 0,
                 TimerPausedMs = 0,
                 UnanchorEndsMs = 0,
             }, true), cancellationToken);
@@ -244,7 +276,7 @@ public sealed class StructureTimers
                         : new StructureTransition(snapshot with { AbandonAtMs = now + remainingMs }, true), cancellationToken);
 
     private static bool DirectoryTimingChanged(StructureSnapshot before, StructureSnapshot after) =>
-        before.StateEndsMs != after.StateEndsMs ||
+        before.StateEndsMs != after.StateEndsMs || before.DeployEndsMs != after.DeployEndsMs ||
         before.ReinforceWeekday != after.ReinforceWeekday || before.ReinforceHour != after.ReinforceHour ||
         before.PendingWeekday != after.PendingWeekday || before.PendingHour != after.PendingHour ||
         before.PendingEffectiveMs != after.PendingEffectiveMs;
@@ -275,10 +307,12 @@ public sealed class StructureTimers
                     new StructureTimerInfo(next.StateStartedMs, next.StateEndsMs, next.TimerPausedMs), false, null,
                     record.Snapshot.State, record.Snapshot.Upkeep,
                     UnanchorEndsMs: next.UnanchorEndsMs, PreviousUnanchorEndsMs: record.Snapshot.UnanchorEndsMs,
-                    DirectoryTimingChanged: DirectoryTimingChanged(record.Snapshot, next)),
+                    DirectoryTimingChanged: DirectoryTimingChanged(record.Snapshot, next),
+                    DeployStartedMs: next.DeployStartedMs, DeployEndsMs: next.DeployEndsMs),
                 $"structure:{structureId}", cancellationToken);
         }
-        await ScheduleAsync(connection, transaction, transition.Next, rules, cancellationToken);
+        await ScheduleAsync(connection, transaction, transition.Next, rules,
+            StructureStore.Integer(record.Doc[WarnedForAbandonAt]), cancellationToken);
         return transition;
     }
 
@@ -397,7 +431,7 @@ public sealed class StructureTimers
                 };
                 await _store.SaveAsync(connection, transaction, snapshot, cancellationToken);
             }
-            var due = StructureStateMachine.NextDue(snapshot, rules);
+            var due = NextDue(snapshot, rules, StructureStore.Integer(record.Doc[WarnedForAbandonAt]));
             if (due > 0)
                 jobs.Add(Deadline(snapshot.StructureId, due));
             else
@@ -407,10 +441,24 @@ public sealed class StructureTimers
         return await _scheduler.EnsureOneShotsAsync(connection, transaction, jobs, cancellationToken);
     }
 
-    private async Task<bool> ScheduleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureSnapshot snapshot, StructureRules rules, CancellationToken cancellationToken)
+    private static long WarningAt(StructureSnapshot snapshot, StructureRules rules, long warnedFor, long now) =>
+        snapshot.DestroyedMs == 0 && snapshot.Upkeep == UpkeepState.LowPower && rules.CanBeAbandoned &&
+        snapshot.AbandonAtMs > now && snapshot.AbandonAtMs != warnedFor
+            ? Math.Max(1, snapshot.AbandonAtMs - AbandonmentWarningMs)
+            : 0;
+
+    private long NextDue(StructureSnapshot snapshot, StructureRules rules, long warnedFor)
+    {
+        var due = StructureStateMachine.NextDue(snapshot, rules);
+        var warningAt = WarningAt(snapshot, rules, warnedFor, _scheduler.Now);
+        return warningAt > 0 && (due == 0 || warningAt < due) ? warningAt : due;
+    }
+
+    private async Task<bool> ScheduleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureSnapshot snapshot,
+        StructureRules rules, long warnedFor, CancellationToken cancellationToken)
     {
         var key = $"structure:{snapshot.StructureId}";
-        var due = StructureStateMachine.NextDue(snapshot, rules);
+        var due = NextDue(snapshot, rules, warnedFor);
         if (due <= 0)
         {
             await _scheduler.CancelAsync(connection, transaction, JobKind, key, cancellationToken);

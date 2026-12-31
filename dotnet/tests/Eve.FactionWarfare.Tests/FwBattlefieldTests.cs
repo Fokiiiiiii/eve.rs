@@ -226,6 +226,43 @@ public sealed class FwBattlefieldTickerTests
         Assert.Empty(rewards.Credits);
     }
 
+    [PgFact]
+    public async Task Battlefield_points_only_count_time_between_uncontested_observations()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, Amarr);
+        var sites = new BattleSites();
+        var rewards = new RecordingRewards();
+        await TickAsync(rig, sites, rewards);
+        sites.ActiveSystem = (await OpenAsync(rig)).First().SolarSystemId;
+        var attacker = new FwComplexPilot(4001, Minmatar);
+        var defender = new FwComplexPilot(4002, Amarr);
+
+        async Task AssertHoldAsync(long holdMs, long score)
+        {
+            var battlefield = (await OpenAsync(rig)).Single(b => b.SolarSystemId == sites.ActiveSystem);
+            Assert.Equal(score, battlefield.Score);
+            Assert.All(battlefield.Points, point => Assert.Equal(holdMs, point.HoldMs));
+        }
+
+        sites.Pilots = [attacker];
+        await TickAsync(rig, sites, rewards);
+        await AssertHoldAsync(0, 0);
+        await TickAsync(rig, sites, rewards);
+        await AssertHoldAsync(10_000, 0);
+
+        sites.Pilots = [attacker, defender];
+        await TickAsync(rig, sites, rewards);
+        sites.Pilots = [attacker];
+        await TickAsync(rig, sites, rewards);
+        await AssertHoldAsync(10_000, 0);
+
+        await TickAsync(rig, sites, rewards, captureEpochMs: rig.Now + 1);
+        await AssertHoldAsync(10_000, 0);
+        await TickAsync(rig, sites, rewards);
+        await AssertHoldAsync(0, 3);
+    }
+
     private static async Task<IReadOnlyList<FwBattlefield>> OpenAsync(FwRig rig)
     {
         await using var connection = await rig.Source.OpenConnectionAsync();
@@ -233,12 +270,12 @@ public sealed class FwBattlefieldTickerTests
     }
 
     /// <summary>One tick of 10 s; returns the battlefields it won.</summary>
-    private static async Task<IReadOnlyList<FwBattlefieldWon>> TickAsync(FwRig rig, IFwComplexSites sites, IFwRewards rewards)
+    private static async Task<IReadOnlyList<FwBattlefieldWon>> TickAsync(FwRig rig, IFwComplexSites sites, IFwRewards rewards, long captureEpochMs = 0)
     {
         rig.Now += 10_000;
         await using var connection = await rig.Source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        var (_, wins, _) = await FwBattlefieldTicker.TickAsync(rig.Store, sites, rewards, connection, transaction, rig.Now, CancellationToken.None);
+        var (_, wins, _) = await FwBattlefieldTicker.TickAsync(rig.Store, sites, rewards, connection, transaction, rig.Now, CancellationToken.None, captureEpochMs);
         await transaction.CommitAsync();
         return wins;
     }

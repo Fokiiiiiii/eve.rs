@@ -4,6 +4,7 @@ using Eve.Corporations;
 using Eve.Dogma;
 using Eve.Events;
 using Eve.Host.Persistence.Mail;
+using Eve.Inventory;
 using Eve.Services;
 using Eve.Structures;
 using static Eve.Host.Persistence.Billing.CharacterBillNotifications;
@@ -16,6 +17,32 @@ internal sealed class StructureLifecycleNotifications(
     public void Subscribe(EventBus events) => events.Subscribe("structure.lifecycle.inbox",
         [StructureTimers.StateChangedTopic, StructureTimers.ServiceModulesOfflinedTopic,
          PersistenceStructureAssetSafetyReadModel.WrappedTopic], DeliverAsync);
+
+    internal static void SubscribeAbandonmentWarnings(EventBus events, PgItemStore items, PgCharacterStore characters,
+        PersistenceTransactionMailbox mailbox) =>
+        events.Subscribe("structure.abandonment_warning.inbox", [StructureTimers.AbandonmentWarningTopic], async (context, token) =>
+        {
+            var warning = context.Event.Payload<StructureAbandonmentWarning>()!;
+            var assets = await items.InContainerAsync(context.Connection, context.Transaction, warning.StructureId, token);
+            foreach (var owner in assets.Select(item => item.OwnerId).Where(id => id > 0).Distinct().Order())
+            {
+                var pilot = await characters.GetAsync(owner, token);
+                if (pilot is { IsDeleted: true })
+                    continue;
+                var corporate = pilot is null;
+                IEnumerable<long> recipients = corporate
+                    ? (await characters.ForCorporationAsync(owner, token)).Select(member => member.Id)
+                    : [owner];
+
+                var data = BaseData(warning.StructureId, warning.TypeId, warning.SolarSystemId);
+                data["isCorpOwned"] = corporate;
+                data["daysUntilAbandon"] = warning.DaysRemaining;
+                data["structureLink"] = $"<a href=\"showinfo:{warning.TypeId}//{warning.StructureId}\">{System.Net.WebUtility.HtmlEncode(warning.Name)}</a>";
+                // V24 notifications/common/formatters/structures.py: StructureImpendingAbandonmentAssetsAtRisk.
+                await mailbox.WriteNotificationsAsync(corporate ? owner : warning.OwnerCorporationId, 249, 7, recipients,
+                    $"structure-abandonment:{warning.StructureId}:{warning.AbandonAtMs}:{owner}", data, token, context, emitLive: false);
+            }
+        });
 
     private async Task DeliverAsync(EventContext context, CancellationToken token)
     {

@@ -419,7 +419,7 @@ public sealed class StructureAnchorAuthority
     internal async ValueTask<long> ResolveSovereigntyAnchoringMsAsync(
         StructureRules rules, int typeId, int systemId, long allianceId, CancellationToken cancellationToken)
     {
-        if (rules.Band != SecurityBand.NullSec)
+        if (rules.Band != SecurityBand.NullSec || rules.Size == StructureSize.Flex)
             return rules.AnchoringMs;
         var readSov = _sov ?? throw Notice("Sovereignty data is unavailable for this system.");
         var (snapshot, developmentIndices) = await readSov(cancellationToken).ConfigureAwait(false);

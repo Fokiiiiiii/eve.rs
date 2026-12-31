@@ -31,6 +31,41 @@ public class MembershipTests
     }
 
     [PgFact]
+    public async Task Concurrent_acceptances_by_one_pilot_commit_only_one_membership()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var first = await rig.CharacterAsync("First Founder");
+        var second = await rig.CharacterAsync("Second Founder");
+        var pilot = await rig.CharacterAsync("Applying Pilot");
+        var a = await rig.Store.CreateAsync(first, Request, "concurrent-first");
+        var b = await rig.Store.CreateAsync(second, Request with { Name = "Outer Research", Ticker = "OUTER" }, "concurrent-second");
+        var firstApplication = await rig.Store.ApplyAsync(pilot, a.Id, "Application");
+        var secondApplication = await rig.Store.ApplyAsync(pilot, b.Id, "Application");
+        await rig.Store.RespondAsync(first, firstApplication, 6, "Application", "");
+        await rig.Store.RespondAsync(second, secondApplication, 6, "Application", "");
+
+        var results = await Task.WhenAll(AcceptAsync(firstApplication), AcceptAsync(secondApplication));
+        Assert.Single(results, accepted => accepted);
+        var member = await rig.Store.MemberAsync(pilot);
+        Assert.Equal(results[0] ? a.Id : b.Id, member!.CorporationId);
+        var archived = await rig.Store.ApplicationsAsync(character: pilot, archived: true);
+        Assert.Equal(new[] { 2, 7 }, archived.Select(app => app.Status).Order());
+
+        async Task<bool> AcceptAsync(long application)
+        {
+            try
+            {
+                await rig.Store.RespondAsync(pilot, application, 2, "Application", "");
+                return true;
+            }
+            catch (CorporationError error) when (error.Code == "CORPORATION_ACCESS_DENIED")
+            {
+                return false;
+            }
+        }
+    }
+
+    [PgFact]
     public async Task Lowering_the_limit_keeps_members_and_blocks_joins_until_membership_is_below_it()
     {
         await using var rig = await Rig.CreateAsync();

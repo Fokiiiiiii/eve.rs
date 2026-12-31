@@ -487,10 +487,12 @@ fn hull_size(ship_group: i32) -> u8 {
 /// None when it may. Dockability follows the client's undock-point data when known.
 pub(super) fn dock_refusal(body: &crate::world::Body, ship_group: i32) -> Option<&'static str> {
     let Detail::Structure { status, .. } = &body.detail else { return None };
-    if STRUCTURE_DISABLED_STATES.contains(&status.state) {
+    if STRUCTURE_DISABLED_STATES.contains(&status.state) || status.unanchoring.is_some() {
         return Some("STRUCTURE_DISABLED");
     }
-    let can_dock =
-        crate::locators::can_dock(body.type_id, ship_group).unwrap_or_else(|| hull_size(ship_group) <= 1);
-    (!can_dock).then_some("SHIP_TOO_LARGE")
+    (!structure_accepts_hull(body.type_id, ship_group)).then_some("SHIP_TOO_LARGE")
+}
+
+pub(super) fn structure_accepts_hull(type_id: i32, ship_group: i32) -> bool {
+    crate::locators::can_dock(type_id, ship_group).unwrap_or_else(|| hull_size(ship_group) <= 1)
 }

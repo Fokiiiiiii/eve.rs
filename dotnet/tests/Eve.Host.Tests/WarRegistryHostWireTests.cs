@@ -129,9 +129,11 @@ public sealed class WarRegistryHostWireTests : IAsyncLifetime
             foreach (var id in new[] { actor, opponent })
             {
                 var box = await store.ReadGroupEntityAsync("notifications", "boxes", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                var rows = box!["byID"]!.AsObject().Select(pair => pair.Value!.AsObject()).ToArray();
-                var types = rows.Select(row => row["typeID"]!.GetValue<int>()).Order().ToArray();
-                Assert.Equal(id == actor ? new[] { 121, 124, 125, 232, 238 } : new[] { 124, 125, 224, 232, 238 }, types);
+                var rows = box!["byID"]!.AsObject()
+                    .OrderBy(pair => long.Parse(pair.Key, System.Globalization.CultureInfo.InvariantCulture))
+                    .Select(pair => pair.Value!.AsObject()).ToArray();
+                var types = rows.Select(row => row["typeID"]!.GetValue<int>()).ToArray();
+                Assert.Equal(id == actor ? new[] { 121, 232, 124, 125, 238 } : new[] { 224, 232, 124, 125, 30, 238 }, types);
                 if (id == opponent)
                 {
                     var defenderNotice = Assert.Single(rows, row => row["typeID"]!.GetValue<int>() == 224);

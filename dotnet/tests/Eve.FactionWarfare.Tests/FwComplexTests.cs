@@ -191,7 +191,7 @@ public sealed class FwComplexTickerTests
         await TickWithAsync(rig, sites, 1);
         var after = (await OpenSizeAsync(rig, SystemId, ComplexSize.Scout))!;
         Assert.Equal(before.InstanceId, after.InstanceId);
-        Assert.Equal(-280_000, after.ProgressMs);
+        Assert.Equal(-290_000, after.ProgressMs);
     }
 
     [PgFact]
@@ -212,15 +212,23 @@ public sealed class FwComplexTickerTests
         sites.Cleared = true;
         var (_, running) = await TickAsync();
         Assert.Equal(attacker, running.ActiveFactionId);
-        Assert.Equal(10_000, running.ProgressMs);
+        Assert.Equal(0, running.ProgressMs);
+
+        var (_, continuous) = await TickAsync();
+        Assert.Equal(10_000, continuous.ProgressMs);
 
         sites.Factions = [attacker, occupier];
         var (_, contested) = await TickAsync();
         Assert.Equal(0, contested.ActiveFactionId);
-        Assert.Equal(running.ProgressMs, contested.ProgressMs);
+        Assert.Equal(continuous.ProgressMs, contested.ProgressMs);
         Assert.Equal(new long[] { 1000, 1001 }, contested.PilotIds);
 
         sites.Factions = [attacker];
+        var (_, resumed) = await TickAsync();
+        Assert.Equal(contested.ProgressMs, resumed.ProgressMs);
+        rig.Now += 60_000;
+        var (_, afterGap) = await TickAsync();
+        Assert.Equal(resumed.ProgressMs, afterGap.ProgressMs);
         for (int i = 0; i < 28; i++)
             await TickAsync();
         var (resolved, completed) = await TickAsync();

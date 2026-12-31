@@ -211,6 +211,9 @@ public sealed class TetherAuthority(
 
     internal static bool DockingServiceOnline(JsonObject row, Func<long, long, bool> hasBuiltInDocking)
     {
+        if (Number(row["unanchoring"]) > 0)
+            return false;
+
         var docking = (row["serviceStates"] as JsonObject)?["1"];
         if (docking is not null)
             return int.TryParse(docking.ToString(), out var state) && state == ServiceState.Online;

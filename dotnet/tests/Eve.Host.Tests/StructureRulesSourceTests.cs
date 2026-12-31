@@ -18,6 +18,11 @@ public sealed class StructureRulesSourceTests
         Assert.Equal(StructureRules.Of(StructureSize.Medium, SecurityBand.HighSec), rules.RulesOf(35832, 30000142));
         Assert.Equal(StructureRules.Of(StructureSize.Large, SecurityBand.LowSec), rules.RulesOf(35833, 30000012));
         Assert.Equal(StructureRules.Of(StructureSize.ExtraLarge, SecurityBand.NullSec), rules.RulesOf(35834, 30000208));
+        foreach (var flex in new[] { 35840, 35841, 37534, 81826 })
+        {
+            Assert.True(rules.IsAnchorable(flex));
+            Assert.Equal(StructureSize.Flex, rules.RulesOf(flex, 30000012).Size);
+        }
         Assert.Equal(StructureRules.Of(StructureSize.Flex, SecurityBand.Wormhole), rules.RulesOf(35841, 31000001));
         Assert.Equal(StructureRules.Of(StructureSize.Flex, SecurityBand.HighSec, unanchoringMs: StructureTimes.MetenoxUnanchoringMs), rules.RulesOf(81826, 30000001));
         Assert.Equal(StructureRules.Of(StructureSize.Medium, SecurityBand.Pochven), rules.RulesOf(35832, 30000021));

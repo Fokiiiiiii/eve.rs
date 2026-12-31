@@ -68,7 +68,9 @@ internal static class FleetWarpFormation
                 current.X - commanderStart.X,
                 current.Y - commanderStart.Y,
                 current.Z - commanderStart.Z);
-            if (Length(relativeOffset) > 200_000) return null;
+            var distance = Length(relativeOffset);
+            if (distance > 200_000)
+                relativeOffset = Scale(relativeOffset, 200_000 / distance);
             return Add(landingPoint, relativeOffset);
         }
         if (followerCount <= 0 || followerIndex < 0 || followerIndex >= followerCount)
@@ -76,33 +78,21 @@ internal static class FleetWarpFormation
             return null;
         }
 
-        var forward = Unit(new Vector(
-            landingPoint.X - commanderStart.X,
-            landingPoint.Y - commanderStart.Y,
-            landingPoint.Z - commanderStart.Z)) ?? new Vector(1, 0, 0);
-        var referenceUp = Math.Abs(forward.Y) < 0.9 ? new Vector(0, 1, 0) : new Vector(0, 0, 1);
-        var right = Unit(Cross(forward, referenceUp)) ?? new Vector(1, 0, 0);
-        var up = Cross(right, forward);
+        if (settings.Type == 0)
+            return PointDestinations(followerCount, commanderStart, landingPoint, commanderStart.Radius ?? 0, 0)[followerIndex];
+
+        var (right, up, forward) = Basis(commanderStart, landingPoint);
         var spacing = settings.SpacingMeters;
-        var radius = settings.SizeMeters / 2;
         Vector layoutOffset = settings.Type switch
         {
-            0 => SphereOffset(followerIndex, followerCount, Math.Min(2_000, radius)),
-            1 => SphereOffset(followerIndex, followerCount, radius),
-            2 => GridOffset(followerIndex, followerCount, spacing, radius, wall: false),
-            3 => GridOffset(followerIndex, followerCount, spacing, radius, wall: true),
-            4 => ArrowOffset(followerIndex, spacing, radius),
+            1 => SphereOffset(followerIndex, followerCount, settings.SizeMeters),
+            2 => GridOffset(followerIndex, followerCount, spacing, wall: false),
+            3 => GridOffset(followerIndex, followerCount, spacing, wall: true),
+            4 => ArrowOffset(followerIndex, spacing),
             _ => default,
         };
         var worldOffset = Add(Add(Scale(right, layoutOffset.X), Scale(up, layoutOffset.Y)), Scale(forward, layoutOffset.Z));
         return Add(landingPoint, worldOffset);
-    }
-
-    internal static WarpCoordinates LandingPoint(WarpCoordinates target, WarpCoordinates origin, double range)
-    {
-        var toward = Unit(new Vector(target.X - origin.X, target.Y - origin.Y, target.Z - origin.Z))
-            ?? new Vector(1, 0, 0);
-        return Add(target, Scale(toward, -Math.Max(0, range)));
     }
 
     private static double Spacing(double? raw) => raw switch
@@ -146,41 +136,59 @@ internal static class FleetWarpFormation
 
     private static Vector SphereOffset(int index, int count, double radius)
     {
-        var zUnit = count == 1 ? 0 : 1 - 2 * (index + 0.5) / count;
-        var radial = Math.Sqrt(Math.Max(0, 1 - zUnit * zUnit));
-        var angle = index * 2.399963229728653;
-        var fill = Math.Cbrt((index + 1.0) / count);
-        var distance = radius * fill;
-        return new Vector(Math.Cos(angle) * radial * distance, Math.Sin(angle) * radial * distance, zUnit * distance);
+        var latitude = Math.Asin(1 - (2.0 * index + 1) / count);
+        var longitude = index * Math.PI * (3 - Math.Sqrt(5));
+        return Scale(new Vector(Math.Cos(latitude) * Math.Cos(longitude), Math.Sin(latitude),
+            Math.Cos(latitude) * Math.Sin(longitude)), radius);
+    }
+
+    internal static WarpCoordinates[] PointDestinations(int count, WarpCoordinates origin, WarpCoordinates landing,
+        double largestHullRadius, double rotation)
+    {
+        if (count <= 0) return [];
+        int extent = (int)Math.Ceiling((Math.Sqrt(count + 1.0) - 1) / 2);
+        var axis = Enumerable.Range(-extent, 2 * extent + 1);
+        var slots =
+            from y in axis
+            from x in axis
+            where x != 0 || y != 0
+            orderby Math.Max(Math.Abs(x), Math.Abs(y)), x * x + y * y, y, x
+            select (x, y);
+
+        var (right, up, _) = Basis(origin, landing);
+        double cosine = Math.Cos(rotation);
+        double sine = Math.Sin(rotation);
+        double spacing = Math.Max(500, 2 * largestHullRadius + 100);
+        return slots.Take(count).Select(slot => Add(landing,
+            Add(Scale(right, (slot.x * cosine - slot.y * sine) * spacing),
+                Scale(up, (slot.x * sine + slot.y * cosine) * spacing)))).ToArray();
+    }
+
+    private static (Vector Right, Vector Up, Vector Forward) Basis(WarpCoordinates origin, WarpCoordinates landing)
+    {
+        var forward = Unit(new Vector(landing.X - origin.X, landing.Y - origin.Y, landing.Z - origin.Z)) ?? new Vector(1, 0, 0);
+        var worldUp = Math.Abs(forward.Y) <= 0.99 ? new Vector(0, 1, 0) : new Vector(1, 0, 0);
+        var right = Unit(Cross(worldUp, forward)) ?? new Vector(1, 0, 0);
+        return (right, Cross(forward, right), forward);
     }
 
     private static Vector GridOffset(
         int index,
         int count,
         double spacing,
-        double radius,
         bool wall)
     {
-        var columns = (int)Math.Ceiling(Math.Sqrt(count));
-        var rows = (int)Math.Ceiling((double)count / columns);
-        var column = index % columns;
-        var row = index / columns;
-        var x = (column - (columns - 1) / 2.0) * spacing;
-        var y = (row - (rows - 1) / 2.0) * spacing;
-        var extent = Math.Max(Math.Abs(x), Math.Abs(y));
-        var scale = extent <= radius || extent == 0 ? 1 : radius / extent;
-        x *= scale;
-        y *= scale;
-        return wall ? new Vector(x, y, 0) : new Vector(x, 0, y);
+        var width = (int)Math.Ceiling(Math.Sqrt(count));
+        var row = Math.DivRem(index, width, out var column);
+        var horizontal = spacing * (column - (width - 1) * 0.5);
+        var vertical = row * spacing;
+        return wall ? new Vector(horizontal, vertical, 0) : new Vector(horizontal, 0, vertical);
     }
 
-    private static Vector ArrowOffset(int index, double spacing, double radius)
+    private static Vector ArrowOffset(int index, double spacing)
     {
-        var row = index / 2 + 1;
-        var side = index % 2 == 0 ? -1 : 1;
-        var lateral = Math.Min(radius, row * spacing * 0.5);
-        var depth = Math.Min(radius, row * spacing);
-        return new Vector(side * lateral, 0, -depth);
+        var leg = (1 + index / 2) * spacing;
+        return new Vector((index & 1) == 0 ? leg : -leg, 0, -leg);
     }
 
     private static WarpCoordinates Add(WarpCoordinates point, Vector offset) =>

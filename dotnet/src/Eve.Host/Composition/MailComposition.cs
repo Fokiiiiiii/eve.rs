@@ -413,6 +413,8 @@ internal sealed partial class CharacterServicesComposition
             .Subscribe(foundations.Events);
         new Eve.Host.Persistence.Structures.StructureLifecycleNotifications(characters, corporations, dogma, mailbox)
             .Subscribe(foundations.Events);
+        Eve.Host.Persistence.Structures.StructureLifecycleNotifications.SubscribeAbandonmentWarnings(
+            foundations.Events, items, characters, mailbox);
         new Eve.Host.Persistence.Structures.StructureAttackNotifications(characters,
             async (id, token) => (await corporations.GetAsync(id, token))?.Name,
             async (id, token) => (await corporations.AllianceAsync(id, token))?.Name,

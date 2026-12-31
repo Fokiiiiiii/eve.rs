@@ -68,7 +68,7 @@ internal static class CorporationNotificationAdapter
     public static void MemberChanged(CharacterSessions? sessions,ServiceCall? call,long corporationId,long characterId,
         Member? before,Member? after)
     {
-        if (sessions is null) return;
+        if (sessions is null || before == after) return;
         PyValue[] payload = [CorporationWire.Id(corporationId),CorporationWire.Id(characterId),MemberChange(before,after)];
         void Notify()
         {
@@ -207,10 +207,10 @@ internal static class CorporationNotificationAdapter
       }
 
     public static void WarChangedBackground(
-        CharacterSessions? sessions, long declaredById, long againstId, PyValue war)
+        CharacterSessions? sessions, long declaredById, long againstId, PyValue war, IEnumerable<long>? previousAllies = null)
     {
         if (sessions is null || war is not PyObject { Args: PyDict fields }) return;
-        var owners = WarOwners(declaredById, againstId, fields, null);
+        var owners = WarOwners(declaredById, againstId, fields, previousAllies);
         var changes = new PyDict(fields.Entries.Select(entry =>
             new KeyValuePair<PyValue, PyValue>(entry.Key, new PyList([PyNone.Instance, entry.Value]))).ToArray());
         PyValue[] payload = [war, owners, changes];

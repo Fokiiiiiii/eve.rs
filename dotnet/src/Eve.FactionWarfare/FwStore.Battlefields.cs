@@ -13,19 +13,19 @@ public sealed partial class FwStore
         CancellationToken cancellationToken = default)
     {
         await using var command = Sql.Command(connection, transaction, Q(
-            "SELECT b.battlefield_id, b.solar_system_id, b.occupier_id, b.score, b.updated_ms, b.instance_id, p.point_index, p.hold_ms, p.holder_id " +
+            "SELECT b.battlefield_id, b.solar_system_id, b.occupier_id, b.score, b.updated_ms, b.instance_id, p.point_index, p.hold_ms, p.holder_id, p.was_capturing " +
             "FROM {schema}.fw_battlefields b JOIN {schema}.fw_battlefield_points p ON p.battlefield_id = b.battlefield_id " +
             "WHERE b.closed_ms IS NULL ORDER BY b.battlefield_id, p.point_index"));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var rows = new List<(long Id, long System, long Occupier, long Score, long Updated, long Instance, int Index, long Hold, long Holder)>();
+        var rows = new List<(long Id, long System, long Occupier, long Score, long Updated, long Instance, int Index, long Hold, long Holder, bool WasCapturing)>();
         while (await reader.ReadAsync(cancellationToken))
             rows.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5),
-                reader.GetInt16(6), reader.GetInt64(7), reader.GetInt64(8)));
+                reader.GetInt16(6), reader.GetInt64(7), reader.GetInt64(8), reader.GetBoolean(9)));
         return rows.GroupBy(row => row.Id).Select(group =>
         {
             var first = group.First();
             return new FwBattlefield(group.Key, first.System, first.Occupier, first.Score, first.Updated, first.Instance,
-                group.Select(row => new FwBattlefieldPoint(row.Index, row.Hold, row.Holder)).ToList());
+                group.Select(row => new FwBattlefieldPoint(row.Index, row.Hold, row.Holder, row.WasCapturing)).ToList());
         }).ToList();
     }
 
@@ -61,10 +61,10 @@ public sealed partial class FwStore
             cancellationToken, battlefieldId, score, nowMs);
 
     /// <summary>Stores a point's hold timer and the side that holds it.</summary>
-    public Task SaveBattlefieldPointAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long battlefieldId, int index, long holdMs, long holderId,
+    public Task SaveBattlefieldPointAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long battlefieldId, int index, long holdMs, long holderId, bool wasCapturing,
         CancellationToken cancellationToken = default) =>
-        Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.fw_battlefield_points SET hold_ms = $3, holder_id = $4 WHERE battlefield_id = $1 AND point_index = $2"),
-            cancellationToken, battlefieldId, (short)index, holdMs, holderId);
+        Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.fw_battlefield_points SET hold_ms = $3, holder_id = $4, was_capturing = $5 WHERE battlefield_id = $1 AND point_index = $2"),
+            cancellationToken, battlefieldId, (short)index, holdMs, holderId, wasCapturing);
 
     /// <summary>Closes a battlefield with its winner and its final score.</summary>
     public Task CloseBattlefieldAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long battlefieldId, long winnerId, long score, long nowMs,

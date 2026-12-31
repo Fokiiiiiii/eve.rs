@@ -557,6 +557,7 @@ impl Scene {
             Command::WarpToPoint { destination, range } => {
                 self.warp_to_point(session, destination, range, now)
             }
+            Command::CurrentWarpDestination => self.current_warp_destination(session),
             Command::ResolveWarpTarget { target_id, range } => {
                 self.resolve_warp_target(session, target_id, range)
             }

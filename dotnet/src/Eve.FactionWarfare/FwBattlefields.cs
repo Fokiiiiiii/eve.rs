@@ -106,7 +106,7 @@ public static class FwBattlefields
 }
 
 /// <summary>A capture point of an open battlefield: its hold timer (ms into the current tick) and the side that held it last (0: none yet).</summary>
-public sealed record FwBattlefieldPoint(int Index, long HoldMs, long HolderId);
+public sealed record FwBattlefieldPoint(int Index, long HoldMs, long HolderId, bool WasCapturing = false);
 
 /// <summary>An open battlefield: its system, the occupier (its defenders; the attackers are the occupier's enemy), its score and its points.</summary>
 public sealed record FwBattlefield(long BattlefieldId, long SolarSystemId, long OccupierId, long Score, long UpdatedMs, long InstanceId,
@@ -138,7 +138,7 @@ public interface IFwRewards
 public static class FwBattlefieldTicker
 {
     public static async Task<(IReadOnlyList<FwBattlefieldState> States, IReadOnlyList<FwBattlefieldWon> Wins, IReadOnlyList<LoyaltyPointChange> LoyaltyChanges)> TickAsync(FwStore store, IFwComplexSites sites,
-        IFwRewards rewards, NpgsqlConnection connection, NpgsqlTransaction transaction, long nowMs, CancellationToken cancellationToken)
+        IFwRewards rewards, NpgsqlConnection connection, NpgsqlTransaction transaction, long nowMs, CancellationToken cancellationToken, long captureEpochMs = 0)
     {
         await store.LockOccupationSitesAsync(connection, transaction, cancellationToken);
         var systems = await store.SystemsAsync(connection, transaction, cancellationToken);
@@ -182,14 +182,18 @@ public static class FwBattlefieldTicker
                 continue;
             }
             var origin = await sites.OriginAsync(connection, transaction, battlefield.SolarSystemId, cancellationToken);
-            long step = Math.Clamp(nowMs - battlefield.UpdatedMs, 0, (long)FwComplexes.Tick.TotalMilliseconds);
+            long step = battlefield.UpdatedMs >= captureEpochMs
+                ? Math.Clamp(nowMs - battlefield.UpdatedMs, 0, (long)FwComplexes.Tick.TotalMilliseconds)
+                : 0;
             long score = battlefield.Score;
             var points = new List<FwBattlefieldPointState>();
             foreach (var point in battlefield.Points.OrderBy(point => point.Index))
             {
                 var at = FwBattlefields.PointPosition(origin, point.Index);
-                var pilots = (await sites.PilotsNearAsync(battlefield.SolarSystemId, at, FwBattlefields.PointRangeMeters, cancellationToken))
-                    .Where(pilot => pilot.WarFactionId == occupier || pilot.WarFactionId == attacker).ToList();
+                var pilots = battlefield.InstanceId > 0
+                    ? (await sites.PilotsNearAsync(battlefield.SolarSystemId, at, FwBattlefields.PointRangeMeters, cancellationToken))
+                        .Where(pilot => pilot.WarFactionId == occupier || pilot.WarFactionId == attacker).ToList()
+                    : [];
                 foreach (var pilot in pilots)
                     await store.AddBattlefieldPilotAsync(connection, transaction, id, pilot.CharacterId, pilot.WarFactionId, cancellationToken, pilot.CorporationId);
                 bool occupierPresent = pilots.Any(pilot => pilot.WarFactionId == occupier);
@@ -197,20 +201,22 @@ public static class FwBattlefieldTicker
                 long holder = point.HolderId;
                 long hold = point.HoldMs;
                 long nextMs = 0;
-                if (occupierPresent != attackerPresent)
+                bool capturing = occupierPresent != attackerPresent;
+                if (capturing)
                 {
                     long side = attackerPresent ? attacker : occupier;
+                    long elapsed = side == holder && point.WasCapturing ? step : 0;
                     if (side != holder)
                     {
                         hold = 0;
                         holder = side;
                     }
-                    var (heldMs, ticks) = FwBattlefields.Hold(hold, step);
+                    var (heldMs, ticks) = FwBattlefields.Hold(hold, elapsed);
                     hold = heldMs;
                     score = FwBattlefields.Clamp(score + ticks * FwBattlefields.PointValue * (side == attacker ? 1 : -1));
                     nextMs = nowMs + FwBattlefields.PointTickMs - hold;
                 }
-                await store.SaveBattlefieldPointAsync(connection, transaction, id, point.Index, hold, holder, cancellationToken);
+                await store.SaveBattlefieldPointAsync(connection, transaction, id, point.Index, hold, holder, capturing, cancellationToken);
                 points.Add(new FwBattlefieldPointState(FwBattlefields.PointId(id, point.Index), FwBattlefields.PointTypeOf(occupier, point.Index),
                     FwBattlefields.NameOf(occupier, point.Index), at, nextMs));
             }

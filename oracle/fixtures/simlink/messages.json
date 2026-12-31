@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 135,
-   "hex": "03000000018700"
+   "version": 136,
+   "hex": "03000000018800"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 135,
+   "version": 136,
    "pollHz": 4,
-   "hex": "0700000002870004000000"
+   "hex": "0700000002880004000000"
   },
   {
    "name": "module reactivation refusal",
@@ -6345,6 +6345,27 @@
     "repairing": true
    },
    "hex": "390000004c404acb01010091dedfb103006f000000030000000100005af64cf5d4010098583215f6d4010100e8d03e64f5d40101002888821ef6d40102"
+  },
+  {
+   "name": "Flex deployment and independent hull repair",
+   "kind": "SetStructureState",
+   "solarSystemId": 30100032,
+   "structureId": "1040000000000001",
+   "status": {
+    "state": 116,
+    "upkeepState": 2,
+    "timer": [
+     132000026000000000,
+     132000035000000000,
+     null
+    ],
+    "repairing": true,
+    "deployment": [
+     132000000000000000,
+     132000027000000000
+    ]
+   },
+   "hex": "3a0000004c404acb01010091dedfb103007400000002000000010084120453f5d401009e831c55f5d4010000020100005af64cf5d401004ead3f53f5d401"
   },
   {
    "name": "a hit empties a structure's shield and pauses its repair",

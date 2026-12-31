@@ -179,6 +179,7 @@ public sealed partial class CorporationStore
         long character,long corporation,string text,bool invitation,long? inviter,CancellationToken token) =>
         WriteAsync<(Application Application,long? InvitationId)>(async (connection,tx) =>
         {
+            var applicant = await _characters.LockAndGetAsync(connection,tx,character,token) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
             var corp = await GetAsync(connection,tx,corporation,true,token) ?? throw new CorporationError("CORPORATION_NOT_FOUND");
             if (corp.Deleted || corp.IsNpc) throw new CorporationError("CUSTOM_CORPORATION_REQUIRED");
             if (invitation)
@@ -188,7 +189,6 @@ public sealed partial class CorporationStore
             }
             else if (corp.Settings.TryGetProperty("applicationsEnabled",out var enabled) && enabled.ValueKind == System.Text.Json.JsonValueKind.False)
                 throw new CorporationError("APPLICATIONS_DISABLED");
-            var applicant = await _characters.LockAndGetAsync(connection,tx,character,token) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
             if (applicant.CorporationId == corporation) throw new CorporationError("ALREADY_A_MEMBER");
             var now = _now();
             var invitationIdSql = invitation ? $"nextval('{_schema}.invitation_ids')" : "NULL";
@@ -244,11 +244,22 @@ public sealed partial class CorporationStore
     public Task<ApplicationOutcome> RespondWithOutcomeAsync(long actor,long applicationId,int status,string text,string response,CancellationToken token = default) =>
         WriteAsync(async (connection,tx) =>
         {
+            long applicantId, corporationId;
+            await using (var lookup = Command(connection,tx,$"SELECT character_id, corporation_id FROM {_schema}.applications WHERE id=$1",applicationId))
+            await using (var reader = await lookup.ExecuteReaderAsync(token))
+            {
+                if (!await reader.ReadAsync(token)) throw new CorporationError("APPLICATION_NOT_FOUND");
+                applicantId = reader.GetInt64(0);
+                corporationId = reader.GetInt64(1);
+            }
+
+            // Accepting here archives the pilot's other applications. Take the pilot lock before any application row.
+            var applicant = await _characters.LockAndGetAsync(connection,tx,applicantId,token);
+            var corp = await GetAsync(connection,tx,corporationId,true,token) ?? throw new CorporationError("CORPORATION_NOT_FOUND");
             Application application;
             await using (var command = Command(connection,tx,$"SELECT {ApplicationColumns} FROM {_schema}.applications WHERE id=$1 FOR UPDATE",applicationId))
             await using (var r = await command.ExecuteReaderAsync(token))
                 application = await r.ReadAsync(token) ? ReadApplication(r) : throw new CorporationError("APPLICATION_NOT_FOUND");
-            var corp = await GetAsync(connection,tx,application.CorporationId,true,token) ?? throw new CorporationError("CORPORATION_NOT_FOUND");
             if (application.Archived)
             {
                 var authorized = status is 2 or 3 or 7
@@ -277,7 +288,7 @@ public sealed partial class CorporationStore
             {
                 await using (var count = Command(connection,tx,$"SELECT count(*) FROM {_schema}.members WHERE corporation_id=$1 AND character_id<>$2",corp.Id,corp.CeoId))
                     if ((long)(await count.ExecuteScalarAsync(token))! >= corp.MemberLimit) throw new CorporationError("CORPORATION_FULL");
-                var character = await _characters.LockAndGetAsync(connection,tx,application.CharacterId,token) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
+                var character = applicant ?? throw new CorporationError("CHARACTER_NOT_FOUND");
                 await CanLeaveAsync(connection,tx,character,token);
                 previousMember = await MemberAsync(connection,tx,character.Id,token);
                 await MoveAsync(connection,tx,character,corp.Id,corp.AllianceId,now,false,token);

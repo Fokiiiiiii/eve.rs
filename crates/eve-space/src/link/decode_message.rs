@@ -293,7 +293,13 @@ fn read_structure_status(reader: &mut Reader) -> Result<StructureStatus, DecodeE
         2 => Some(true),
         _ => return Err(DecodeError::BadValue("structure repairing")),
     };
-    Ok(StructureStatus { state, upkeep_state, timer, unanchoring, repairing })
+    let deployment = if state == crate::world::DEPLOY_VULNERABLE && read_flag(reader, "structure deployment")?
+    {
+        Some((reader.i64()?, reader.i64()?))
+    } else {
+        None
+    };
+    Ok(StructureStatus { state, upkeep_state, timer, unanchoring, repairing, deployment })
 }
 
 pub(super) fn read_heat_profile(reader: &mut Reader) -> Result<HeatProfile, DecodeError> {

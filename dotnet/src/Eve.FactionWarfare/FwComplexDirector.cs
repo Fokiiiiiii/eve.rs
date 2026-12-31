@@ -28,11 +28,13 @@ public sealed class FwComplexDirector
     private readonly IFwComplexSites _sites;
     private readonly IFwRewards _rewards;
     private readonly LoyaltyPointStore _loyalty;
+    private readonly long _captureEpochMs;
     public Func<CancellationToken, ValueTask<IReadOnlyDictionary<long, IReadOnlyCollection<long>>>>? ReadWarzoneNeighborsAsync { get; init; }
 
     public FwComplexDirector(FwStore store, DurableScheduler scheduler, EventBus bus, IFwComplexSites sites, IFwRewards rewards, LoyaltyPointStore loyalty)
     {
         (_store, _scheduler, _bus, _sites, _rewards, _loyalty) = (store, scheduler, bus, sites, rewards, loyalty);
+        _captureEpochMs = scheduler.Now;
     }
 
     /// <summary>Registers the tick job and the guards' subscriber, and schedules the tick. Call it before the scheduler and the event bus start.</summary>
@@ -52,11 +54,11 @@ public sealed class FwComplexDirector
         var credited = new List<LoyaltyPointChange>();
         var resolved = await FwComplexTicker.TickAsync(_store, _sites, context.Connection, context.Transaction, context.NowMs, cancellationToken,
             (state, token) => _bus.PublishInTransactionAsync(context.Connection, context.Transaction, CaptureStateTopic, state,
-                $"{state.ComplexId}:{context.NowMs}", token), ReadWarzoneNeighborsAsync, _rewards, credited);
+                $"{state.ComplexId}:{context.NowMs}", token), ReadWarzoneNeighborsAsync, _rewards, credited, _captureEpochMs);
         foreach (var resolution in resolved)
             await _bus.PublishInTransactionAsync(context.Connection, context.Transaction, ResolvedTopic, resolution, resolution.ComplexId.ToString(), cancellationToken);
         var (states, wins, loyaltyChanges) = await FwBattlefieldTicker.TickAsync(
-            _store, _sites, _rewards, context.Connection, context.Transaction, context.NowMs, cancellationToken);
+            _store, _sites, _rewards, context.Connection, context.Transaction, context.NowMs, cancellationToken, _captureEpochMs);
         foreach (var change in credited.Concat(loyaltyChanges))
             context.AfterCommit(_ =>
             {

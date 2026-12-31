@@ -23,7 +23,8 @@ internal sealed class FwComplexSites(
     Func<int, IReadOnlyList<ClientSession>> sessionsInSystem,
     Func<ClientSession, CancellationToken, Task<WarpCoordinates?>> positionOf,
     Func<long, CancellationToken, Task<FwComplexPilot>> pilotOfCharacter,
-    Func<ClientSession, bool> canCapture) : IFwComplexSites
+    Func<ClientSession, bool> canCapture,
+    Func<ClientSession, long, bool> canCaptureDungeon) : IFwComplexSites
 {
     internal static async Task ReconcileOrphanedComplexesAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, FwStore store, ContentRuntime content, CancellationToken cancellationToken)
@@ -92,14 +93,18 @@ internal sealed class FwComplexSites(
         return [0d, 0d, radius + SiteClearanceMeters];
     }
 
-    public async Task<double[]?> CapturePointPositionAsync(long instanceId, CancellationToken cancellationToken)
+    public async Task<double[]?> CapturePointPositionAsync(long instanceId, CancellationToken cancellationToken) =>
+        (await ReadCaptureSiteAsync(instanceId, cancellationToken))?.Position;
+
+    private async Task<(long DungeonId, double[] Position)?> ReadCaptureSiteAsync(long instanceId, CancellationToken cancellationToken)
     {
         if (await content.GetAsync(instanceId, cancellationToken) is not { State: "active" or "completed" } instance
             || instance.Data<DungeonInstanceData>() is not { } data
             || catalog.GetDungeon(data.DungeonID) is not DungeonFound found)
             return null;
 
-        return CapturePointPosition(data.DungeonID, DungeonRoomLayout.Build(found.Dungeon, data.Origin, sites.GateRadii), data.Origin);
+        return (data.DungeonID, CapturePointPosition(data.DungeonID,
+            DungeonRoomLayout.Build(found.Dungeon, data.Origin, sites.GateRadii), data.Origin));
     }
 
     /// <summary>Where the capture point stands: at its place in the room behind the entrance's gate, or in the only room of an open complex.</summary>
@@ -174,17 +179,23 @@ internal sealed class FwComplexSites(
     public async Task<ILookup<long,FwComplexPilot>> PilotsInsideAsync(long solarSystemId, IReadOnlyList<long> instances, CancellationToken cancellationToken)
     {
         var sessions = sessionsInSystem((int)solarSystemId);
-        var points = new Dictionary<long,double[]>();
+        var points = new Dictionary<long, double[]>();
+        var dungeons = new Dictionary<long, long>();
         if (sessions.Count > 0)
             foreach (var instance in instances)
-                if (await CapturePointPositionAsync(instance, cancellationToken) is { } point)
-                    points.Add(instance, point);
-        return await CapturePresenceAsync(solarSystemId, points, sessions, canCapture, positionOf, pilotOfCharacter, cancellationToken);
+                if (await ReadCaptureSiteAsync(instance, cancellationToken) is { } site)
+                {
+                    points.Add(instance, site.Position);
+                    dungeons.Add(instance, site.DungeonId);
+                }
+        return await CapturePresenceAsync(solarSystemId, points, sessions, canCapture, positionOf, pilotOfCharacter,
+            cancellationToken, (session, instance) => canCaptureDungeon(session, dungeons[instance]));
     }
 
     internal static async Task<ILookup<long,FwComplexPilot>> CapturePresenceAsync(long system, IReadOnlyDictionary<long,double[]> points,
         IReadOnlyList<ClientSession> sessions, Func<ClientSession,bool> eligible, Func<ClientSession,CancellationToken,Task<WarpCoordinates?>> position,
-        Func<long,CancellationToken,Task<FwComplexPilot>> pilotOf, CancellationToken token)
+        Func<long,CancellationToken,Task<FwComplexPilot>> pilotOf, CancellationToken token,
+        Func<ClientSession, long, bool>? allowedInInstance = null)
     {
         var inside = new List<(long Instance,FwComplexPilot Pilot)>();
         if (points.Count > 0)
@@ -194,7 +205,7 @@ internal sealed class FwComplexSites(
                     continue;
                 FwComplexPilot? pilot = null;
                 foreach (var (instance,point) in points)
-                    if (WithinRange(where,point,CaptureRadiusMeters))
+                    if (WithinRange(where,point,CaptureRadiusMeters) && allowedInInstance?.Invoke(session, instance) != false)
                     {
                         pilot ??= await pilotOf(id,token);
                         inside.Add((instance,pilot));

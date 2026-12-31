@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 135
+PROTOCOL_VERSION = 136
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "HeatProfile": 41, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -412,7 +412,11 @@ def structure_status(d):  # protocol 59: state, upkeep, a flagged timer (start, 
     unanchoring = d.get("unanchoring")
     out += b"\0" if unanchoring is None else b"\1" + i64(unanchoring)
     repairing = d.get("repairing")
-    return out + bytes([0 if repairing is None else (2 if repairing else 1)])
+    out += bytes([0 if repairing is None else (2 if repairing else 1)])
+    if d["state"] == 116:
+        deployment = d.get("deployment")
+        out += b"\0" if deployment is None else b"\1" + i64(deployment[0]) + i64(deployment[1])
+    return out
 
 def structure_health(m):  # protocol 60: the vitals (points, then the resonances of the shield, armor and hull), the shield's recharge, the per-second limits and the repair pauses
     v = m["vitals"]
@@ -1832,6 +1836,9 @@ valid = [
     {"name": "structure state set by the host: paused timer, unanchoring, repairing", "kind": "SetStructureState", "solarSystemId": 30100032,
      "structureId": "1040000000000001",
      "status": {"state": 111, "upkeepState": 3, "timer": [132000000000000000, 132000860000000000, 132000100000000000], "unanchoring": 132000900000000000, "repairing": True}},
+    {"name": "Flex deployment and independent hull repair", "kind": "SetStructureState", "solarSystemId": 30100032,
+     "structureId": "1040000000000001", "status": {"state": 116, "upkeepState": 2, "timer": [132000026000000000, 132000035000000000, None],
+     "repairing": True, "deployment": [132000000000000000, 132000027000000000]}},
     {"name": "a hit empties a structure's shield and pauses its repair", "kind": "StructureDamaged", "structureId": "1040000000000001", "depleted": 1, "overThreshold": True},
     {"name": "a player hit starts a structure attack", "kind": "StructureDamaged", "structureId": "1040000000000001", "depleted": 0, "overThreshold": False,
      "attack": {"aggressorId": "140000001", "state": 110, "shield": 0.94, "armor": 1.0, "hull": 1.0}},

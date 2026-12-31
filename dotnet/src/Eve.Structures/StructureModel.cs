@@ -67,6 +67,7 @@ public static class StructureTimes
     /// <summary>The 30 minute repair timer of the hull stage.</summary>
     public const long HullRepairMs = 1_800 * Second;
     public const long AnchoringMs = Day;
+    public const long FlexDeployingMs = 2_700 * Second;
     public const long UnanchoringMs = 7 * Day;
     /// <summary>A Flex structure (client <c>FLEX_UNANCHORING_TIME</c>).</summary>
     public const long FlexUnanchoringMs = 2_700 * Second;
@@ -167,6 +168,8 @@ public sealed record StructureSnapshot
     public int State { get; init; } = StructureState.Unanchored;
     public long StateStartedMs { get; init; }
     public long StateEndsMs { get; init; }
+    public long DeployStartedMs { get; init; }
+    public long DeployEndsMs { get; init; }
     /// <summary>The deployment-time anchoring duration, persisted so later TimerDue and restart retain sovereignty bonuses.</summary>
     public long AnchoringMs { get; init; } = StructureTimes.AnchoringMs;
     public long TimerPausedMs { get; init; }
@@ -193,7 +196,7 @@ public sealed record StructureSnapshot
 /// <summary>What happened to a structure. The state machine turns one into the next snapshot.</summary>
 public abstract record StructureEvent;
 
-/// <summary>The anchor was placed: the 15 minute anchoring vulnerability begins.</summary>
+/// <summary>The structure was placed: anchoring vulnerability or Flex deployment begins.</summary>
 public sealed record AnchorPlaced : StructureEvent;
 
 /// <summary>A layer took damage. <paramref name="Depleted"/>: the layer is gone. <paramref name="PausesRepair"/>: the layer took at least the pause threshold (10 percent of its per-second damage cap) in one second.</summary>

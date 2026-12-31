@@ -130,6 +130,7 @@ pub(super) fn command_of(code: u8, args: &[f64]) -> Option<Command> {
         (21, [x, y, z, range]) if [*x, *y, *z, *range].iter().all(|v| v.is_finite()) => {
             Some(Command::WarpToPoint { destination: Vec3::new(*x, *y, *z), range: *range })
         }
+        (22, []) => Some(Command::CurrentWarpDestination),
         (22, [target, range]) if is_id(*target) && range.is_finite() => {
             Some(Command::ResolveWarpTarget { target_id: *target as i64, range: *range })
         }

@@ -121,6 +121,8 @@ public sealed class TetherAuthorityTests
         row["unanchoring"] = 123;
         Assert.False(TetherAuthority.DockingServiceOnline(row, BuiltIn));
         row["serviceStates"]!["1"] = ServiceState.Online;
+        Assert.False(TetherAuthority.DockingServiceOnline(row, BuiltIn));
+        row["unanchoring"] = null;
         Assert.True(TetherAuthority.DockingServiceOnline(row, BuiltIn));
         row["serviceStates"]!["1"] = ServiceState.Offline;
         Assert.False(TetherAuthority.DockingServiceOnline(row, BuiltIn));

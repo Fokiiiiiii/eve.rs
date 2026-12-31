@@ -101,6 +101,16 @@ public static partial class SimCodec
             w.I64(unanchoring);
         }
         w.U8(status.Repairing is null ? (byte)0 : status.Repairing.Value ? (byte)2 : (byte)1);
+        // Only the deployment state carries a second clock.
+        if (status.State == 116)
+        {
+            w.U8(status.Deployment is null ? (byte)0 : (byte)1);
+            if (status.Deployment is { } deployment)
+            {
+                w.I64(deployment.Start);
+                w.I64(deployment.End);
+            }
+        }
     }
 
     private static void WriteStructureModules(Writer w, IReadOnlyList<SimStructureModule> modules)

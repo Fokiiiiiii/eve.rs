@@ -1504,7 +1504,11 @@ public class AllianceTests
             scheduled = job;
             return Task.CompletedTask;
         };
-        var accepted = await rig.Store.RespondToAllianceAsync(executor, application, null, 2, schedule);
+        var outcomes = await Task.WhenAll(
+            rig.Store.RespondToAllianceWithChangesAsync(executor, application, null, 2, schedule),
+            rig.Store.RespondToAllianceWithChangesAsync(executor, application, null, 2, schedule));
+        var accepted = Assert.Single(outcomes, change => change.Before != change.After).After;
+        Assert.Single(outcomes, change => change.Before == change.After);
         Assert.Equal(2, accepted.Status);
         Assert.Equal(accepted.DueMs, scheduled!.DueAtMs);
         Assert.Equal(application, scheduled.ApplicationId);

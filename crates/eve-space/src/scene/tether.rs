@@ -159,6 +159,12 @@ impl Scene {
     fn tether_surface_distance(&self, session: SessionId, structure_id: i64) -> Option<f64> {
         let pilot = self.pilots.get(&session)?;
         let body = &self.system.bodies[self.structure_index(structure_id)?];
+        let crate::world::Detail::Structure { status, .. } = &body.detail else { return None };
+        if status.unanchoring.is_some()
+            || !super::docking::structure_accepts_hull(body.type_id, pilot.ship.spec.group_id)
+        {
+            return None;
+        }
         let radii = pilot.ship.spec.radius + body.radius;
         if !radii.is_finite() || pilot.ship.spec.radius < 0.0 || body.radius < 0.0 {
             return None;

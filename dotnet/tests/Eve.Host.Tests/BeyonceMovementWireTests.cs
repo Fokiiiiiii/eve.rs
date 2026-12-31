@@ -44,12 +44,13 @@ public partial class HostServerTests
         var x = 0;
         Task<ILookup<long,FwComplexPilot>> Sample() => FwComplexSites.CapturePresenceAsync(7,points,sessions,s => s.CharacterId == 1,
             (_,_) => { reads++; return Task.FromResult<WarpCoordinates?>(new WarpCoordinates(7,x,0,0)); },
-            (id,_) => { pilotReads++; return Task.FromResult(new FwComplexPilot(id,4)); },default);
+            (id,_) => { pilotReads++; return Task.FromResult(new FwComplexPilot(id,4)); },default,
+            (_, instanceId) => instanceId != 11);
         var first = await Sample();
-        Assert.Equal(new long[] {10,11},first.Select(group => group.Key).Order());
+        Assert.Equal(new long[] {10},first.Select(group => group.Key).Order());
         x = 60_000;
         var next = await Sample();
-        Assert.Equal(new long[] {11,12},next.Select(group => group.Key).Order());
+        Assert.Equal(new long[] {12},next.Select(group => group.Key).Order());
         Assert.Equal((2,2),(reads,pilotReads));
     }
 

@@ -1409,7 +1409,8 @@ public sealed record SimStructureHealth(
 
 /// <summary>A structure's slim fields as the host has them (protocol 59): its state and upkeep, its timer (start, end and the time it was paused, when it is),
 /// its unanchoring time and whether it is repaired (none when the client should show no repair). The simulation shows them and decides nothing.</summary>
-public sealed record SimStructureStatus(int State, int UpkeepState, (long Start, long End, long? Paused)? Timer, long? Unanchoring, bool? Repairing);
+public sealed record SimStructureStatus(int State, int UpkeepState, (long Start, long End, long? Paused)? Timer, long? Unanchoring, bool? Repairing,
+    (long Start, long End)? Deployment = null);
 
 /// <summary>A fitted item the client uses to build hardpoints on a structure's slim ball (itemID, typeID and flagID).</summary>
 public sealed record SimStructureModule(long ItemId, int TypeId, int FlagId);

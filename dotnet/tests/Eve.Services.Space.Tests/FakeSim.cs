@@ -193,6 +193,7 @@ internal sealed class FakeSim : ISimulation
     /// <summary>What a warp is answered with.</summary>
     public CommandReply WarpAnswer { get; set; } = new(true, 134351527136350000, null);
     public CommandReply? WarpTargetAnswer { get; set; }
+    public Func<ulong, CommandReply?>? WarpReplyForSession { get; set; }
     public Action<ulong>? WarpAcceptedBeforeReply { get; set; }
 
     /// <summary>What a jump is answered with.</summary>
@@ -737,12 +738,13 @@ internal sealed class FakeSim : ISimulation
         }
         if (code is SimCommands.WarpTo or SimCommands.WarpToPoint or SimCommands.AccelerationGateTransit)
         {
-            if (WarpAnswer.Accepted)
+            var answer = WarpReplyForSession?.Invoke(sessionId) ?? WarpAnswer;
+            if (answer.Accepted)
             {
-                Say(new SimAccepted(sessionId, code, WarpAnswer.At));
+                Say(new SimAccepted(sessionId, code, answer.At));
                 WarpAcceptedBeforeReply?.Invoke(sessionId);
             }
-            return Task.FromResult(WarpAnswer);
+            return Task.FromResult(answer);
         }
         return Task.FromResult(code switch { SimCommands.Jump => JumpAnswer, SimCommands.CynoJump or SimCommands.OpenBridge or SimCommands.BridgeJump or SimCommands.ConduitJump => CynoJumpAnswer, _ => DockAnswer });
     }

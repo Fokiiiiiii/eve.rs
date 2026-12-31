@@ -70,11 +70,12 @@ public partial class HostServerTests
                 var complexId = await store.InsertComplexAsync(connection, transaction, solarSystemId, FwComplexVariants.ByDungeon.Values.First(variant => variant is { CaptureSeconds: 300, VictoryPoints: 50 } && variant.FactionId == factionId),
                     now - 300_000);
                 await store.SetComplexInstanceAsync(connection, transaction, complexId, FactionWarfareTickerSites.ComplexInstanceId);
-                await store.SetComplexProgressAsync(connection, transaction, complexId, 300_000, now);
+                await store.SetComplexProgressAsync(connection, transaction, complexId, 300_000, now, captureFactionId: attackerFactionId);
                 var battlefieldId = await store.InsertBattlefieldAsync(connection, transaction, solarSystemId, factionId, now);
+                await store.SetBattlefieldInstanceAsync(connection, transaction, battlefieldId, FactionWarfareTickerSites.BattlefieldInstanceId);
                 await store.SaveBattlefieldAsync(connection, transaction, battlefieldId, 149, now);
                 for (int index = 0; index < FwBattlefields.PointCount; index++)
-                    await store.SaveBattlefieldPointAsync(connection, transaction, battlefieldId, index, 10_000, attackerFactionId);
+                    await store.SaveBattlefieldPointAsync(connection, transaction, battlefieldId, index, 10_000, attackerFactionId, wasCapturing: true);
                 await transaction.CommitAsync();
             }
             await using (var connection = await source.OpenConnectionAsync())
@@ -241,6 +242,7 @@ public partial class HostServerTests
             Task.FromResult<IReadOnlySet<long>>(new HashSet<long>());
 
         public const long ComplexInstanceId = 5_100_001;
+        public const long BattlefieldInstanceId = 5_100_002;
 
         public Task<long> StartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, FwComplexVariant variant, long complexId,
             CancellationToken cancellationToken) => throw new NotSupportedException("the Host stats regression starts no complex site");

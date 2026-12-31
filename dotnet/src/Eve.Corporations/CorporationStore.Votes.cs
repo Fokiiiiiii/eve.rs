@@ -258,10 +258,10 @@ public sealed partial class CorporationStore
         if (optionId < 0) throw new CorporationError("CORPORATION_INVALID_VOTE_OPTION");
         await WriteAsync(async (connection,tx) =>
         {
+            var character = await _characters.LockAndGetAsync(connection,tx,actorId,token);
             await ResolveExpiredVotesInTransactionAsync(connection,tx,corporationId,token,actorId);
             var corporation = await GetAsync(connection,tx,corporationId,true,token) ??
                 throw new CorporationError("CORPORATION_NOT_FOUND");
-            var character = await _characters.LockAndGetAsync(connection,tx,actorId,token);
             if (character is null || corporation.IsNpc || corporation.Deleted ||
                 !await CanViewVotesAsync(connection,tx,corporationId,actorId,token))
                 throw new CorporationError("CORPORATION_ACCESS_DENIED");

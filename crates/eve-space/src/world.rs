@@ -60,6 +60,8 @@ pub const fn reinforced_once(group_id: i32) -> bool {
 /// The category of an orbital (a customs office of a planet, categoryOrbital 46 in the client's constants).
 pub const ORBITAL_CATEGORY: i32 = 46;
 
+pub const DEPLOY_VULNERABLE: i32 = 116;
+
 /// The slim fields of a structure, as the host has them: the sim shows them and decides nothing about them (ADR 0012, rule 3). A timer is
 /// `(start, end, paused)` in filetime; `repairing` is `None` when the client should show no repair at all.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -69,6 +71,7 @@ pub struct StructureStatus {
     pub timer: Option<(i64, i64, Option<i64>)>,
     pub unanchoring: Option<i64>,
     pub repairing: Option<bool>,
+    pub deployment: Option<(i64, i64)>,
 }
 
 /// What only some bodies have.

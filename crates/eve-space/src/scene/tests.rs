@@ -1850,6 +1850,11 @@ fn warp_regression_capacitor_is_spent_once_and_limits_the_warp_at_range() {
             panic!("missing warp");
         };
         assert!(distance_between(point(reached_au), raw_destination) <= 2_500.0);
+        let formation_anchor = scene.current_warp_destination(SESSION);
+        let requested_landing = Vec3::new(point(2.0).x - 25_000.0, p.y, p.z);
+        assert!(
+            matches!(formation_anchor.last(), Some(Out::Position { position, .. }) if *position == requested_landing)
+        );
         assert!((distance_between(raw_destination, target_point) - 25_000.0).abs() < 0.01);
         assert_eq!(stop_distance, 25_000.0);
         let travelled_au = distance_between(p, raw_destination) / warp::ONE_AU;
@@ -4724,6 +4729,7 @@ pub(crate) fn structure_placement(scene: &Scene, at: i64) -> crate::link::Struct
             timer: Some((at, at + 3_600 * 10_000_000, None)),
             unanchoring: None,
             repairing: None,
+            deployment: None,
         },
     }
 }
@@ -6576,6 +6582,27 @@ fn tether_requires_host_permission_uses_surface_range_and_replaces_the_whole_lis
     assert_eq!(tether_changes(&revoked), [(SESSION, STRUCTURE + 1, 0, false)]);
     assert!(scene.tick_tethers(NOON).is_empty());
     assert!(tether_scene().tick_tethers(NOON).is_empty(), "a restarted scene inherits no permission");
+}
+
+#[test]
+fn tether_requires_a_dockable_hull_and_breaks_when_unanchoring_starts() {
+    let mut dread = near_the_structure(35_832, 547, 110);
+    assert!(grant_tether(&mut dread, NOON).is_empty());
+    assert!(!dread.is_tethered(spec().ship_id, NOON));
+
+    let mut subcapital = near_the_structure(35_832, 27, 110);
+    assert_eq!(tether_changes(&grant_tether(&mut subcapital, NOON)), [(SESSION, 0, STRUCTURE, false)]);
+    let _ = subcapital.set_structure_state(
+        STRUCTURE,
+        crate::world::StructureStatus {
+            state: 110,
+            unanchoring: Some(NOON + 7 * SECOND),
+            ..Default::default()
+        },
+        NOON + SECOND,
+    );
+    assert!(!subcapital.is_tethered(spec().ship_id, NOON + SECOND));
+    assert_eq!(tether_changes(&subcapital.tick_tethers(NOON + SECOND)), [(SESSION, STRUCTURE, 0, false)]);
 }
 
 #[test]

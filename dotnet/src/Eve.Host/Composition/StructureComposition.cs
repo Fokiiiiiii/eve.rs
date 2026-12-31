@@ -139,6 +139,9 @@ internal sealed partial class CharacterServicesComposition
         var allianceId = affiliation.Alliance ?? 0;
         await using (var connection = await source.OpenConnectionAsync(token))
         {
+            if (await structureStore.GetAsync(connection, null, structureId, false, token) is not { } record
+                || record.Snapshot.DestroyedMs > 0 || record.Snapshot.UnanchorEndsMs > 0)
+                return false;
             var services = await structureStore.ServicesAsync(connection, null, structureId, token);
             if (services.TryGetValue(Eve.Structures.StructureServiceIds.Docking, out var docking))
             {
@@ -148,9 +151,6 @@ internal sealed partial class CharacterServicesComposition
             else
             {
                 // Player-anchored Upwell hulls have built-in docking even before their deed is installed.
-                if (await structureStore.GetAsync(connection, null, structureId, false, token) is not { } record
-                    || record.Snapshot.DestroyedMs > 0 || record.Snapshot.UnanchorEndsMs > 0)
-                    return false;
                 await dogma.EnsureTypesAsync([record.TypeId], token);
                 if (!structureDirectoryReadModel.HasBuiltInDocking(record.TypeId, record.Snapshot.UnanchorEndsMs))
                     return false;

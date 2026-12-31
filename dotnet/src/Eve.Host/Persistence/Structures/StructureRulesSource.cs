@@ -13,7 +13,13 @@ namespace Eve.Host;
 public sealed class StructureRulesSource : IStructureRulesSource
 {
     private const int RigSizeAttribute = 1547;
-    private const int AutoMoonMinerTypeId = 81826;
+    private const int AutoMoonMinerTypeId = 81_826;
+    private const int CynosuralBeaconTypeId = 35_840;
+    private const int CynosuralJammerTypeId = 37_534;
+
+    // V24 structures/const.py STRUCTURE_SIZE_BY_TYPE.
+    private static bool IsFlex(int typeId) => typeId is StructureStore.AnsiblexJumpBridgeTypeId or
+        AutoMoonMinerTypeId or CynosuralBeaconTypeId or CynosuralJammerTypeId;
     private const int FortizarTypeId = 35833;
     private const int FactionMetaGroupId = 4;
     private const long PochvenRegionId = 10000070;
@@ -65,7 +71,7 @@ public sealed class StructureRulesSource : IStructureRulesSource
     }
 
     /// <summary>Whether the type is supported by the Upwell deployment service.</summary>
-    public bool IsAnchorable(int typeId) => _rigSizes.ContainsKey(typeId) || typeId == StructureStore.AnsiblexJumpBridgeTypeId;
+    public bool IsAnchorable(int typeId) => _types.Contains(typeId) && (IsFlex(typeId) || _rigSizes.ContainsKey(typeId));
 
     /// <summary>Whether the SDE forbids this type's category or group in the solar system.</summary>
     public bool IsAnchorRestricted(int typeId, int solarSystemId, int groupId, int categoryId)
@@ -84,7 +90,7 @@ public sealed class StructureRulesSource : IStructureRulesSource
             throw new InvalidOperationException($"structure type {typeId} has no static data");
         if (!_systems.TryGetValue(solarSystemId, out var system))
             throw new InvalidOperationException($"solar system {solarSystemId} has no static data");
-        var size = StructureRules.SizeOfRigSize(_rigSizes.GetValueOrDefault(typeId));
+        var size = IsFlex(typeId) ? StructureSize.Flex : StructureRules.SizeOfRigSize(_rigSizes.GetValueOrDefault(typeId));
         var band = solarSystemId is >= FirstWormholeSystemId and < WormholeSystemIdLimit ? SecurityBand.Wormhole
             : system.RegionId == PochvenRegionId ? SecurityBand.Pochven
             : Security.ClassFromLevel(system.Security) switch

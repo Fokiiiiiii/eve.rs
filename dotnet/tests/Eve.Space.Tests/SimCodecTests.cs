@@ -381,7 +381,8 @@ public class SimCodecTests
             (int)s["upkeepState"]!,
             timer,
             s["unanchoring"] is null ? (long?)null : (long)s["unanchoring"]!,
-            s["repairing"] is null ? (bool?)null : (bool)s["repairing"]!);
+            s["repairing"] is null ? (bool?)null : (bool)s["repairing"]!,
+            s["deployment"] is JsonArray deployment ? ((long)deployment[0]!, (long)deployment[1]!) : null);
     }
 
     private static SimSceneKey SceneKeyOf(JsonNode node)

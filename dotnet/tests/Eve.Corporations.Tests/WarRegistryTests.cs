@@ -368,8 +368,11 @@ public sealed class WarRegistryTests
         Assert.Equal(PyNone.Instance, Field(await Payload(service, Declarer, plain), "retracted"));
 
         await service.CallAsync(new ServiceCall { Method = "RetractMutualWar", Args = [new PyInt(mutual)], Session = Session(Defender) });
-        Assert.NotEqual(PyNone.Instance, Field(await Payload(service, Declarer, mutual), "retracted"));
-        Assert.NotEqual(PyNone.Instance, Field(await Payload(service, Declarer, mutual), "timeFinished"));
+        var finished = await Payload(service, Declarer, mutual);
+        var finishAt = Py.FileTimeFromUnixMs(rig.NowMs);
+        Assert.Equal(new PyLong(finishAt), Field(finished, "retracted"));
+        Assert.Equal(new PyLong(finishAt), Field(finished, "timeFinished"));
+        Assert.Equal(new PyInt(6), Field(finished, "reasonEnded"));
     }
 
     [PgFact]

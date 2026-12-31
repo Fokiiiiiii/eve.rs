@@ -82,8 +82,21 @@ public sealed class ReprocessingRulesTests
         var yield = quote.Recoverables.Single();
         Assert.Equal(115, yield.Client);
         Assert.Equal(200 - 115, yield.Unrecoverable);
-        Assert.Equal(ReprocessingRules.Round2(4.0 * 115 * 0.05), yield.IskCost);
+        Assert.Equal(23.00, yield.IskCost);
         Assert.Equal(yield.IskCost, quote.TotalIskCost);
+    }
+
+    [Fact]
+    public void Recycling_tax_applies_the_rate_to_recovered_units_before_multiplying_by_price()
+    {
+        // One Veldspar batch yields 400 * 0.50 * 1.15 = 230 Tritanium.
+        var quote = ReprocessingRules.Build(1, 1230, stackQuantity: 100, portionSize: 100, efficiency: 0.575m,
+            taxRate: 0.05, [new ReprocessingRules.Material(34, 400)], new Dictionary<int, double> { [34] = 0.11 });
+
+        Assert.Equal(230, Assert.Single(quote.Recoverables).Client);
+        // 0.11 * (230 * 0.05) lies below the half-cent in the client's double arithmetic.
+        Assert.Equal(1.26, quote.Recoverables[0].IskCost);
+        Assert.Equal(1.26, quote.TotalIskCost);
     }
 
     [Fact]

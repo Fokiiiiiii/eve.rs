@@ -213,7 +213,7 @@ public sealed class TradeAuthority
     /// <summary>Stages a batch only after every item and source chain has passed validation, in one transaction.</summary>
     public Task<TradeChange> StageManyAsync(long tradeId, long characterId, IReadOnlyList<long> itemIds, long sourceLocationId, long activeShipId, CancellationToken cancellationToken = default)
     {
-        if (itemIds.Count is 0 or > 256 || itemIds.Distinct().Count() != itemIds.Count)
+        if (itemIds.Count == 0 || itemIds.Distinct().Count() != itemIds.Count)
             throw new TradeRefusedException("The trade item list is invalid.");
         return StageItemsAsync(tradeId, characterId, itemIds.Select(id => (id, 0L)).ToArray(), sourceLocationId, activeShipId, cancellationToken);
     }

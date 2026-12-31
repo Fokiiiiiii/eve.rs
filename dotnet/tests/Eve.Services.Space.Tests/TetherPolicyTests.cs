@@ -359,12 +359,7 @@ public sealed class TetherPolicyTests
             await transaction.CommitAsync();
         }
         var item = (await rig.Items.GetAsync(itemId))!;
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            rig.Containers.CompressInSpaceAsync(session, item, character.ShipId, CancellationToken.None));
-        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
-        var values = (PyDict)((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items[1];
-        Assert.Equal(SpaceContainers.CompressTetheredNotice,
-            JsSemantics.StringValue(values.Entries.Single(e => JsSemantics.StringValue(e.Key) == "notify").Value));
+        Assert.Null(await rig.Containers.CompressInSpaceAsync(session, item, character.ShipId, CancellationToken.None));
         Assert.Equal(100, (await rig.Items.GetAsync(itemId))!.Quantity);
     }
 

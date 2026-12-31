@@ -910,6 +910,8 @@ struct PendingWorkCycle {
     rolls: [f64; 3],
     /// The yield requested for a mining cycle, including elapsed time scaling on a manual stop.
     mining_amount_m3: f64,
+    /// Fraction elapsed when mining stopped, saved so retries use the same crystal wear chance.
+    mining_efficiency: f64,
     /// Whether this is the fuel of the next cycle (`WORK_FUEL`), not a mining or salvage cycle.
     fuel: bool,
 }

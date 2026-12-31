@@ -3705,6 +3705,12 @@ fn a_short_cycled_ore_cycle_asks_for_what_it_mined_so_far_and_stops_when_the_hos
     assert_eq!(asked.len(), 1, "a short cycle still asks the host for what it mined: {out:?}");
     // a 2 s cycle stopped about half way: about half of its 20 m3
     assert!(asked[0].2 > 8.0 && asked[0].2 < 12.0, "{asked:?}");
+    assert!(out.iter().any(|event| matches!(
+        event,
+        Out::ModuleWorkCycle { access_difficulty_bonus, .. }
+            if (0.4..0.6).contains(access_difficulty_bonus)
+                && (20.0 * access_difficulty_bonus - asked[0].2).abs() < 1e-9
+    )));
     assert!(ended(&out).is_empty(), "the effect ends with the answer, not before: {out:?}");
     let answer = scene.module_work_result(
         A,
@@ -3945,7 +3951,7 @@ fn a_mining_cycle_asks_the_host_at_its_end_and_parks_until_the_answer() {
     let (first, at) = poll_until(&mut scene, t, 2.5);
     assert!(first.iter().any(|event| matches!(
         event,
-        Out::ModuleWorkCycle { waste_probability: 34.0, crit_probability: 0.05, .. }
+        Out::ModuleWorkCycle { waste_probability: 34.0, crit_probability: 0.05, access_difficulty_bonus: 1.0, .. }
     )));
     let asked = work_cycles(&first);
     assert_eq!(asked.len(), 1, "the cycle's end asks the host once: {first:?}");
@@ -4911,6 +4917,7 @@ fn a_parked_work_cycle_whose_action_is_gone_ends_the_effect_and_the_settle_comes
             sent_at: now - 3 * SECOND,
             rolls: [0.0; 3],
             mining_amount_m3: 0.0,
+            mining_efficiency: 1.0,
             fuel: false,
         });
         let out = scene.settle_modules(now + SECOND);

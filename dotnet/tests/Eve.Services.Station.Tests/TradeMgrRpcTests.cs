@@ -97,6 +97,19 @@ public sealed class TradeMgrRpcTests
     }
 
     [Fact]
+    public void A_trade_manifest_preserves_cents_of_a_large_isk_offer()
+    {
+        var manifest = Py.KeyVal(
+            ("tradeContainerID", new PyLong(1)),
+            ("money", new PyList([new PyReal(12_345_678_901_234.56), new PyInt(0)])),
+            ("tradeItems", new PyList([])));
+
+        var (_, money, _) = TradeMgrService.ManifestOf(manifest);
+
+        Assert.Equal([12_345_678_901_234.56m, 0m], money);
+    }
+
+    [Fact]
     public void The_manifest_reads_every_form_of_a_trade_item_the_reference_accepts()
     {
         var packed = new PyObject(new PyStr("carbon.common.script.sys.row.Row"), new PyDict([
@@ -116,7 +129,7 @@ public sealed class TradeMgrRpcTests
     }
 
     [Fact]
-    public void The_acceptance_manifest_includes_both_pilots_items_beyond_the_bulk_add_limit()
+    public void The_acceptance_manifest_includes_all_items_from_both_pilots()
     {
         var ids = Enumerable.Range(1, 128).Concat(Enumerable.Range(129, 129)).Select(id => (long)id).ToArray();
         var manifest = Py.KeyVal(
@@ -130,13 +143,13 @@ public sealed class TradeMgrRpcTests
     }
 
     [Fact]
-    public void Bulk_trade_item_lists_are_bounded_and_require_positive_ids()
+    public void Bulk_trade_item_lists_keep_all_selected_ids_and_require_positive_ids()
     {
-        var tooMany = new PyList(Enumerable.Range(1, TradeMgrService.MaxTradeBulkItems + 1).Select(id => (PyValue)new PyInt(id)).ToList());
-        var error = Assert.Throws<MachoWrappedException>(() => TradeMgrService.ItemIdsOf(tooMany));
-        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        var ids = Enumerable.Range(1, 257).Select(id => (long)id).ToArray();
+        var items = new PyList(ids.Select(id => (PyValue)new PyLong(id)).ToList());
+        Assert.Equal(ids, TradeMgrService.ItemIdsOf(items));
 
-        error = Assert.Throws<MachoWrappedException>(() => TradeMgrService.ItemIdsOf(new PyList([new PyInt(1), new PyInt(-2)])));
+        var error = Assert.Throws<MachoWrappedException>(() => TradeMgrService.ItemIdsOf(new PyList([new PyInt(1), new PyInt(-2)])));
         Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
         Assert.Equal([1L, 2L], TradeMgrService.ItemIdsOf(new PyList([new PyInt(1), new PyInt(2), new PyInt(1)])));
     }

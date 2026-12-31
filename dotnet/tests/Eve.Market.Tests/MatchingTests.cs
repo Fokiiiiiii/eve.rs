@@ -2,6 +2,20 @@ namespace Eve.Market.Tests;
 
 public class MatchingTests
 {
+    [Theory]
+    [InlineData(false, 10)]
+    [InlineData(true, 12)]
+    public void A_sell_uses_its_quoted_price_for_player_bids_and_the_book_price_for_npc_bids(bool npc, int price)
+    {
+        var location = new MarketLocation(10, 1, 100, 1000);
+        var topology = new MarketTopology([]);
+        var bid = new MarketOrder(1, 34, true, 12m, 10, 10, 1, -1, location, 0, 1, npc);
+
+        var fill = Assert.Single(MarketMatching.Plan([bid], topology, 34, false, location, 10m, 8, -1, 1));
+
+        Assert.Equal(8m * price, fill.GrossAmount);
+    }
+
     [Fact]
     public void Matching_merges_seed_and_player_prices_then_issue_time_and_id_and_respects_minimum_volume_and_expiry()
     {

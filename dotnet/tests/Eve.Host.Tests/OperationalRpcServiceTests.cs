@@ -274,7 +274,7 @@ public sealed class OperationalRpcServiceTests
     }
 
     [Fact]
-    public async Task Compress_item_in_space_refuses_items_outside_the_active_ship()
+    public async Task Compress_item_in_space_returns_none_for_items_outside_the_active_ship()
     {
         var item = new Item(55, 123, 20, 401, 5, 40, false, null);
         var backendCalled = false;
@@ -286,14 +286,14 @@ public sealed class OperationalRpcServiceTests
                 return ValueTask.FromResult<SpaceCompressionResult?>(new(55, 123, 40, 55, 456, 40));
             });
 
-        var notice = await RefusalNoticeAsync(service, [new PyLong(55), new PyLong(901)]);
+        var result = await service.CallAsync(Call("CompressItemInSpace", args: [new PyLong(55), new PyLong(901)]));
 
-        Assert.Equal(InSpaceCompressionMgrRpcService.NotInActiveShipNotice, notice);
+        Assert.Same(PyNone.Instance, result);
         Assert.False(backendCalled);
     }
 
     [Fact]
-    public async Task Compress_item_in_space_refuses_a_request_without_a_facility_instead_of_answering_none()
+    public async Task Compress_item_in_space_returns_none_for_a_request_without_a_facility()
     {
         var item = new Item(55, 123, 20, 400, 5, 40, false, null);
         var backendCalled = false;
@@ -305,34 +305,23 @@ public sealed class OperationalRpcServiceTests
                 return ValueTask.FromResult<SpaceCompressionResult?>(new(55, 123, 40, 55, 456, 40));
             });
 
-        var notice = await RefusalNoticeAsync(service, [new PyLong(55), new PyLong(0)]);
+        var result = await service.CallAsync(Call("CompressItemInSpace", args: [new PyLong(55), new PyLong(0)]));
 
-        Assert.Equal(InSpaceCompressionMgrRpcService.InvalidRequestNotice, notice);
+        Assert.Same(PyNone.Instance, result);
         Assert.False(backendCalled);
     }
 
     [Fact]
-    public async Task Compress_item_in_space_refuses_when_the_backend_returns_no_result()
+    public async Task Compress_item_in_space_returns_none_when_the_backend_cannot_compress()
     {
         var item = new Item(55, 123, 20, 400, 5, 40, false, null);
         IService service = new InSpaceCompressionMgrRpcService(
             (_, _) => ValueTask.FromResult<Item?>(item),
             (_, _, _, _) => ValueTask.FromResult<SpaceCompressionResult?>(null));
 
-        var notice = await RefusalNoticeAsync(service, [new PyLong(55), new PyLong(901)]);
+        var result = await service.CallAsync(Call("CompressItemInSpace", args: [new PyLong(55), new PyLong(901)]));
 
-        Assert.Equal(InSpaceCompressionMgrRpcService.FailedNotice, notice);
-    }
-
-    private static async Task<string> RefusalNoticeAsync(IService service, PyValue[] args)
-    {
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call(
-            "CompressItemInSpace",
-            args: args)).AsTask());
-        var arguments = ((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items;
-        Assert.Equal("CustomNotify", ((PyStr)arguments[0]).Value);
-        var values = ((PyDict)arguments[1]).Entries.ToDictionary(e => ((PyStr)e.Key).Value, e => e.Value);
-        return ((PyStr)values["notify"]).Value;
+        Assert.Same(PyNone.Instance, result);
     }
 
     [Fact]

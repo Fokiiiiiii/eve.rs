@@ -5,6 +5,7 @@ Updated 2026-11-06. This status follows the V24.01 call sites, current Host wiri
 ## Built
 
 - `MarketTrading` and `MarketProxyService` persist station and eligible Upwell structure orders, NPC supply, escrow, item custody, fills, cancellations, modifications, expiries and wallet journals.
+- Selling into a standing player bid settles at the seller's entered price and returns the difference from escrow to the buyer's original wallet division. The same settlement applies when lowering a sell order price crosses the book. The sell window computes its proceeds from the entered price (`sellItemEntry.py:212-224`), and EveJS records the executed price and escrow difference (`server/src/services/market/marketProxyService.js:5196-5198,5427-5447,5703-5715`). The NPC bid path uses the bid price (`marketProxyService.js:5824-5841`).
 - Order placement applies duration, range, minimum-volume, visibility and order-count rules. Buy Multiple executes its lines in one serializable transaction; duration-zero requests only fill available sellers and leave unfilled quantity unposted. A duration-zero `PlaceBuyOrder` with no match returns the client refusal.
 - Corporate order reads resolve current persisted corporation membership and require the persisted Accountant role.
 - NPC order import reads captured market snapshots for SDE stations. History and transaction reads follow the client response shape and persisted fills.

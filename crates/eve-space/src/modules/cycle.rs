@@ -50,7 +50,7 @@ impl Scene {
                 .and_then(|action| action.with_charges(run.charged_this_cycle))
                 .filter(|action| action.is_work() && !matches!(action, Action::CommandBurst { .. }))
         {
-            return self.park_work_cycle(session, run.effect.module_id, work, at);
+            return self.park_work_cycle(session, run.effect.module_id, work, at, 1.0);
         }
         if target_ok
             && let Some(Action::Remote {
@@ -250,7 +250,7 @@ impl Scene {
             let (spent, goes_on) = self.spend_round(session, next.effect.module_id, at);
             out.extend(spent);
             if let Some(burst) = next.effect.command_burst(next.charged_this_cycle) {
-                out.extend(self.park_work_cycle(session, next.effect.module_id, burst, at));
+                out.extend(self.park_work_cycle(session, next.effect.module_id, burst, at, 1.0));
                 return out;
             }
             let stop_without_charge =
@@ -499,6 +499,7 @@ impl Scene {
             sent_at: at,
             rolls: [0.0; 3],
             mining_amount_m3: 0.0,
+            mining_efficiency: 1.0,
             fuel: true,
         });
         out.extend(self.fuel_cycle_out(session, module_id, target_id, cycle_id));
@@ -570,7 +571,8 @@ impl Scene {
                 *waste_probability,
                 *crit_probability,
                 *crit_multiplier,
-                0.0,
+                // Mining uses the slot that carries the access bonus for salvaging.
+                pending.mining_efficiency,
             ),
             Action::CommandBurst { .. } => (WORK_BURST, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
             Action::Entosis { .. } => (WORK_ENTOSIS, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
@@ -631,10 +633,11 @@ impl Scene {
         module_id: i64,
         work: &Action,
         at: i64,
+        mining_efficiency: f64,
     ) -> Vec<Out> {
         let rolls = [self.rng.random(), self.rng.random(), self.rng.random()];
         let mining_amount_m3 = match work {
-            Action::Mining { mining_amount_m3, .. } => *mining_amount_m3,
+            Action::Mining { mining_amount_m3, .. } => *mining_amount_m3 * mining_efficiency,
             _ => 0.0,
         };
         let pending = PendingWorkCycle {
@@ -643,6 +646,7 @@ impl Scene {
             sent_at: at,
             rolls,
             mining_amount_m3,
+            mining_efficiency,
             fuel: false,
         };
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };

@@ -396,7 +396,7 @@ private sealed record ShipHoldRule(
         long characterId, long shipId, int solarSystemId, long minerId, long asteroidId, MiningSource kind, MiningNumbers numbers, MiningRolls rolls,
         long cycleId, PgWorkCycleLedger ledger, PgSpaceItemStore spaceItems, IFactBus events, int corporationId, CancellationToken cancellationToken = default,
         long? nowUnixMs = null, bool naturalBelt = false, Func<double>? volatilityRoll = null,
-        Func<ShipSnapshot, CancellationToken, Task>? prepareDogma = null)
+        Func<ShipSnapshot, CancellationToken, Task>? prepareDogma = null, double crystalCycleEfficiency = 1)
     {
         static bool IsRoll(double value) => value >= 0d && value <= 1d;
         if (!double.IsFinite(numbers.YieldM3) || numbers.YieldM3 <= 0 || !double.IsFinite(numbers.WasteVolumeMultiplier)
@@ -507,6 +507,9 @@ private sealed record ShipHoldRule(
             mined = mined with { NormalQuantity = normalQuantity, CriticalQuantity = criticalQuantity };
         }
         var delivered = mined.TransferredQuantity;
+        // The hold has room here. A yield below one unit can round to nothing, and the laser then runs on without wear or a mining notice.
+        var produced = delivered > 0 || mined.WastedQuantity > 0;
+
         var remaining = asteroid.Quantity - mined.DepletedQuantity;
         ItemChanged? change = null;
         if (delivered > 0)
@@ -534,7 +537,7 @@ private sealed record ShipHoldRule(
             await spaceItems.ScheduleReplenishmentAsync(connection, transaction, asteroidId,
                 NextBeltReplenishmentMs(nowUnixMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), cancellationToken);
         MiningCrystalChange? crystalChange = null;
-        if (kind == MiningSource.Module && volatilityRoll is not null && snapshot.ChargeOf(miner) is { Quantity: > 0 } loaded)
+        if (produced && kind == MiningSource.Module && volatilityRoll is not null && snapshot.ChargeOf(miner) is { Quantity: > 0 } loaded)
         {
             await statics.EnsureTypesAsync([loaded.TypeId], cancellationToken);
             if (statics.Type(loaded.TypeId) is { } crystalType
@@ -548,7 +551,8 @@ private sealed record ShipHoldRule(
                     await prepareDogma(snapshot, cancellationToken);
                 }
                 var wear = await ApplyCrystalVolatilityAsync(connection, transaction, crystal, volatilityRoll(),
-                    snapshot.World.Get(crystal.Id, chanceId), crystalType.Attributes.GetValueOrDefault(damageId), cancellationToken);
+                    snapshot.World.Get(crystal.Id, chanceId) * crystalCycleEfficiency,
+                    crystalType.Attributes.GetValueOrDefault(damageId), cancellationToken);
                 var previous = CrystalDamageState.DamageOf(crystal);
                 if (wear.Broke || wear.Hit && wear.Damage > previous)
                 {
@@ -559,7 +563,7 @@ private sealed record ShipHoldRule(
         var reason = crystalChange is { BurnedOut: true } ? "CRYSTAL_BURNED_OUT" : "";
         await ledger.RecordAsync(connection, transaction,
             new WorkCycleRecord(minerId, cycleId, true, reason, remaining, delivered, remaining == 0, mined.DepletedQuantity), cancellationToken);
-        if (mined.TransferredQuantity > 0 || mined.WastedQuantity > 0)
+        if (produced)
         {
             var yieldKind = gas ? "gas" : MiningTargets.IsIce(statics, type) ? "ice" : "ore";
             if (moonField is { MoonExtractionId: > 0 }
@@ -581,7 +585,7 @@ private sealed record ShipHoldRule(
         await transaction.CommitAsync(cancellationToken);
         events.Wake();
         return new(true, reason, remaining, delivered, remaining == 0,
-            change is null ? null : new ShipChanged(change.After.Id, shipId, [], [], [change]), mined, yieldTypeId, mined.DepletedQuantity, crystalChange);
+            change is null ? null : new ShipChanged(change.After.Id, shipId, [], [], [change]), produced ? mined : null, yieldTypeId, mined.DepletedQuantity, crystalChange);
     }
 
     /// <summary>

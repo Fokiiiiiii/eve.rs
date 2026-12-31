@@ -1203,6 +1203,7 @@ public sealed record SimDroneWorkCycle(
 public sealed record SimModuleWorkCycle(
     ulong SessionId, long CharacterId, long ShipId, int SolarSystemId, long ModuleId, long TargetId, ulong CycleId, byte Command,
     double MiningAmountM3, double WasteVolumeMultiplier, double WasteProbability, double CritProbability, double CritQuantityMultiplier,
+    // This field carries the elapsed fraction for mining and the access difficulty bonus for salvage.
     double AccessDifficultyBonus, double WasteRoll, double RoundingRoll, double CritRoll,
     /// <summary>The ships a command burst reaches (<see cref="SimModuleWorkCommands.Burst"/> only; null or empty for every other command): the ships of the scene within reach.</summary>
     IReadOnlyList<long>? Recipients = null, int ChargeTypeId = 0) : SimMessage;

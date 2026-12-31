@@ -395,7 +395,8 @@ public sealed partial class SpaceContainers
                 nowUnixMs: _nowUnixMs(), naturalBelt: !MiningTargets.IsGasCloud(_statics, targetType) && targetSpace.MoonExtractionId == 0 &&
                     _space.BeltsOfSystem(cycle.SolarSystemId).Any(belt => belt.Id == targetSpace.LauncherId),
                 volatilityRoll: cycle.IsModule ? VolatilityRoll : null,
-                prepareDogma: cycle.IsModule ? (snapshot, ct) => _space.PrepareFlownShipDogmaAsync(session, snapshot, ct) : null);
+                prepareDogma: cycle.IsModule ? (snapshot, ct) => _space.PrepareFlownShipDogmaAsync(session, snapshot, ct) : null,
+                crystalCycleEfficiency: cycle.IsModule && cycle.AccessDifficultyBonus is > 0 and <= 1 ? cycle.AccessDifficultyBonus : 1);
             if (mined.Accepted && mined.Depleted)
             {
                 _placed.TryRemove(cycle.TargetId, out _);

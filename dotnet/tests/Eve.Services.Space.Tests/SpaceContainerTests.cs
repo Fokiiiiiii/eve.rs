@@ -1349,7 +1349,24 @@ public class SpaceContainerTests
         Assert.DoesNotContain(Events.Of(flying.Session), e => e.Name == "OnModuleAttributeChanges");
 
         rig.Now += 60_001;
-        var expired = cycle with { CycleId = 306 };
+        var shortCycle = cycle with { CycleId = 306, MiningAmountM3 = 5, AccessDifficultyBonus = 0.5 };
+        var shortResult = await WorkCycleHostTests.SettleAsync(rig, shortCycle);
+        Assert.True(shortResult.Accepted, shortResult.Reason);
+        Assert.Equal(0, CrystalDamageState.DamageOf((await rig.Items.GetAsync(crystal))!));
+        Assert.DoesNotContain(Events.Of(flying.Session), e => e.Name == "OnModuleAttributeChanges");
+
+        // Veldspar occupies 0.1 m³. A rounding roll of 0.5 rounds 0.025 m³ down to zero units.
+        rig.Containers.VolatilityRoll = () => 0;
+        var emptyCycle = shortCycle with { CycleId = 307, MiningAmountM3 = 0.025, AccessDifficultyBonus = 0.0025 };
+        var emptyResult = await WorkCycleHostTests.SettleAsync(rig, emptyCycle);
+        Assert.True(emptyResult.Accepted, emptyResult.Reason);
+        Assert.False(emptyResult.Complete);
+        Assert.Equal(850L, (await rig.Items.GetAsync(rock.Id))!.Quantity);
+        Assert.Equal(0, CrystalDamageState.DamageOf((await rig.Items.GetAsync(crystal))!));
+        Assert.DoesNotContain(Events.Of(flying.Session), e => e.Name is "OnOreMined" or "OnModuleAttributeChanges");
+
+        rig.Containers.VolatilityRoll = () => chance * 0.9;
+        var expired = cycle with { CycleId = 308, AccessDifficultyBonus = 1 };
         var unprotectedResult = await WorkCycleHostTests.SettleAsync(rig, expired);
         Assert.True(unprotectedResult.Accepted, unprotectedResult.Reason);
         Assert.Equal(damage, CrystalDamageState.DamageOf((await rig.Items.GetAsync(crystal))!));

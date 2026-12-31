@@ -292,12 +292,41 @@ public class TradingTests
         Assert.Equal(0,tooSmall.FilledQuantity);
         var trade=await r.Trading.PlaceAsync(r.Sell(seller,item,10,8),"sell");
         Assert.Equal(8,trade.FilledQuantity);
-        Assert.Equal(10088.80m,(await r.WalletStore.GetAsync(seller))!.Isk); // 80 less the 7.5% sales tax (6.00)
-        Assert.Equal(9780m,(await r.WalletStore.GetAsync(buyer))!.Isk); // already paid escrow
+        Assert.Equal(80m, trade.GrossAmount);
+        Assert.Equal(10_074m, (await r.WalletStore.GetAsync(seller))!.Isk);
+        Assert.Equal(9_796m, (await r.WalletStore.GetAsync(buyer))!.Isk);
+        Assert.Equal(24m, Assert.Single(await r.Book.OwnOrdersAsync(buyer, buyer, false)).Escrow);
+        Assert.Equal(16m, Assert.Single(await r.Wallets.JournalAsync(buyer), entry =>
+            entry.RefTypeId == 42 && entry.Amount > 0).Amount);
         var last=await r.Trading.PlaceAsync(r.Sell(seller,item,10,2),"last");
         Assert.Equal(2,last.FilledQuantity); // remainder smaller than the original minimum may fill in full
+        await r.Reopen().PlaceAsync(r.Sell(seller, item, 10, 2), "last");
+        Assert.Equal(9_800m, (await r.WalletStore.GetAsync(buyer))!.Isk);
         Assert.Empty((await r.Book.BookAsync(r.Station.RegionId,34,r.Now)).Bids);
         Assert.Equal(10,(await r.Items.InLocationAsync(r.Station.Id,buyer)).Sum(i => i.Quantity));
+        Assert.Empty(await r.Reconciliation.RunAsync());
+    }
+
+    [PgFact]
+    public async Task Repricing_an_ask_refunds_the_difference_to_the_resting_bid_wallet()
+    {
+        await using var r = await TradeRig.Create();
+        var buyer = await r.Actor();
+        var seller = await r.Actor();
+        var stock = await r.Stock(seller, 4);
+        await r.Trading.PlaceAsync(r.Buy(buyer, 12m, 10, 90), "resting-bid");
+        var ask = await r.Trading.PlaceAsync(r.Sell(seller, stock, 15m, 4, 90), "resting-ask");
+        var heldBalance = (await r.WalletStore.GetAsync(buyer))!.Isk;
+        r.Now += MarketRules.ModificationDelayMs;
+
+        var sale = await r.Trading.ModifyAsync(seller, ask.OrderId!.Value, 10m, "reprice-ask");
+
+        Assert.Equal(4, sale.FilledQuantity);
+        Assert.Equal(40m, sale.GrossAmount);
+        Assert.Equal(heldBalance + 8m, (await r.WalletStore.GetAsync(buyer))!.Isk);
+        Assert.Contains(new WalletAccount(buyer), sale.ChangedWallets);
+        Assert.Equal(72m, Assert.Single(await r.Book.OwnOrdersAsync(buyer, buyer, false)).Escrow);
+        Assert.Empty(await r.Reconciliation.RunAsync());
     }
 
     [PgFact]

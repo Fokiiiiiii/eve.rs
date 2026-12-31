@@ -161,6 +161,10 @@ public sealed partial class HostServerTests
                 new PyInt(created.ContractId), new PyInt(11000), PyBool.False));
             Assert.Equal(new[] { ("OnContractCreated", "100") }, await ReadNotificationsAsync());
             Assert.Equal(11000m, (await readModel.GetMyContractEscrowAsync(previousBidderId, 0, default)).IskEscrow);
+            var lowBid = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
+                writer.PlaceBidAsync(created.ContractId, winnerId, 201, 0, false, 1000, 11999, default).AsTask());
+            Assert.Equal("ConBidTooLow", lowBid.Message);
+            Assert.Equal(("minimum", new PyLong(12000)), Assert.Single(lowBid.Values));
             var bidEntries = (await wallets.JournalForAccountAsync(previousBidderId, 1000))
                 .Where(entry => entry.ReferenceId == created.ContractId).OrderBy(entry => entry.Amount);
             Assert.Equal(new[] { (63, -10000m), (63, -1000m) }, bidEntries.Select(entry => (entry.RefTypeId, entry.Amount)));

@@ -146,7 +146,8 @@ public static class ReprocessingRules
                 var client = Math.Max(0, FloorUnits(quantity * efficiency));
                 var unrecoverable = Math.Max(0, quantity - client);
                 var price = prices.TryGetValue(material.TypeId, out var value) ? value : 0;
-                var iskCost = Round2(price * client * taxRate);
+                // Reprocessing.util first computes the station's share in mineral units.
+                var iskCost = Round2(price * (client * taxRate));
                 total += iskCost;
                 recoverables.Add(new Recoverable(material.TypeId, client, unrecoverable, iskCost));
             }

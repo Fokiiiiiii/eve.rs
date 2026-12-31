@@ -1,4 +1,3 @@
-using Eve.Marshal;
 using Eve.Space;
 
 namespace Eve.Services.Space.Tests;
@@ -43,17 +42,6 @@ public class CompressionHostTests
         await transaction.CommitAsync();
         return (await rig.Items.GetAsync(id))!;
     }
-
-    private static string NoticeOf(MachoWrappedException error)
-    {
-        var arguments = ((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items;
-        Assert.Equal("CustomNotify", ((PyStr)arguments[0]).Value);
-        var values = ((PyDict)arguments[1]).Entries.ToDictionary(e => ((PyStr)e.Key).Value, e => e.Value);
-        return ((PyStr)values["notify"]).Value;
-    }
-
-    private static async Task<string> RefusedAsync(Rig rig, Pilot pilot, Eve.Inventory.Item item, long facilityShipId) =>
-        NoticeOf(await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Containers.CompressInSpaceAsync(pilot.Session, item, facilityShipId, CancellationToken.None)));
 
     private static async Task<double> RadiusAsync(Rig rig, Pilot pilot) =>
         (await rig.Ships.LoadAsync(pilot.Character.CharacterId, CancellationToken.None))!.World.Get(pilot.ShipId, Radius);
@@ -121,6 +109,7 @@ public class CompressionHostTests
         Events.Of(pilot.Session);
 
         var made = await rig.Containers.CompressInSpaceAsync(pilot.Session, ore, pilot.ShipId, CancellationToken.None);
+        Assert.NotNull(made);
 
         // the units stay and each one is a hundredth of the volume (the SDE: Veldspar 0.1 m3, Compressed Veldspar 0.001 m3): a new stack replaces the old one
         Assert.Equal(ore.Id, made.SourceItemId);
@@ -141,6 +130,7 @@ public class CompressionHostTests
         var ore = await HoldAsync(rig, pilot, Veldspar, 300);
 
         var made = await rig.Containers.CompressInSpaceAsync(pilot.Session, ore, pilot.ShipId, CancellationToken.None);
+        Assert.NotNull(made);
 
         Assert.Equal(held.Id, made.OutputItemId);
         Assert.Equal(300, made.OutputQuantity);
@@ -155,7 +145,7 @@ public class CompressionHostTests
         var pilot = await CompressorAsync(rig, MediumOreCompressor, run: false);
         var ore = await HoldAsync(rig, pilot, Veldspar, 100);
 
-        Assert.Equal(SpaceContainers.CompressNoFacilityNotice, await RefusedAsync(rig, pilot, ore, pilot.ShipId));
+        Assert.Null(await rig.Containers.CompressInSpaceAsync(pilot.Session, ore, pilot.ShipId, CancellationToken.None));
         Assert.NotNull(await rig.Items.GetAsync(ore.Id));
         Assert.Equal(Veldspar, (await rig.Items.GetAsync(ore.Id))!.TypeId);
     }
@@ -168,8 +158,8 @@ public class CompressionHostTests
         var ice = await HoldAsync(rig, pilot, ClearIcicle, 1);
         var minerals = await HoldAsync(rig, pilot, Tritanium, 100);
 
-        Assert.Equal(SpaceContainers.CompressWrongKindNotice, await RefusedAsync(rig, pilot, ice, pilot.ShipId));
-        Assert.Equal(SpaceContainers.CompressNotCompressibleNotice, await RefusedAsync(rig, pilot, minerals, pilot.ShipId));
+        Assert.Null(await rig.Containers.CompressInSpaceAsync(pilot.Session, ice, pilot.ShipId, CancellationToken.None));
+        Assert.Null(await rig.Containers.CompressInSpaceAsync(pilot.Session, minerals, pilot.ShipId, CancellationToken.None));
         Assert.Equal(ClearIcicle, (await rig.Items.GetAsync(ice.Id))!.TypeId);
         Assert.Equal(Tritanium, (await rig.Items.GetAsync(minerals.Id))!.TypeId);
     }
@@ -183,9 +173,10 @@ public class CompressionHostTests
         var ore = await HoldAsync(rig, pilot, Veldspar, 100);
 
         var made = await rig.Containers.CompressInSpaceAsync(pilot.Session, gas, pilot.ShipId, CancellationToken.None);
+        Assert.NotNull(made);
 
         Assert.Equal((FulleriteC28, CompressedFulleriteC28, 10L), (made.SourceTypeId, made.OutputTypeId, made.OutputQuantity));
-        Assert.Equal(SpaceContainers.CompressWrongKindNotice, await RefusedAsync(rig, pilot, ore, pilot.ShipId));
+        Assert.Null(await rig.Containers.CompressInSpaceAsync(pilot.Session, ore, pilot.ShipId, CancellationToken.None));
     }
 
     [PgFact]
@@ -198,6 +189,7 @@ public class CompressionHostTests
         await PlaceInOneFleetAsync(rig, facility, miner, surfaceMetres: 40_000);
 
         var made = await rig.Containers.CompressInSpaceAsync(miner.Session, ore, facility.ShipId, CancellationToken.None);
+        Assert.NotNull(made);
 
         Assert.Equal((CompressedVeldspar, 500L), (made.OutputTypeId, made.OutputQuantity));
         var output = (await rig.Items.GetAsync(made.OutputItemId))!;
@@ -213,9 +205,9 @@ public class CompressionHostTests
         var miner = await MinerAsync(rig);
         var ore = await HoldAsync(rig, miner, Veldspar, 500);
         var reach = (await rig.Space.CompressionFacilityOfAsync(facility.ShipId, CancellationToken.None))!.TypeLists[334];
-        await PlaceInOneFleetAsync(rig, facility, miner, surfaceMetres: reach + 500);
+        await PlaceInOneFleetAsync(rig, facility, miner, surfaceMetres: reach + 0.5);
 
-        Assert.Equal(SpaceContainers.CompressOutOfRangeNotice, await RefusedAsync(rig, miner, ore, facility.ShipId));
+        Assert.Null(await rig.Containers.CompressInSpaceAsync(miner.Session, ore, facility.ShipId, CancellationToken.None));
         Assert.Equal(Veldspar, (await rig.Items.GetAsync(ore.Id))!.TypeId);
     }
 
@@ -229,7 +221,7 @@ public class CompressionHostTests
         await PlaceInOneFleetAsync(rig, facility, outsider, surfaceMetres: 1_000);
         rig.Space.FleetIdOfAsync = (character, _) => Task.FromResult<long?>(character == facility.Character.CharacterId ? 900 : null);
 
-        Assert.Equal(SpaceContainers.CompressNotInFleetNotice, await RefusedAsync(rig, outsider, ore, facility.ShipId));
+        Assert.Null(await rig.Containers.CompressInSpaceAsync(outsider.Session, ore, facility.ShipId, CancellationToken.None));
         Assert.Equal(Veldspar, (await rig.Items.GetAsync(ore.Id))!.TypeId);
     }
 
@@ -243,9 +235,7 @@ public class CompressionHostTests
         await PlaceInOneFleetAsync(rig, facility, miner, surfaceMetres: 1_000);
 
         // the fleet member names the compressor pilot's own stack: it is not in the miner's ship
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Containers.CompressInSpaceAsync(miner.Session, theirs, facility.ShipId, CancellationToken.None));
-
-        Assert.Equal(SpaceContainers.CompressFailedNotice, NoticeOf(error));
+        Assert.Null(await rig.Containers.CompressInSpaceAsync(miner.Session, theirs, facility.ShipId, CancellationToken.None));
         Assert.Equal(Veldspar, (await rig.Items.GetAsync(theirs.Id))!.TypeId);
     }
 }

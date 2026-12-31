@@ -105,6 +105,14 @@ V24 `marketutil/brokerFee.py:43-60` calculates a new order's broker fee from its
 
 This intentionally differs from EveJS `src/server/src/services/market/marketProxyService.js:6033-6042,6050-6080,6393`: its buy and sell paths waive the initial broker fee after any volume matches, even when the remainder is posted. eve.rs charges for that posted remainder because it is the portion that actually becomes a market order. The client quote remains a pre-match estimate based on the entered quantity. `PlaceMultiSellOrder` also uses the same Host settlement path through `MarketProxyService.cs:526-536`.
 
+## Economy settlement edge cases
+
+- **Market repricing.** A sell order that crosses a player bid can return the price difference to that bid's wallet. The repricing transaction locks that wallet with the other affected accounts and includes it in the committed balance announcements. Sources: EveJS `marketProxyService.js:5427-5447,5710-5715` and client `walletSvc.OnAccountChange` (`walletSvc.py:81-89`).
+- **Auction bid errors.** `ConBidTooLow` carries the minimum calculated from the current auction state. The client passes its arguments to the dialog and reloads the contract (`contracts.py:575-581,607-611`), and EveJS sends the `minimum` argument (`contractProxyService.js:896-905`).
+- **Reprocessing tax.** The fixed-material quote computes the station's share of the recovered units before multiplying by adjusted price, then rounds the charge to cents (`reprocessing/util.py:68-79`). SDE build 3396210 supplies the portion, yield, skill bonus and station rate.
+- **Mining with zero yield.** A cycle that rounds to zero output and zero waste causes no crystal wear and no mining notice. The miner keeps running while the hold has room; EveJS reports a full hold and stops it. Sources: client `mining/__init__.py:60-76` and EveJS `miningRuntime.js:992-995,1175`.
+- **Direct trade ISK.** `OfferMoney` and `MakeOffer` retain the cents represented by the client's two-decimal amount (`pvptradewnd.py:94-108,141-163`, EveJS `tradeMgrService.js:2352,2384-2392`).
+
 ## Training speed and remap attributes
 
 EveJS scales the learning attributes it sends to the client by the configured training speed (`services/skills/skillMgrService.js:314,325,421`). The neural remap window uses the same attributes, subtracts implant and booster bonuses, and clamps the resulting base points (`attributes.py:74-105`). eve.rs returns the pilot's effective attributes at any configured speed so that the base allocation stays correct. The Host still uses the speed multiplier for skill points and queue completion times. Client estimates calculated locally from the attributes cannot account for a custom multiplier.
@@ -404,7 +412,7 @@ V24.01 `eve/devtools/script/svc_slash.py:1309,1316-1337` passes the successful `
 
 ## Direct trade input bounds (2026-10-20)
 
-The V24.01 trade window builds a two-pilot money manifest and a set of offered item rows, then calls the bound `trademgr` methods. EveJS 261018.1 accepts those same list and amount shapes without a count bound. eve.rs preserves the normal client calls while limiting `MultiAdd` and `MakeOffer` item collections to 256 entries, rejecting nonpositive item IDs, and refusing non-finite or out-of-range ISK values with `CustomNotify`. This affects malformed or oversized calls only. `TradeMgrRpcTests` covers the count, identifier, and amount refusals; graphical-client acceptance is open.
+The trade inventory sends every selected item ID from the source inventory to `MultiAdd` (`eve/client/script/environment/invControllers.py:531-560,1673-1691`). The trade window then sends the union of both pilots' items to `MakeOffer` (`eve/client/script/ui/station/pvptrade/pvptradewnd.py:92-108`). EveJS handles the whole selection (`server/src/services/trade/tradeMgrService.js:2310-2340`). eve.rs follows both client paths, validates the selected items before staging them, and rejects nonpositive IDs and non-finite or out-of-range ISK values. Regression tests cover selections and manifests with more than 256 items.
 
 ## Wallet RPC work budget (2026-10-20)
 
@@ -734,8 +742,7 @@ Protocol 25 (ADR 0013, epoch 25). The strike is the simulation's area action for
 - **Yield of a cloud.** The SDE material of the cloud (`typeMaterials`), else the compressed gas it is named for (`Compressed <name>`, group Compressed Gas).
 - **Quantity of a rock and of a cloud.** A belt rock starts with 15,000 m³ of ore (converted to units using the SDE); a cloud starts with 1,000 units. EveJS estimates a rock's quantity from its radius and a template
   (`miningRuntimeState.js`, `estimateOriginalQuantity`). The source of per-belt contents is decision D8.
-- **Crystal volatility is rolled by the host.** EveJS rolls it in the process (`applyCrystalVolatility`). The simulation does not carry the roll, so no wire field
-  is added for it. The host draws it with `SpaceContainers.VolatilityRoll`.
+- **Crystal volatility is rolled by the host.** The simulation sends the elapsed share of a mining cycle, and the host scales the crystal's dogma-adjusted wear chance by that share. Retries carry the same share. EveJS applies this multiplier in `server/src/services/mining/miningRuntime.js:806-819` and `server/src/services/dogma/crystalDurability.js:12-19`.
 - **Crystal damage** is persisted as the crystal item's custom info and served by inventory reads from module state; the client reads the updated item state. EveJS also emits `notifyMiningChargeDamageChange`. A crystal at full
   damage is removed (`applyCrystalVolatility`).
 - **Crystal consumption.** None per cycle, as in EveJS (`executeMiningCycle` takes no charge per cycle).
@@ -2795,8 +2802,8 @@ answer readers), `agentMgrService.js:381-397` (the decline YesNo: five arguments
 ## In-space compression (ST-C)
 
 - **Compression is a ship module, not a structure.** The compressor is group 4174 (industrialItemCompression, category 7, ship module) in the pinned SDE (build 3396210). The EVE University wiki (Compression) describes it as a ship module that makes its ship a facility for its fleet. EveJS agrees: server/src/services/mining/miningIndustry.js:811-870 takes the facility to be a ship with compression type lists in the same fleet. The earlier refusal text (needs a compressor structure, phase 3) was wrong and is removed. Tests: CompressionHostTests, OperationalRpcServiceTests. Status: decided.
-- **Refusals are named.** EveJS server/src/services/mining/inSpaceCompressionMgrService.js:36-72 answers null on every refusal. The port answers a named CustomNotify for each refusal (not in space, no facility, not in fleet, out of range, wrong kind, not compressible), because a silent None looks like success to the client (itemcompression/client/itemCompression.py). Status: tolerated. The client-side display of the notice is not checked (no graphical run).
-- **Range is the surface distance, measured by the host.** EveJS compares entity positions in its scene. The port takes the simulation positions of both ships, subtracts both radii, and allows one metre for positions that move between the client check and the host. The reach is the compressor maxRange after dogma (SDE attribute 54), capped at the client 250 000 m facility range. Status: decided.
+- **Failed attempts.** The RPC returns `None` when compression cannot proceed, as in EveJS (`server/src/services/mining/inSpaceCompressionMgrService.js:36-61`). `itemcompression/client/itemCompression.py:8-15` maps that result to `False`, and `itemcompression/client/ui/compress_in_space_controller.py:49-66` displays `UI/Compression/FailureToCompressSome` or `UI/Compression/FailureToCompressAny` after processing the batch.
+- **Range.** The server compares the ships' surface distance with the matching compressor's dogma-adjusted `maxRange` (SDE attribute 54), capped at the client facility limit of 250,000 m. The client accepts the activation range itself (`itemcompression/client/inSpaceCompression.py:28-47`), and EveJS rejects distances above the range (`server/src/services/mining/miningIndustry.js:877-898`).
 ## Structure timeline (ST-0)
 
 The record owner and the timeline of Upwell structures (`dotnet/src/Eve.Structures`). Stats come from the SDE, mechanics from the EVE University wiki

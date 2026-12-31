@@ -999,7 +999,7 @@ public sealed partial class PersistenceContractWriteModel(
         if (buyoutPrice > 0) nextBid = Math.Min(nextBid, buyoutPrice);
         var minimum = Math.Max(startingPrice, nextBid);
         if (amount < minimum || buyoutPrice > 0 && amount > buyoutPrice)
-            throw new ContractUserErrorException("ConBidTooLow");
+            throw new ContractUserErrorException("ConBidTooLow", ("minimum", new Eve.Marshal.PyLong((long)minimum)));
         var isBuyout = buyoutPrice > 0 && amount == buyoutPrice;
         var issuerOwner = isCorporationIssued ? issuerCorporationId : issuerId;
         var bidderWallet = new WalletAccount(bidderId, bidForCorporation ? bidderWalletKey : 1000);

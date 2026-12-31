@@ -835,7 +835,7 @@ impl Scene {
             return out;
         };
         if let Some(burst) = effect.command_burst(charged_this_cycle) {
-            out.extend(self.park_work_cycle(session, effect.module_id, burst, now));
+            out.extend(self.park_work_cycle(session, effect.module_id, burst, now, 1.0));
             return out;
         }
         let stop_without_charge =
@@ -1385,21 +1385,7 @@ impl Scene {
             .clamp(0.0, 1.0);
         let short =
             match run.effect.action.as_ref().and_then(|action| action.with_charges(run.charged_this_cycle)) {
-                Some(Action::Mining {
-                    family,
-                    mining_amount_m3,
-                    waste_multiplier,
-                    waste_probability,
-                    crit_probability,
-                    crit_multiplier,
-                }) if *family != MiningFamily::Ice => Some(Action::Mining {
-                    family: *family,
-                    mining_amount_m3: mining_amount_m3 * efficiency,
-                    waste_multiplier: *waste_multiplier,
-                    waste_probability: *waste_probability,
-                    crit_probability: *crit_probability,
-                    crit_multiplier: *crit_multiplier,
-                }),
+                Some(work @ Action::Mining { family, .. }) if *family != MiningFamily::Ice => Some(work.clone()),
                 _ => None,
             };
         let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
@@ -1407,7 +1393,7 @@ impl Scene {
             Some(work) if efficiency > 0.0 => {
                 pilot.modules.running[index].stopping = true;
                 let mut out = vec![Out::Accepted { session, command: CODE, at: now }];
-                out.extend(self.park_work_cycle(session, module_id, &work, now));
+                out.extend(self.park_work_cycle(session, module_id, &work, now, efficiency));
                 out
             }
             // nothing was mined yet: the effect stops at once, with no cycle to pay for

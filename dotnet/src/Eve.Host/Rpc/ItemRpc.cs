@@ -59,7 +59,7 @@ internal sealed partial class CharacterServicesComposition
                     if (spaceContainers is null)
                         throw new InvalidOperationException("The in-space compression provider is missing.");
                     var made = await spaceContainers.CompressInSpaceAsync(call.Session, item, facilityBallId, cancellationToken);
-                    return new Eve.Host.SpaceCompressionResult(
+                    return made is null ? null : new Eve.Host.SpaceCompressionResult(
                         made.SourceItemId, made.SourceTypeId, made.SourceQuantity, made.OutputItemId, made.OutputTypeId, made.OutputQuantity);
                 }),
             .. Eve.Services.Core.SovFwService.Create(

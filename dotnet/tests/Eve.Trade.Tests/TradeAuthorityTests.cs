@@ -386,6 +386,22 @@ public sealed class TradeAuthorityTests
         Assert.Null(await rig.Trades.OpenViewForAsync(Bob));
     }
     [PgFact]
+    public async Task MultiAdd_stages_every_stack_in_a_selection_of_257_items()
+    {
+        await using var rig = await RigWithTwoPilotsAsync();
+        var view = await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142);
+        var selected = new List<long>();
+        for (var i = 0; i < 257; i++)
+            selected.Add(await rig.CreateItemAsync(Alice, TradeRig.Station, TradeRig.Hangar));
+
+        await rig.Trades.StageManyAsync(view.TradeId, Alice, selected, TradeRig.Station, 0);
+
+        var persisted = (await rig.Trades.ViewAsync(view.TradeId))!.Items;
+        Assert.Equal(selected.Order(), persisted.Select(item => item.Id).Order());
+        Assert.All(persisted, item => Assert.Equal(view.TradeId, item.LocationId));
+    }
+
+    [PgFact]
     public async Task MultiAdd_validates_the_whole_batch_before_moving_any_item()
     {
         await using var rig = await RigWithTwoPilotsAsync();

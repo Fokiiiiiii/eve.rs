@@ -462,6 +462,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             var sellerContext = request.Buying && !maker.Row.IsNpc ? await Context(c,tx,seller,makerStation,token) : context;
             var tax = request.Buying && maker.Row.IsNpc ? 0m : MarketRules.ToWalletAmount(MarketRules.SalesTax(sellerContext,(double)plan.GrossAmount));
             var key = $"market:{Schema}:{operationKey}:fill:{index}";
+            var makerEscrowDelta = !request.Buying && !maker.Row.IsNpc ? checked(maker.Row.Price * plan.Quantity) : 0m;
             if (request.Buying)
             {
                 if (maker.Row.IsNpc)
@@ -477,11 +478,15 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             else
             {
                 var makerEscrowRemaining=makerEscrow[maker.Row.Id];
-                if (!request.Buying && !maker.Row.IsNpc && makerEscrowRemaining != checked(maker.Row.Price*makerVolume))
+                if (!maker.Row.IsNpc && makerEscrowRemaining != checked(maker.Row.Price*makerVolume))
                     throw new MarketError("MARKET_ESCROW_INCONSISTENT");
                 await Adjust(c,tx,account,plan.GrossAmount,maker.Row.IsNpc ? makerStation.OwnerId : buyerAccount.OwnerId,2,"Market sale",time,key+":sale",destination.Id,token);
             }
             if (tax>0) await Adjust(c,tx,sellerAccount,-tax,destination.OwnerId,54,"Market transaction tax",time,key+":tax",destination.Id,token);
+            var improvement = makerEscrowDelta - plan.GrossAmount;
+            if (improvement > 0)
+                await Adjust(c,tx,buyerAccount,improvement,makerStation.OwnerId,42,"Market price improvement refund",time,
+                    key+":improvement",makerStation.Id,token);
             Item moved;
             if (request.Buying && maker.Row.IsNpc)
             {
@@ -503,7 +508,6 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             }
             if (request.Buying || !maker.Row.IsNpc) delivered.Add(moved.Id);
             var remainingMaker = makerVolume-plan.Quantity;
-            var makerEscrowDelta=!request.Buying && !maker.Row.IsNpc ? plan.GrossAmount : 0m;
             await using (var update = Command(c,tx,$"""
                 UPDATE {Schema}.orders SET vol_remaining=vol_remaining-$2,
                     state=CASE WHEN vol_remaining-$2=0 AND NOT is_npc THEN 1 ELSE state END,
@@ -520,7 +524,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
                     station_id,region_id,quantity,price,gross,tax,time_ms,operation_key,fill_index)
                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
                 """,maker.Row.Id,request.TypeId,buyer,seller,buyerAccount.OwnerId,sellerAccount.OwnerId,buyerAccount.AccountKey,sellerAccount.AccountKey,
-                destination.Id,station.RegionId,plan.Quantity,maker.Row.Price,plan.GrossAmount,tax,time,operationKey,index))
+                destination.Id,station.RegionId,plan.Quantity,plan.Price,plan.GrossAmount,tax,time,operationKey,index))
                 await history.ExecuteNonQueryAsync(token);
             filled += plan.Quantity; grossTotal += plan.GrossAmount; index++;
         }
@@ -722,9 +726,9 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                 await wallets.EnsureAsync(c,tx,recipient.OwnerId,token);
                 changedWallets.Add(recipient);
             }
-            if (order.Row.Bid)
-                foreach (var maker in fills.Where(fill=>!fill.Order.IsNpc))
-                    changedWallets.Add(byId[maker.Order.Id].Wallet);
+            foreach (var fill in fills)
+                if (!fill.Order.IsNpc && (order.Row.Bid || fill.Order.Price > fill.Price))
+                    changedWallets.Add(byId[fill.Order.Id].Wallet);
             await wallets.LockBalancesAsync(c,tx,changedWallets.OrderBy(wallet=>wallet.OwnerId).ThenBy(wallet=>wallet.AccountKey).ToArray(),token);
             Item? ownSellItem=null;
             if (!order.Row.Bid)
@@ -781,6 +785,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                     ? 0m
                     : MarketRules.ToWalletAmount(MarketRules.SalesTax(sellerContext,(double)plan.GrossAmount));
                 var key=$"market:{Schema}:{operationKey}:fill:{index}";
+                var makerEscrowDelta = !order.Row.Bid && !maker.Row.IsNpc ? checked(maker.Row.Price * plan.Quantity) : 0m;
 
                 if (order.Row.Bid)
                 {
@@ -823,6 +828,10 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                     if (tax>0)
                         await Adjust(c,tx,order.Wallet,-tax,destination.OwnerId,54,"Market transaction tax",time,
                             key+":tax",destination.Id,token);
+                    var improvement = makerEscrowDelta - plan.GrossAmount;
+                    if (improvement > 0)
+                        await Adjust(c,tx,buyerAccount,improvement,makerStation.OwnerId,42,"Market price improvement refund",time,
+                            key+":improvement",makerStation.Id,token);
 
                     var source=order.ItemId is { } ownItemId ? await items.LockAndGetAsync(c,tx,ownItemId,token) : null;
                     if (source is null || source.TypeId != order.Row.TypeId || source.OwnerId != order.SourceOwner ||
@@ -834,7 +843,6 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                 }
 
                 var remainingMaker=makerVolume-plan.Quantity;
-                var makerEscrowDelta=!order.Row.Bid && !maker.Row.IsNpc ? plan.GrossAmount : 0m;
                 await using (var update=Command(c,tx,$"""
                     UPDATE {Schema}.orders SET vol_remaining=vol_remaining-$2,
                         state=CASE WHEN vol_remaining-$2=0 AND NOT is_npc THEN 1 ELSE state END,
@@ -850,7 +858,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                         station_id,region_id,quantity,price,gross,tax,time_ms,operation_key,fill_index)
                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
                     """,maker.Row.Id,order.Row.TypeId,buyer,seller,buyerAccount.OwnerId,sellerAccount.OwnerId,buyerAccount.AccountKey,sellerAccount.AccountKey,
-                    destination.Id,station.RegionId,plan.Quantity,maker.Row.Price,plan.GrossAmount,tax,time,operationKey,index))
+                    destination.Id,station.RegionId,plan.Quantity,plan.Price,plan.GrossAmount,tax,time,operationKey,index))
                     await history.ExecuteNonQueryAsync(token);
                 remaining-=plan.Quantity;
                 filled+=plan.Quantity;

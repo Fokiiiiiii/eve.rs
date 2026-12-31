@@ -17,7 +17,6 @@ namespace Eve.Services.Station;
 public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAuthority? trades = null, ItemTypeCatalog? types = null, Func<long>? nowUnixMs = null) : IBoundObjectReleaseHandler
 {
     private const string MonikerName = "carbon.common.script.net.moniker.Moniker";
-    internal const int MaxTradeBulkItems = 256;
     /// <summary>The client's typeTradeSession: it knows by this type that an item lies in a trade (menucheckers/itemCheckers.py, IsInTradeSession).</summary>
     private const int TradeSessionTypeId = 53;
     private const int TradeSessionGroupId = 95;
@@ -571,13 +570,8 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
 
     private static PyValue Kwarg(PyValue kwargs, string name) => FieldOf(kwargs, name);
 
-    internal static List<long> ItemIdsOf(PyValue value)
-    {
-        var requested = ArgsOf(value).Take(MaxTradeBulkItems + 1).ToArray();
-        if (requested.Length > MaxTradeBulkItems)
-            throw Notify("The trade item list exceeds the limit.");
-        return ReadItemIds(requested).Distinct().ToList();
-    }
+    internal static List<long> ItemIdsOf(PyValue value) =>
+        ReadItemIds(ArgsOf(value)).Distinct().ToList();
 
     private static IEnumerable<long> ReadItemIds(IEnumerable<PyValue> requested)
     {
@@ -590,23 +584,14 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         }
     }
 
-    private static decimal AmountOf(PyValue value)
+    private static decimal AmountOf(PyValue value) => value switch
     {
-        try
-        {
-            return value switch
-            {
-                PyInt number => number.Value,
-                PyLong number => number.Value,
-                PyReal real when double.IsFinite(real.Value) => checked((decimal)real.Value),
-                _ => throw Notify("The trade amount is invalid."),
-            };
-        }
-        catch (OverflowException)
-        {
-            throw Notify("The trade amount is outside the supported range.");
-        }
-    }
+        PyInt number => number.Value,
+        PyLong number => number.Value,
+        PyReal real when Py.TryDecimal(real.Value, out var amount) => amount,
+        PyReal real when double.IsFinite(real.Value) => throw Notify("The trade amount is outside the supported range."),
+        _ => throw Notify("The trade amount is invalid."),
+    };
 
     private static long? IdOf(PyValue value) => value switch
     {

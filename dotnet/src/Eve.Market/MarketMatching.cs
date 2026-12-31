@@ -3,7 +3,10 @@ namespace Eve.Market;
 /// <summary>The public order-book facts. Private wallet and item custody are separate persistence facts.</summary>
 public sealed record MarketOrder(long Id,int TypeId,bool Bid,decimal Price,long VolumeRemaining,long VolumeEntered,
     long MinimumVolume,int Range,MarketLocation Location,long IssuedMs,int Duration,bool IsNpc = false);
-public sealed record MarketFillPlan(MarketOrder Order,long Quantity,decimal GrossAmount);
+public sealed record MarketFillPlan(MarketOrder Order,long Quantity,decimal Price)
+{
+    public decimal GrossAmount => checked(Price * Quantity);
+}
 
 /// <summary>
 /// The fill walk over one book (M7). Candidates are offered one at a time in book order (price, then issue time, then id), so a caller can
@@ -54,7 +57,8 @@ public sealed class MarketFillWalk
         var take = Math.Min(Remaining,order.VolumeRemaining);
         if (!_buying && take < order.MinimumVolume &&
             !(order.VolumeRemaining < order.MinimumVolume && take == order.VolumeRemaining)) return;
-        _fills.Add(new(order,take,checked(order.Price*take)));
+        var price = _buying || order.IsNpc ? order.Price : _priceLimit;
+        _fills.Add(new(order,take,price));
         Remaining -= take;
     }
 }

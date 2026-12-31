@@ -989,6 +989,8 @@ pub(crate) struct Pilot {
     pub(crate) no_jump_until: i64,
     /// Until when the ship cannot warp: the residual of a transport field on a capital ship (`Action::Field::warp_block_ms`, protocol 29).
     pub(crate) warp_blocked_until: i64,
+    /// A jump field's residual scramble blocks both warp and subsequent micro jumps.
+    pub(crate) post_jump_scramble_until: i64,
     pub(crate) mobile_jump: Option<(i64, i64)>,
     /// The Host's current Crimewatch flag expiry, in FILETIME ticks.
     pub(crate) crimewatch_flag_expires_at: Option<i64>,
@@ -1045,6 +1047,7 @@ impl Pilot {
             disrupted_until: 0,
             no_jump_until: 0,
             warp_blocked_until: 0,
+            post_jump_scramble_until: 0,
             mobile_jump: None,
             crimewatch_flag_expires_at: None,
             crimewatch_flag_is_criminal: false,
@@ -1066,6 +1069,10 @@ impl Pilot {
             out.extend(module.tell_heat_source(session, false));
         }
         out
+    }
+
+    pub(crate) fn micro_jump_scrambled(&self, now: i64) -> bool {
+        self.incoming.mwd_blocked() || self.post_jump_scramble_until > now
     }
 
     pub(crate) fn effective_cloak(&self) -> crate::visibility::CloakState {

@@ -294,11 +294,15 @@ public sealed partial class SpaceSessions
         return beyond <= 0 ? 1 : beyond > falloff ? 0 : Math.Pow(0.5, Math.Pow(beyond / falloff, 2));
     }
 
-    internal static HomefrontChange DecodeObjectiveChange(ReadOnlyMemory<byte> args)
+    internal static HomefrontChange DecodeObjectiveChange(ReadOnlyMemory<byte> args) => DecodeObjectiveChange(args, out _);
+
+    private static HomefrontChange DecodeObjectiveChange(ReadOnlyMemory<byte> args, out long pocketId)
     {
         if (MarshalCodec.Decode(args) is not PyTuple
-            { Items: [PyInt system, var item, var source, PyReal amount, var at, PyReal damage, PyReal armor, PyReal shield] })
+            { Items: [PyInt system, var item, var source, PyReal amount, var at, PyReal damage, PyReal armor, PyReal shield, ..] } tuple
+            || tuple.Items.Count > 9)
             throw new InvalidDataException("Invalid Homefront objective notification.");
+        pocketId = tuple.Items.Count == 9 ? ReadEffectInteger(tuple.Items[8]) : 0;
         return new HomefrontChange((int)system.Value, ReadEffectInteger(item), ReadEffectInteger(source), amount.Value,
             ReadEffectInteger(at), new SimCondition(damage.Value, armor.Value, shield.Value, 1));
     }
@@ -318,6 +322,11 @@ public sealed partial class SpaceSessions
                 return;
             change = change with { RepairInstanceId = instanceId };
         }
+        QueueObjectiveChange(HomefrontChange.Topic, change, $"ship:{change.ItemId}");
+    }
+
+    private void QueueObjectiveChange(string topic, object payload, string key)
+    {
         if (Events is not { } bus)
             return;
 
@@ -332,7 +341,7 @@ public sealed partial class SpaceSessions
                 try
                 {
                     await previous;
-                    await bus.PublishAsync(HomefrontChange.Topic, change, $"ship:{change.ItemId}");
+                    await bus.PublishAsync(topic, payload, key);
                 }
                 finally
                 {

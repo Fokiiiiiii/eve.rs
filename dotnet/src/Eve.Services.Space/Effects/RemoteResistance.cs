@@ -46,6 +46,17 @@ public static class RemoteResistance
     public static double MultiplierOf(int attributeId, IReadOnlyDictionary<int, double> targetAttributes) =>
         attributeId <= 0 || !targetAttributes.TryGetValue(attributeId, out var value) || !double.IsFinite(value) ? 1 : Math.Clamp(value, 0, 1);
 
+    internal static SimAction? Apply(SimAction? action, double multiplier) => multiplier >= 1 ? action : action switch
+    {
+        SimAction.Remote remote => remote with { What = Weakened(remote.What, multiplier) },
+        SimAction.Charged charged => charged with
+        {
+            Action = Apply(charged.Action, multiplier)!,
+            Fallback = Apply(charged.Fallback, multiplier),
+        },
+        _ => action,
+    };
+
     /// <summary>The remote with its strength weakened by <paramref name="multiplier"/> (the amount, the percentages or the web part of a tackle); a multiplier of 1 changes nothing.</summary>
     public static SimRemote Weakened(SimRemote what, double multiplier) => multiplier >= 1 ? what : what switch
     {

@@ -39,13 +39,20 @@ internal sealed class FueledArmorRepairEffect : ShipEffect
 }
 
 /// <summary>
-/// An ancillary shield booster (<c>fueledShieldBoosting</c>): the shield booster's package (<see cref="RepairEffect"/>). The package does not spend a
-/// charge loaded in the module, as it did not before this effect became a handler.
+/// An ancillary shield booster spends charges at cycle start and uses capacitor once empty (localCycleRuntime.js).
 /// </summary>
 internal sealed class FueledShieldBoostingEffect : ShipEffect
 {
     public override IReadOnlyCollection<string> EffectNames { get; } = ["fueledShieldBoosting"];
 
-    protected override SimEffect Build(ModuleEffectContext module) =>
-        RepairEffect.Package(module, RepairEffect.RepairAction(module, "shieldBoosting"));
+    protected override SimEffect Build(ModuleEffectContext module)
+    {
+        var repair = RepairEffect.RepairAction(module, "shieldBoosting");
+        if (module.Snapshot.ChargeOf(module.Module) is not { Quantity: > 0 } charge)
+            return RepairEffect.Package(module, repair);
+
+        var rate = (int)ModuleAttributes.ChargesPerCycle(module.Attributes);
+        var action = new SimAction.Charged(repair, repair, charge.TypeId, module.Module.Flag, rate, charge.Quantity);
+        return RepairEffect.Package(module, action, charge.Id);
+    }
 }

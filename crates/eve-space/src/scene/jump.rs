@@ -149,7 +149,7 @@ impl Scene {
                 && p.docking.is_none()
                 && p.immobile_until <= now
                 && p.no_jump_until <= now
-                && !p.incoming.mwd_blocked()
+                && !p.micro_jump_scrambled(now)
                 && !p.modules.blocks_jump(p.ship.spec.ship_id)
                 && !p.modules.is_mjd_spooling()
                 && p.effective_cloak() != crate::visibility::CloakState::Cloaked
@@ -219,7 +219,7 @@ impl Scene {
             if crate::npc::is_npc_session(other)
                 || pilot.ship.spec.character_id <= 0
                 || pilot.modules.blocks_jump(pilot.ship.spec.ship_id)
-                || pilot.incoming.mwd_blocked()
+                || pilot.micro_jump_scrambled(now)
                 || pilot.jump.is_some()
                 || pilot.flight.is_some()
                 || pilot.protected_until > now
@@ -251,7 +251,7 @@ impl Scene {
             p.x += heading.x * metres;
             p.y += heading.y * metres;
             p.z += heading.z * metres;
-            pilot.warp_blocked_until = pilot.warp_blocked_until.max(until);
+            pilot.post_jump_scramble_until = pilot.post_jump_scramble_until.max(until);
             out.extend(self.tell_micro_jump(other, stamp));
         }
         for other in moved {

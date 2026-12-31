@@ -45,6 +45,23 @@ public class RemoteResistanceTests
     }
 
     [Fact]
+    public void Resistance_applies_to_both_phases_of_a_charged_remote_repair()
+    {
+        var boosted = new SimAction.Remote(new SimRemote.Repair(SimLayer.Armor, 90), 7000, 2500, true, "remoteArmorRepair");
+        var plain = boosted with { What = new SimRemote.Repair(SimLayer.Armor, 30) };
+        var charged = new SimAction.Charged(boosted, plain, 91001, 11, 1, 2);
+
+        var result = Assert.IsType<SimAction.Charged>(RemoteResistance.Apply(charged, 0.5));
+
+        Assert.Equal(charged with
+        {
+            Action = boosted with { What = new SimRemote.Repair(SimLayer.Armor, 45) },
+            Fallback = plain with { What = new SimRemote.Repair(SimLayer.Armor, 15) },
+        }, result);
+        Assert.Same(charged, RemoteResistance.Apply(charged, 1));
+    }
+
+    [Fact]
     public void A_weakened_remote_keeps_its_shape_and_scales_its_strength_and_a_full_multiplier_changes_nothing()
     {
         var web = new SimRemote.Web(-60);

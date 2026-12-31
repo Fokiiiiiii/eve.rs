@@ -19,7 +19,7 @@ internal sealed class AncillaryRemoteShieldBoosterEffect : ShipEffect
         var remote = new SimAction.Remote(
             new SimRemote.Repair(SimLayer.Shield, amount), optimal, falloff, false, "shieldTransfer");
         SimAction action = charge is { Quantity: > 0 }
-            ? new SimAction.Charged(remote, null, charge.TypeId, module.Module.Flag, (int)chargeRate, charge.Quantity)
+            ? new SimAction.Charged(remote, remote, charge.TypeId, module.Module.Flag, (int)chargeRate, charge.Quantity)
             : remote;
         SimChange[] told =
         [
@@ -30,7 +30,8 @@ internal sealed class AncillaryRemoteShieldBoosterEffect : ShipEffect
         return new SimEffect(
             module.ModuleId, module.Module.TypeId, module.Effect.Id, module.Effect.Guid,
             duration, charge is { Quantity: > 0 } ? 0 : capacitor, Math.Max(1, module.Repeat), Math.Max(0, module.TargetId),
-            null, null, told, told, null, action, FallbackCapacitorNeed: capacitor);
+            null, null, told, told, null, action,
+            FallbackCapacitorNeed: charge is { Quantity: > 0 } ? module.UnloadedCapacitorNeed(charge.Id) : capacitor);
     }
 }
 

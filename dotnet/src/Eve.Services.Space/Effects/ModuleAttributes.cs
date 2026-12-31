@@ -167,6 +167,8 @@ public const int ReloadTime = 1795;
     public const int NetworkedSensorArrayDisallowCapitalMicroJump = 5700;
     public const int CanActivateInGateCloak = 3123;
     public const int MaxGroupActive = 763;
+    public const int MaxShipGroupActiveId = 909;
+    public const int MaxShipGroupActive = 910;
     public const int MaxGroupOnline = 978;
     public const int MaxGroupFitted = 1544;
     public const int MaxVelocityActivationLimit = 1334;
@@ -185,6 +187,8 @@ public const int ReloadTime = 1795;
     /// <summary>1 when the module cannot be activated and made to autorepeat (disallowRepeatingActivation): it runs one cycle, whatever repeat is asked.</summary>
     public const int DisallowRepeatingActivation = 1014;
     public const int DisallowActivateInForcefield = 1920;
+    public const int CargoScanResistance = 188;
+    public const int ShipScanResistance = 511;
     public const int RemoteRepairImpedance = 2116;
     public const int RemoteAssistanceImpedance = 2135;
     public const int SensorDampenerResistance = 2112;

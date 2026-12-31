@@ -1033,9 +1033,8 @@ Each item names the source that decided it: the SDE first (effect records 46 and
 
 - **Scanner bodies, built (protocol 40).** A scanner is one cycle (attribute 1014 is 1 on both effects). The simulation keeps the lock and the reach and parks the module
   at the cycle's end; the host reveals the rows (`SpaceContainers.Scan.cs`). Source: the SDE effect records, EVE.js `executeScannerCycle`.
-- **Decided: the resistance is read at the cycle's end, not at activation.** EVE.js refuses the start (`TARGET_RESISTS_SCAN`, no cycle spent) when the target's
-  resistance wins the roll. The simulation holds no target attributes; the host reads them at the cycle's end, so the first cycle's capacitor is spent. The refusal
-  carries the reference's words: "That ship is resistant to your scan." Open: a pre-activation check needs the resistance in the activation request (a wire field).
+- **Scan resistance is checked at activation.** The host reads the target's Dogma attributes and checks the lock and reach before returning
+  `TARGET_RESISTS_SCAN` without spending capacitor (EVE.js `scannerModuleRuntime.js` 441-478). The reveal does not roll resistance again.
 - **Decided: a target out of reach at the cycle's end gets no reveal and the scan ends as its target is lost.** EVE.js stops with the stop reason `range` and sends no
   notice. eve.rs uses the existing target-lost ending (reason 2), which the client shows as the module stopping.
 - **Decided: a ship scan's capacitor is in GJ.** The charge is the target's charge fraction (`SimCondition.Charge`, asked of the target's session) times its capacity
@@ -1044,7 +1043,7 @@ Each item names the source that decided it: the SDE first (effect records 46 and
   ship scanner, none for the cargo scanner, a hard cutoff). The reveal chance is EVE.js's `resolveScanRevealChance`: whole to optimal plus one metre, then
   `0.5 ^ ((distance - optimal) / falloff)^2`, nothing past falloff plus one metre.
 - **Decided: a ship scan rolls each fitted item.** EVE.js draws once per fitted item when the chance is short of one. The host draws with `Random.Shared` (a seam,
-  `SpaceContainers.ScanRandom`, for tests). The cycle's own roll decides only the resistance. The reference draws from the scene's random.
+  `SpaceContainers.ScanRandom`, for tests). The reference draws from the scene's random.
 - **Decided: a scan is not an attack.** The SDE gives effects 46 and 47 `isOffensive` false. The simulation starts no weapons timer and no aggression.
 - **Decided: a granted scan is answered `Complete` false.** The simulation ends a work target when `Complete` is true (a rock mined out, a wreck salvaged). A scan
   leaves the ship in space, so the effect ends as done (reason 1) and the target stays.
@@ -4432,7 +4431,7 @@ Every refusal of the module activation path, as the code had it, checked against
 | `CYNO_JAMMED` (system jammer), `CYNOSURAL_FIELD_JAMMED` (Pochven) | dotnet, Rust | wiki Cynosural Field Generator (jammers); EveJS text; covert fields exempt (wiki) | real | none |
 | `CYNOSURAL_FIELD_INHIBITED`, 200 km of an anchored Mobile Cynosural Inhibitor | Rust `activation.rs`, `deployable.rs`, dotnet `SpaceContainers.Disruptors.cs` | SDE: the Mobile Cynosural Inhibitor (type 33476) and the Cynosural System Jammer (27674) carry no range attribute (checked by name: no attribute with "cyno", "inhib" or "jammer" range; the inhibitor has none of its own); EveJS `MOBILE_CYNO_INHIBITOR_RANGE_METERS` = 100 km; wiki Cynosural Field Generator: "a 200km radius" | open (sources disagree; the SDE is silent) | kept at 100 km, the value of the proven server |
 | `VELOCITY_TOO_HIGH` / `VELOCITY_TOO_LOW` (1334 / 2608) | Rust `activation.rs` | SDE attributes; EveJS `MAX_VELOCITY_ACTIVATION_LIMIT`; wiki: cyno under 500 m/s | real | none |
-| `MAX_GROUP_ACTIVE` (763) of the group | Rust `activation.rs` | SDE 763: afterburners and microwarpdrives (group "Propulsion Module") = 1; EveJS `MAX_GROUP_ACTIVE` | real | none |
+| `MAX_GROUP_ACTIVE` (763) | `ShipEffect.cs`, Rust `activation.rs` | Client `fittingDogmaLocation.py` 591-609 and `dogma/const.py` 669-670 | real | Apply the matching hull's higher limit (909, 910) and supply `module` and `count` to `EffectCrowdedOut`. |
 | `MAX_GROUP_ACTIVE` for reactive armor hardeners (hard-coded) | Rust `activation.rs` | SDE 763 = 1 on "Armor Resistance Shift Hardener" | real, duplicated | kept: the same value as the SDE group rule |
 | `ALREADY_ACTIVE` / `MODULE_ALREADY_ACTIVE` (per module) | Rust, dotnet | client `baseDogmaLocation.py` 630 (`EffectAlreadyActive2`, per item and effect) | real | none. Exclusion per effect is not in the code (FOB audit) |
 | `MODULE_REACTIVATING` (669) | Rust `activation.rs` | SDE 669 `moduleReactivationDelay`; EveJS `ModuleReactivationDelayed2` | real | none |
@@ -4460,7 +4459,7 @@ Every refusal of the module activation path, as the code had it, checked against
 | `NO_AMMO` | Rust, dotnet | client `NoCharges` | real | none |
 | `NO_FUEL`, `FUEL_REFUSED` | Rust, dotnet | SDE `consumptionType` (713) > 0 on the module (its fuel per cycle, `consumptionQuantity` 714); `ShipEffect` sets `BurnsFuel` from it; a module that needs fuel cannot cycle without it | real | none |
 | `NOT_ENOUGH_CAPACITOR` | Rust | SDE `capacitorNeed` (6) is what a cycle takes; the client refuses a module it cannot pay for | real | none |
-| `MJD_COOLDOWN`, `BAD_MJD` | Rust | wiki Micro Jump Drive: "the MJD enters an 180-second cooldown period before it can be used again" (Marauders shorter); BAD_MJD is a parameter guard | real | none |
+| MJD cooldown, `BAD_MJD` | Rust `activation.rs` | EveJS `scene/modules.js` 1239-1244, `moduleOperation.js` 2251-2255 and client `shipmodulebutton.py` 1350-1351 | real | Return `ModuleReactivationDelayed2` with elapsed and remaining time. Keep the parameter guard. |
 | `TETHERED` (removed) | — | no SDE attribute, client text or wiki statement backs a refusal of a smartbomb or bomb while tethered. The SDE `disallowTethering` (2343) is on command bursts, cynosural field generators, super weapons, siege and sensor modules; those already break the tether on start (no refusal) | dropped (Decision 9) | the refusal and its code are removed; test `a_tethered_ship_starts_a_smartbomb_and_the_start_breaks_the_tether` |
 | `TARGET_LOOT_RIGHTS_REQUIRED` | dotnet | client `crimewatchSvc.CheckCanTakeItems` and `HaveLootRight` (a container's loot right) | real | none |
 | `TARGET_INVALID_FOR_MODULE`, `CHARGE_NOT_COMPATIBLE` (mining family, crystal list) | dotnet | client groups ice (`groupIce`, `groupIceProduct`) apart from ore; SDE `specializationAsteroidTypeList` (3148) on a crystal | real | none |

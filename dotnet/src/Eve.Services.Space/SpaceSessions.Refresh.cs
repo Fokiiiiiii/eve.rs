@@ -32,6 +32,7 @@ public sealed partial class SpaceSessions
         // Shared by refreshes of this activation; reloads update it on the ordered charge lane.
         public sealed class LoadedCrystal(long itemId) { public long ItemId { get; set; } = itemId; }
         public LoadedCrystal? Crystal { get; init; }
+        public double RemoteMultiplier { get; init; } = 1;
 
         public static RunningModule Of(string effectName, long targetId, int repeat, IReadOnlyList<double>? aim, IReadOnlyList<double>? aimEnd, SimEffect effect)
         {
@@ -132,6 +133,8 @@ public sealed partial class SpaceSessions
             {
                 continue;
             }
+            if (running.RemoteMultiplier < 1)
+                effect = effect with { Action = RemoteResistance.Apply(effect.Action, running.RemoteMultiplier) };
             var update = UpdateOf(sessionId, moduleId, effect);
             var key = SimCodec.Encode(update with { SessionId = 0 });
             if (key.AsSpan().SequenceEqual(running.Key))

@@ -326,9 +326,23 @@ impl Scene {
             if restored > 0.0 {
                 let ordinary = pilot.objective.is_none();
                 let mut change = self.objective_change(session, self.combat_owner(source), restored, now);
-                if ordinary && let Out::ServiceNotify { method, .. } = &mut change {
+                if ordinary && let Out::ServiceNotify { method, args, .. } = &mut change {
                     *method =
                         if layer == Layer::Armor { "RemoteArmorRepaired" } else { "RemoteShieldBoosted" };
+                    // incursionParticipation.js: both ships must be in the room at the effect.
+                    if let Some(helper) = self.pilots.get(&source)
+                        && let Some(room) = self.deployables.values().find(|body| {
+                            body.role == crate::deployable::Role::DeadspacePocket
+                                && crate::deployable::distance(body.position, helper.ship.position)
+                                    <= 250_000.0
+                                && crate::deployable::distance(
+                                    body.position,
+                                    self.pilots[&session].ship.position,
+                                ) <= 250_000.0
+                        })
+                    {
+                        args.push(crate::wire::id(room.id));
+                    }
                 }
                 out.push(change);
             }

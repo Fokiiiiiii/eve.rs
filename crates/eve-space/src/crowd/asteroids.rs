@@ -167,17 +167,19 @@ impl Scene {
         self.asteroids.contains_key(&asteroid_id)
     }
 
-    /// The distance from the controller's ship to an ore rock's surface.
+    /// The surface distance used by mining lasers and drone control range.
     pub fn distance_to_asteroid(&mut self, session: SessionId, asteroid_id: i64, now: i64) -> Option<f64> {
         let (position, radius) = {
             let asteroid = self.asteroids.get(&asteroid_id)?;
             (asteroid.position, asteroid.radius)
         };
-        let ship = self.ship(session, now)?.position;
-        let centre =
-            ((ship.x - position.x).powi(2) + (ship.y - position.y).powi(2) + (ship.z - position.z).powi(2))
-                .sqrt();
-        Some((centre - radius.max(0.0)).max(0.0))
+        let ship = self.ship(session, now)?;
+        crate::geo::surface_gap(
+            [ship.position.x, ship.position.y, ship.position.z],
+            ship.spec.radius,
+            [position.x, position.y, position.z],
+            radius,
+        )
     }
 
     /// Keeps mineable rock visibility in sync independently of wreck contents.

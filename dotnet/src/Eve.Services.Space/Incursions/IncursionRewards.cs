@@ -33,6 +33,10 @@ public sealed class IncursionRewards(NpgsqlDataSource source, string schema, Wal
 
     private const int HonouredPilots = 10;
 
+    internal const string RepairTargetsMigration = """
+        ALTER TABLE incursion_contributions ADD COLUMN repairs jsonb NOT NULL DEFAULT '{}';
+        """;
+
     internal const string MigrationText = """
         CREATE TABLE incursion_contributions (
             instance_id bigint NOT NULL,
@@ -76,6 +80,22 @@ public sealed class IncursionRewards(NpgsqlDataSource source, string schema, Wal
 
     private string Q(string text) => Sql.In(schema, text);
 
+    internal async Task RecordRepairAsync(EventContext context, IncursionRepair repair, CancellationToken cancellationToken)
+    {
+        if (repair.CharacterId <= 0 || repair.FleetId <= 0 || repair.TargetId <= 0 || repair.TargetId == repair.CharacterId
+            || !double.IsFinite(repair.Amount) || repair.Amount <= 0) return;
+
+        await Sql.ExecuteAsync(context.Connection, context.Transaction, Q("""
+            INSERT INTO {schema}.incursion_contributions AS part (instance_id, character_id, fleet_id, damage, assisted, repairs)
+            SELECT instance_id, $2, $3, 0, false, jsonb_build_object($4::text, $5::double precision)
+            FROM {schema}.incursion_sites WHERE instance_id = $1 AND completed_ms IS NULL FOR UPDATE
+            ON CONFLICT (instance_id, character_id, fleet_id) DO UPDATE SET
+                repairs = jsonb_set(part.repairs, ARRAY[$4::text],
+                    to_jsonb(COALESCE((part.repairs ->> $4::text)::double precision, 0) + $5))
+            """), cancellationToken, repair.InstanceId, repair.CharacterId, repair.FleetId,
+            repair.TargetId.ToString(CultureInfo.InvariantCulture), repair.Amount);
+    }
+
     /// <summary>Writes the part of the pilots in the death of a ship of an open site, and who was there: the last such crew is the one that finished the site.</summary>
     internal async Task RecordAsync(EventContext context, long instanceId, SettledNpcDeath death, CancellationToken cancellationToken)
     {
@@ -89,14 +109,13 @@ public sealed class IncursionRewards(NpgsqlDataSource source, string schema, Wal
             .ToDictionary(shots => shots.Key, shots => shots.Sum(shot => shot.DamageDone));
         var fleets = await FleetsOf(connection, transaction, damage.Keys.Concat(death.OnGrid.Select(pilot => pilot.CharacterId)).Distinct().ToList(), cancellationToken);
         long FleetOf(long characterId) => fleets.GetValueOrDefault(characterId);
-        var helpers = death.OnGrid.Where(pilot => FleetOf(pilot.CharacterId) is > 0 and var fleet && FleetOf(pilot.AidedCharacterId) == fleet)
-            .Select(pilot => pilot.CharacterId).ToHashSet();
-        foreach (var characterId in damage.Keys.Union(helpers).Order())
+        foreach (var (characterId, amount) in damage.OrderBy(pair => pair.Key))
         {
             await Sql.ExecuteAsync(connection, transaction, Q("""
-                INSERT INTO {schema}.incursion_contributions AS part (instance_id, character_id, fleet_id, damage, assisted) VALUES ($1, $2, $3, $4, $5)
-                ON CONFLICT (instance_id, character_id, fleet_id) DO UPDATE SET damage = part.damage + EXCLUDED.damage, assisted = part.assisted OR EXCLUDED.assisted
-                """), cancellationToken, instanceId, characterId, FleetOf(characterId), damage.GetValueOrDefault(characterId), helpers.Contains(characterId));
+                INSERT INTO {schema}.incursion_contributions AS part (instance_id, character_id, fleet_id, damage, assisted)
+                VALUES ($1, $2, $3, $4, false)
+                ON CONFLICT (instance_id, character_id, fleet_id) DO UPDATE SET damage = part.damage + EXCLUDED.damage
+                """), cancellationToken, instanceId, characterId, FleetOf(characterId), amount);
         }
         if (death.HasKiller)
         {
@@ -112,19 +131,22 @@ public sealed class IncursionRewards(NpgsqlDataSource source, string schema, Wal
         long nowMs, CancellationToken cancellationToken)
     {
         var (connection, transaction) = (context.Connection, context.Transaction);
+        var crew = await Sql.ScalarAsync(connection, transaction, Q("SELECT crew::text FROM {schema}.incursion_sites WHERE instance_id = $1"), cancellationToken, instanceId) is string text
+            ? JsonSerializer.Deserialize<List<IncursionCrewMember>>(text)!
+            : [];
         var parts = new List<IncursionContribution>();
-        await using (var command = Sql.Command(connection, transaction,
-            Q("SELECT character_id, fleet_id, damage, assisted FROM {schema}.incursion_contributions WHERE instance_id = $1"), instanceId))
+        await using (var command = Sql.Command(connection, transaction, Q("""
+            SELECT character_id, fleet_id, damage, assisted, repairs::text
+            FROM {schema}.incursion_contributions WHERE instance_id = $1
+            """), instanceId))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
-                parts.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetDouble(2), reader.GetBoolean(3)));
+                parts.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetDouble(2), reader.GetBoolean(3),
+                    JsonSerializer.Deserialize<Dictionary<long, double>>(reader.GetString(4))));
             }
         }
-        var crew = await Sql.ScalarAsync(connection, transaction, Q("SELECT crew::text FROM {schema}.incursion_sites WHERE instance_id = $1"), cancellationToken, instanceId) is string text
-            ? JsonSerializer.Deserialize<List<IncursionCrewMember>>(text)!
-            : [];
         var decisions = IncursionRewardRules.Decide(parts, crew);
         var group = IncursionRewardRules.GroupOf(role);
         var pilots = decisions.Count(decision => decision.Refusal is null);

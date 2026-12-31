@@ -18,6 +18,7 @@ public sealed record ModuleResult(bool Ok, string? Reason = null, int ModuleType
 
     public (long ModuleId, long ElapsedMs, long RemainingMs)? Reactivation { get; init; }
     public int? CloakBlockingModuleType { get; init; }
+    public int ActiveGroupCount { get; init; }
 
     public int ShipType { get; init; }
 

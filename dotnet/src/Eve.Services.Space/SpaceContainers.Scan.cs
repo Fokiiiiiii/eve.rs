@@ -14,16 +14,13 @@ namespace Eve.Services.Space;
 /// </summary>
 public sealed partial class SpaceContainers
 {
-    // the scanners' attributes: the range and falloff the scanner effects name in the SDE (cargoScanRange 126; shipScanRange 125 and shipScanFalloff 510), the
-    // resistance a target has to a scan (cargoScanResistance 188, shipScanResistance 511)
+    // Scanner range and falloff attributes from the SDE.
     private const int CargoScanRangeAttribute = 126;
     private const int ShipScanRangeAttribute = 125;
     private const int ShipScanFalloffAttribute = 510;
-    private const int CargoScanResistanceAttribute = 188;
-    private const int ShipScanResistanceAttribute = 511;
     private const int CapacitorCapacityAttribute = ModuleAttributes.CapacitorCapacity;
 
-    /// <summary>The draws of a ship scan's per-item reveal (and of a target's resistance is the cycle's own roll). Replaced by a test to fix the draws.</summary>
+    /// <summary>The draws of a ship scan's per-item reveal. Replaced by a test to fix the draws.</summary>
     internal Func<double> ScanRandom { get; set; } = Random.Shared.NextDouble;
 
     /// <summary>
@@ -95,16 +92,6 @@ public sealed partial class SpaceContainers
         if (chance <= 0)
         {
             return WorkOutcome.Refuse("TARGET_OUT_OF_RANGE");
-        }
-
-        // a ship with a scan resistance is not revealed when the cycle's roll lands under it. The reference refuses the start (no cycle is spent); the host has the
-        // target's resistance only at the cycle's end, so the refusal comes there, with the reference's words (DEVIATIONS: module rules, track C-scanners).
-        var resistance = Math.Clamp(targetType.Attributes.GetValueOrDefault(cargo ? CargoScanResistanceAttribute : ShipScanResistanceAttribute, 0d), 0d, 1d);
-        if (ScanRows.IsResisted(cycle.Roll, resistance))
-        {
-            return new WorkOutcome(false, "TARGET_RESISTS_SCAN", Notice: [new PyStr("CustomNotify"), new PyDict([
-                new(new PyStr("notify"), new PyStr("That ship is resistant to your scan.")),
-            ])]);
         }
 
         var targetShipId = cycle.TargetId;

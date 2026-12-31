@@ -192,6 +192,11 @@ public class TargetingTests
         // as recorded: a planet
         var (name, values) = await RefusedAsync(rig, session, oid, TargetingResult.Refusal("TARGET_NOT_TARGETABLE", 2015));
         Assert.Equal(("DeniedTargetingAttemptFailed", new PyInt(2015)), (name, values["target"]));
+        foreach (var reason in new[] { "SOURCE_CLOAKED", "SENSORS_RECALIBRATING" })
+        {
+            var (key, details) = await RefusedAsync(rig, session, oid, TargetingResult.Refusal(reason, 601));
+            Assert.Equal(("DeniedTargetingAttemptFailed", new PyInt(601)), (key, details["target"]));
+        }
         Assert.Equal(new PyInt(0), (await RefusedAsync(rig, session, oid, TargetingResult.Refusal("SOMETHING_NEW"))).Values["target"]);
     }
 }

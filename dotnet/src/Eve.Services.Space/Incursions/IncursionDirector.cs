@@ -167,7 +167,12 @@ public sealed class IncursionDirector
 
     /// <summary>Creates the director's tables in the schema (the space schema of the host). Applied once; a second start changes nothing.</summary>
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema, CancellationToken cancellationToken = default) =>
-        Eve.Data.Migrations.ApplyAsync(source, schema, [new Eve.Data.Migration("001_incursions", MigrationText), new Eve.Data.Migration("002_incursion_roles", RolesText), new Eve.Data.Migration("003_incursion_rewards", IncursionRewards.MigrationText)], cancellationToken);
+        Eve.Data.Migrations.ApplyAsync(source, schema, [
+            new Eve.Data.Migration("001_incursions", MigrationText),
+            new Eve.Data.Migration("002_incursion_roles", RolesText),
+            new Eve.Data.Migration("003_incursion_rewards", IncursionRewards.MigrationText),
+            new Eve.Data.Migration("004_incursion_repair_targets", IncursionRewards.RepairTargetsMigration),
+        ], cancellationToken);
 
     /// <summary>
     /// Registers the jobs and seeds slots with neither an active incursion nor a scheduled replacement. Call it before the scheduler starts.
@@ -177,7 +182,11 @@ public sealed class IncursionDirector
         _scheduler.Register(SpawnJob, (context, token) => SpawnAsync(context, token));
         _scheduler.Register(PhaseJob, (context, token) => PhaseAsync(context, token));
         _scheduler.Register(SitesJob, (context, token) => SitesAsync(context, token));
-        _bus.Subscribe(CompletedSubscriber, ["content." + DungeonWaveDirector.Kind + ".completed"], (context, token) => OnSiteCompletedAsync(context, token));
+        // One cursor keeps each repair and the site's final payout in publication order.
+        _bus.Subscribe(CompletedSubscriber, ["content." + DungeonWaveDirector.Kind + ".completed", IncursionRepair.Topic],
+            (context, token) => context.Event.Topic == IncursionRepair.Topic
+                ? Rewards?.RecordRepairAsync(context, context.Event.Payload<IncursionRepair>()!, token) ?? Task.CompletedTask
+                : OnSiteCompletedAsync(context, token));
         var replacements = (await _scheduler.ListAsync(SpawnJob, limit: int.MaxValue))
             .Where(job => job.State is "pending" or "running")
             .ToLookup(job => JsonSerializer.Deserialize<SpawnDue>(job.PayloadJson, JsonSerializerOptions.Web)?.Band);

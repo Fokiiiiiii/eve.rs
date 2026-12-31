@@ -186,7 +186,7 @@ public class ProjectedHostTests
     }
 
     [PgFact]
-    public async Task An_npc_death_names_the_pilot_whom_a_repairer_on_the_grid_was_helping()
+    public async Task A_repair_is_published_once_before_the_npc_death_that_can_complete_its_site()
     {
         var (rig, session, character, module) = await ReadyAsync(RemoteArmorRepairer);
         await using var _ = rig;
@@ -194,13 +194,23 @@ public class ProjectedHostTests
         var shooter = await rig.NewCharacterAsync("Repaired shooter", 2);
         var shooterSession = await WeaponHostTests.InSpaceAsync(rig, shooter, 2);
         var shooterShip = shooterSession.GetInt("shipid")!.Value;
-        var settled = new List<SettledNpcDeath>();
-        rig.Space.NpcDeathSettlingAsync = (_, death, _) =>
+        session.Set("fleetid", new PyLong(5));
+        shooterSession.Set("fleetid", new PyLong(5));
+        var observed = new List<string>();
+        rig.Events.Subscribe("test.repairs", [IncursionRepair.Topic, SpaceSessions.NpcDeathTopic], (context, _) =>
         {
-            settled.Add(death);
+            observed.Add(context.Event.Topic);
+            if (context.Event.Topic == IncursionRepair.Topic)
+                Assert.Equal(new IncursionRepair(42, character.CharacterId, 5, shooter.CharacterId, 12), context.Event.Payload<IncursionRepair>());
             return Task.CompletedTask;
-        };
+        });
         Assert.Equal(ModuleResult.Done, await rig.Space.ActivateAsync(session, module, "shipModuleRemoteArmorRepairer", shooterShip, 1000, CancellationToken.None));
+        var system = (int)shooterSession.GetInt("solarsystemid")!.Value;
+        Assert.All(rig.Space.GridPilots([character.CharacterId, shooter.CharacterId], system), pilot => Assert.Equal(0, pilot.AidedCharacterId));
+        rig.Sim.Say(new SimServiceNotify((ulong)shooterSession.SessionId, "homefront", "RemoteArmorRepaired",
+            MarshalCodec.Encode(Py.Tuple(new PyInt(system), new PyLong(shooterShip), new PyLong(character.CharacterId),
+                new PyReal(12), new PyLong(Py.FileTimeFromUnixMs(rig.Now)), new PyReal(0), new PyReal(0), new PyReal(0),
+                new PyLong(SpaceContainers.PocketDeployableId(42))))));
         Assert.Null((await rig.Space.SpawnNpcsAsync(shooterSession, "Blood Visionary", 1, CancellationToken.None)).Error);
         var npc = rig.Sim.Heard.OfType<SimSpawn>().Last().Ship;
 
@@ -211,8 +221,7 @@ public class ProjectedHostTests
         await rig.Space.QuiesceAsync();
         await rig.Events.PumpAsync();
 
-        Assert.Equal([new(character.CharacterId, false, false, shooter.CharacterId), new(shooter.CharacterId, false, false, 0)],
-            Assert.Single(settled).OnGrid.OrderByDescending(pilot => pilot.AidedCharacterId));
+        Assert.Equal([IncursionRepair.Topic, SpaceSessions.NpcDeathTopic], observed);
     }
 
       [PgFact]

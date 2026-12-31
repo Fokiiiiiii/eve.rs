@@ -45,15 +45,22 @@ public sealed partial class SpaceSessions
     private readonly Dictionary<long, Dictionary<ShipDamageEvent, ShipDamageEvent>> _projectHits = [];
     private readonly string _projectHitTimer = $"space.project.hits:{Guid.NewGuid()}";
 
-    private void RecordProjectRepair(SimServiceNotify message)
+    internal IncursionRepair? RecordProjectRepair(SimServiceNotify message)
     {
-        var repair = DecodeObjectiveChange(message.Args);
+        var repair = DecodeObjectiveChange(message.Args, out var pocketId);
         if (!_pilots.TryGetValue(message.SessionId, out var pilot) || pilot.ShipId != repair.ItemId ||
             pilot.SolarSystemId != repair.SystemId || repair.CharacterId <= 0 || repair.CharacterId == pilot.CharacterId ||
-            !double.IsFinite(repair.Amount) || repair.Amount <= 0) return;
+            !double.IsFinite(repair.Amount) || repair.Amount <= 0) return null;
         CollectProjectHit(new(repair.CharacterId, repair.SystemId, pilot.TypeId, pilot.CharacterId,
             pilot.Session.GetInt("corpid") ?? 0, pilot.Session.GetInt("allianceid") ?? 0, WarFactionOf(pilot.Session),
             repair.Amount, message.Method == "RemoteArmorRepaired" ? 32 : 33, _nowUnixMs(), pilot.ShipId));
+
+        var instance = SpaceContainers.PocketInstanceId(pocketId);
+        if (instance <= 0 || pilot.Session.GetInt("fleetid") is not (> 0 and var fleet)) return null;
+        var source = _pilots.Values.FirstOrDefault(p => p.CharacterId == repair.CharacterId && p.SimulationScene == pilot.SimulationScene);
+        return source?.Session.GetInt("fleetid") == fleet
+            ? new IncursionRepair(instance, repair.CharacterId, fleet, pilot.CharacterId, repair.Amount)
+            : null;
     }
 
     private void CollectProjectHit(ShipDamageEvent hit)

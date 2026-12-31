@@ -247,6 +247,46 @@ public class ModuleOrderTests
         Assert.Throws<InvalidOperationException>(() => ModuleRefusals.Of(ModuleResult.Refusal(reason), starting: true));
     }
 
+    [Theory]
+    [InlineData("MODULE_WARP_BLOCKED", "DeniedActivateInWarp")]
+    [InlineData("DISALLOWED_IN_HIGH_SEC", "CantInHighSecSpace")]
+    public void Activation_restrictions_use_the_client_dialog(string reason, string expected)
+    {
+        var (key, values) = UserError(ModuleRefusals.Of(ModuleResult.Refusal(reason), starting: true));
+        Assert.Equal(expected, key);
+        Assert.Empty(values);
+    }
+
+    [Theory]
+    [InlineData("TARGET_RESISTS_SCAN", "That ship is resistant to your scan.")]
+    [InlineData("VELOCITY_TOO_HIGH", "You are moving too fast to activate that module.")]
+    [InlineData("JUMP_DISRUPTED", "That module cannot be activated while your ship is immobilized.")]
+    [InlineData("MICRO_JUMP_DRIVE_BLOCKED", "That module cannot be activated while you are warp scrambled.")]
+    [InlineData("ABYSSAL_CLOAK_RESTRICTED", "You cannot cloak inside Abyssal Deadspace.")]
+    [InlineData("ANALYZER_TARGET_INVALID", "That target cannot be hacked with this analyzer.")]
+    [InlineData("ANALYZER_TYPE_MISMATCH", "That analyzer is not compatible with this container.")]
+    [InlineData("ANALYZER_TARGET_BUSY", "That container is already being hacked.")]
+    [InlineData("ANALYZER_RANGE_UNAVAILABLE", "Unable to determine this analyzer's activation range.")]
+    public void Activation_notices_use_the_reference_text_instead_of_internal_reasons(string reason, string text)
+    {
+        var (key, values) = UserError(ModuleRefusals.Of(ModuleResult.Refusal(reason), starting: true));
+        Assert.Equal("CustomNotify", key);
+        Assert.Equal(new PyStr(text), Assert.Single(values).Value);
+        Assert.Contains("notify", values.Keys);
+    }
+
+    [Fact]
+    public void Crowded_out_names_the_module_type_and_the_active_count()
+    {
+        var refusal = ModuleResult.Refusal("MAX_GROUP_ACTIVE", 21857) with { ActiveGroupCount = 2 };
+        var (key, values) = UserError(ModuleRefusals.Of(refusal, starting: true));
+
+        Assert.Equal("EffectCrowdedOut", key);
+        Assert.Equal(2, values.Count);
+        Assert.Equal(new PyInt(21857), values["module"]);
+        Assert.Equal(new PyInt(2), values["count"]);
+    }
+
     [Fact]
     public void Activating_a_module_while_cloaked_uses_the_clients_activation_error()
     {

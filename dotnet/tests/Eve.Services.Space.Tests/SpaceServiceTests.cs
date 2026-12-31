@@ -2639,6 +2639,7 @@ public class SpaceServiceTests
             chargeQuantity: 1);
         var armorPackage = ModulePackages.Of(armor.Snapshot, armor.Statics, armor.ModuleId, "fueledArmorRepair", 0, 5).Effect;
         var armorCharge = Assert.IsType<SimAction.Charged>(Assert.IsType<SimEffect>(armorPackage).Action);
+        Assert.Equal(5, armorPackage!.FallbackCapacitorNeed);
         Assert.Equal(new SimAction.Repair(SimLayer.Armor, 156, true), armorCharge.Action);
         Assert.Equal(new SimAction.Repair(SimLayer.Armor, 52, true), armorCharge.Fallback);
         Assert.Equal((91001, 1L), (armorCharge.ChargeTypeId, (long)armorCharge.Charges));
@@ -2651,6 +2652,20 @@ public class SpaceServiceTests
         var shieldPackage = ModulePackages.Of(shield.Snapshot, shield.Statics, shield.ModuleId, "fueledShieldBoosting", 0, 5).Effect;
         var shieldRepair = Assert.IsType<SimAction.Repair>(Assert.IsType<SimEffect>(shieldPackage).Action);
         Assert.Equal(new SimAction.Repair(SimLayer.Shield, 200, false), shieldRepair);
+        Assert.Equal(35, shieldPackage!.CapacitorNeed);
+
+        var loaded = ModulePackageFixture(
+            32774, "Small Ancillary Shield Booster", "fueledShieldBoosting",
+            new Dictionary<int, double> { [6] = 35, [56] = 1, [73] = 3000, [68] = 200 },
+            chargeTypeId: 91002, chargeQuantity: 4);
+        var boosted = Assert.IsType<SimEffect>(ModulePackages.Of(
+            loaded.Snapshot, loaded.Statics, loaded.ModuleId, "fueledShieldBoosting", 0, 5).Effect);
+        var shieldCharge = Assert.IsType<SimAction.Charged>(boosted.Action);
+        Assert.Equal((91002, 1, 4L), (shieldCharge.ChargeTypeId, shieldCharge.ChargePerCycle, shieldCharge.Charges));
+        Assert.Equal(shieldRepair, shieldCharge.Action);
+        Assert.Equal(shieldRepair, shieldCharge.Fallback);
+        Assert.Equal(0, boosted.CapacitorNeed);
+        Assert.Equal(35, boosted.FallbackCapacitorNeed);
     }
 
     [Fact]

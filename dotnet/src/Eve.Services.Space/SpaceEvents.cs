@@ -59,8 +59,14 @@ public sealed record ShipKillmailAttacker(
     long SourceShipId, int ShipTypeId, int WeaponTypeId, double DamageDone,
     double? SecurityStatus, long LastHitOrder, long? WarFactionId = null);
 
+/// <summary>HP restored in one dungeon room, with the fleet at the time of the repair.</summary>
+internal sealed record IncursionRepair(long InstanceId, long CharacterId, long FleetId, long TargetId, double Amount)
+{
+    public const string Topic = "space.dungeon.repaired";
+}
+
 /// <summary>A pilot on the grid of a destroyed NPC, as the pilot was then.</summary>
-/// <param name="AidedCharacterId">The pilot this one gave remote assistance to last, or 0.</param>
+/// <param name="AidedCharacterId">Only present on older queued deaths. New repairs are recorded at the time of the effect.</param>
 public sealed record NpcGridPilot(long CharacterId, bool Capsule, bool Cloaked, long AidedCharacterId);
 
 /// <summary>A destroyed NPC with those who hurt it and those who were there.</summary>

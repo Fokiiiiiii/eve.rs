@@ -4227,10 +4227,7 @@ fn an_overheated_cycle_damages_and_burns_a_fitted_module_in_its_rack() {
         out, Out::Notify { session: SESSION, name: "OnGodmaShipEffect", args, .. }
             if args[1] == int(3175) && args[4] == int(0)
     )));
-    assert_eq!(
-        told.iter().filter(|out| matches!(out, Out::Notify { name: "OnHeatRemoved", .. })).count(),
-        1
-    );
+    assert_eq!(told.iter().filter(|out| matches!(out, Out::Notify { name: "OnHeatRemoved", .. })).count(), 1);
     let damaged = &scene.pilots[&SESSION].heat.modules[&module_id].profile;
     assert_eq!(damaged.damage_hp, damaged.structure_hp);
     assert!(!damaged.online);

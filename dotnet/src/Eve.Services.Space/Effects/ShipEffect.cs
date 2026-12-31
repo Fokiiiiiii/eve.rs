@@ -52,6 +52,12 @@ internal sealed class ModuleEffectContext
 
     /// <summary>The length of a cycle of the effect, what it costs the capacitor, and the attribute the duration was read from: the module's own values after dogma.</summary>
     public (double Duration, double Capacitor, int DurationAttribute) Cycle() => ShipEffect.CycleOf(Effect, Value);
+
+    public double UnloadedCapacitorNeed(long chargeId)
+    {
+        var attribute = Effect.DischargeAttributeId > 0 ? Effect.DischargeAttributeId : CapacitorNeed;
+        return Math.Max(0, Six(World.GetWithModifiersFrom(ModuleId, attribute, source => source.Id != chargeId)));
+    }
 }
 
 /// <summary>
@@ -89,13 +95,22 @@ internal abstract class ShipEffect : IEffectHandler<ShipSnapshot, SimEffect>
     /// </summary>
     private static SimModuleRules RulesOf(ModuleEffectContext module) => new(
         module.Type.GroupId,
-        (int)Math.Max(0, module.Value(ModuleAttributes.MaxGroupActive, 0)),
+        ActiveGroupLimit(module),
         module.Value(ModuleAttributes.DisallowEarlyDeactivation, 0) == 1,
         module.Value(ModuleAttributes.ActivationRequiresActiveIndustrialCore, 0) == 1,
         IsIndustrialCore(module.Effect.Name),
         Math.Max(0, module.Value(ModuleAttributes.ModuleReactivationDelay, 0)),
         Math.Max(0, module.Value(ModuleAttributes.MaxVelocityActivationLimit, 0)),
         Math.Max(0, module.Value(ModuleAttributes.MinVelocityActivationLimit, 0)));
+
+    private static int ActiveGroupLimit(ModuleEffectContext module)
+    {
+        var limit = module.Value(ModuleAttributes.MaxGroupActive, 0);
+        var shipId = module.Snapshot.Ship.Id;
+        if (module.Type.GroupId == module.World.Get(shipId, ModuleAttributes.MaxShipGroupActiveId))
+            limit = Math.Max(limit, module.World.Get(shipId, ModuleAttributes.MaxShipGroupActive));
+        return (int)Math.Max(0, limit);
+    }
 
     internal static bool IsIndustrialCore(string? effectName) =>
         effectName is "industrialCoreEffect2" or "industrialCompactCoreEffect2";

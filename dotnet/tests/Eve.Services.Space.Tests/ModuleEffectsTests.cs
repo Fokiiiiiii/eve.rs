@@ -284,6 +284,22 @@ public class ModuleEffectsTests
         Assert.Equal(on.SignatureRadius, spec.SignatureRadius);
     }
 
+    [Theory]
+    [InlineData(1, 2, 1, 2)]
+    [InlineData(1, 1, 3, 3)]
+    [InlineData(2, 3, 1, 1)]
+    public void Only_the_matching_ship_group_can_raise_the_active_module_limit(int group, int shipLimit, int moduleLimit, int expected)
+    {
+        // fittingDogmaLocation._CheckIfTooManyModulesInGroupAreActive, dogma/const.py 669-670.
+        var fixture = Fixture(5230, "modifyActiveShieldResonancePostPercent", EffectDef.Activation,
+            new Dictionary<int, double> { [73] = 1000, [763] = moduleLimit },
+            shipAttributes: new Dictionary<int, double> { [909] = group, [910] = shipLimit });
+
+        var result = ModulePackages.Of(fixture.Snapshot, fixture.Statics, fixture.ModuleId, "modifyActiveShieldResonancePostPercent", 0, 1);
+
+        Assert.Equal(expected, Assert.IsType<Eve.Space.SimEffect>(result.Effect).Rules!.MaxGroupActive);
+    }
+
     [Fact]
     public void A_module_carries_the_rules_the_simulation_enforces_from_its_type()
     {
@@ -533,6 +549,7 @@ public class ModuleEffectsTests
         Assert.Equal(1, charged.ChargePerCycle);
         Assert.Equal(2, charged.Charges);
         var powered = Assert.IsType<Eve.Space.SimAction.Remote>(charged.Action);
+        Assert.Equal(38, package.FallbackCapacitorNeed);
         Assert.Equal(new Eve.Space.SimRemote.Repair(Eve.Space.SimLayer.Armor, 90), powered.What);
         Assert.True(powered.AtCycleEnd);
         var fallback = Assert.IsType<Eve.Space.SimAction.Remote>(charged.Fallback);
@@ -556,7 +573,7 @@ public class ModuleEffectsTests
         Assert.Equal(135, loadedPackage.FallbackCapacitorNeed);
         var charged = Assert.IsType<Eve.Space.SimAction.Charged>(loadedPackage.Action);
         Assert.Equal(9, charged.Charges);
-        Assert.Null(charged.Fallback);
+        Assert.Equal(charged.Action, charged.Fallback);
         var chargedRemote = Assert.IsType<Eve.Space.SimAction.Remote>(charged.Action);
         Assert.Equal(new Eve.Space.SimRemote.Repair(Eve.Space.SimLayer.Shield, 125), chargedRemote.What);
         Assert.False(chargedRemote.AtCycleEnd);

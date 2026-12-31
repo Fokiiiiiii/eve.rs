@@ -32,6 +32,6 @@ internal sealed class AncillaryRemoteArmorRepairEffect : ShipEffect
         return new SimEffect(
             module.ModuleId, module.Module.TypeId, module.Effect.Id, module.Effect.Guid,
             duration, capacitor, Math.Max(1, module.Repeat), Math.Max(0, module.TargetId),
-            null, null, told, told, null, action);
+            null, null, told, told, null, action, FallbackCapacitorNeed: capacitor);
     }
 }

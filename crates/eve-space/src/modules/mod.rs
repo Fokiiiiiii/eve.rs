@@ -762,12 +762,12 @@ impl Effect {
         self.turret.is_some() || self.action.as_ref().is_some_and(Action::offensive)
     }
 
-    /// How many cycles the client is told the effect plays: a turret's are the ones asked for, those of a projected effect last as long as the effect can (the
+    /// How many cycles the client is told the effect plays: a turret's are the ones asked for, a projected effect or tractor beam stays visible (the
     /// reference's `resolvePersistentRepeat`: twelve hours of cycles, so the beam is not drawn for one cycle only).
     fn fx_repeat(&self) -> Option<i64> {
         if self.turret.is_some() {
             Some(i64::from(self.repeat))
-        } else if self.remote().is_some() {
+        } else if self.remote().is_some() || matches!(self.action, Some(Action::Tractor { .. })) {
             Some(((12.0 * 3_600_000.0) / self.duration_ms.max(1.0)).ceil().max(1.0) as i64)
         } else {
             None

@@ -48,6 +48,32 @@ public class WorkCycleHostTests
     }
 
     [PgFact]
+    public async Task Mining_outside_the_one_meter_tolerance_is_refused_before_start_and_inside_it_pays_yield()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (flying, rock) = await MiningPilotAsync(rig, asteroidQuantity: 1000);
+        var snapshot = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(flying.Character));
+        var range = snapshot.World.Get(flying.Module, 54);
+        rig.Sim.MeasureAnswer = range + 1.01;
+
+        var result = await rig.Space.ActivateAsync(flying.Session, flying.Module, "miningLaser", rock, 1000, CancellationToken.None);
+
+        var refused = Assert.IsType<ModuleResult>(result);
+        Assert.Equal("TARGET_OUT_OF_RANGE", refused.Reason);
+        Assert.Equal("miningLaser", refused.EffectName);
+        Assert.Equal(range, refused.DesiredRange);
+        Assert.Equal(range + 1.01, refused.ActualDistance);
+        Assert.Equal((await rig.Items.GetAsync(rock))!.TypeId, refused.TargetType);
+        Assert.DoesNotContain(rig.Sim.Heard, message => message is SimActivate);
+
+        rig.Sim.MeasureAnswer = range + 1;
+        StartModule(rig, flying);
+        var cycle = await SettleAsync(rig, ModuleCycle(flying, flying.Module, rock, 1));
+        Assert.True(cycle.Accepted, cycle.Reason);
+        Assert.True(cycle.DeliveredUnits > 0);
+    }
+
+    [PgFact]
     public async Task A_module_cycle_whose_rock_is_beyond_the_module_reach_is_refused_as_out_of_range()
     {
         await using var rig = await Rig.CreateAsync();
@@ -437,6 +463,34 @@ public class WorkCycleHostTests
                 Assert.Equal(2, e.Args.Length);
                 return (JsSemantics.StringValue(e.Args[0])!, Assert.IsType<PyDict>(e.Args[1]));
             });
+
+    [PgFact]
+    public async Task A_salvager_checks_reach_before_start_and_reports_an_empty_wreck_once()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.Ships.SalvageRewardRoll = () => 0;
+        var (flying, wreck, wreckType) = await SalvagerOnWreckAsync(rig);
+        var snapshot = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(flying.Character));
+        var range = snapshot.World.Get(flying.Module, 54);
+        rig.Sim.MeasureAnswer = range + 2;
+
+        var result = await rig.Space.ActivateAsync(flying.Session, flying.Module, "salvaging", wreck, 1000, CancellationToken.None);
+
+        var refused = Assert.IsType<ModuleResult>(result);
+        Assert.Equal("TARGET_OUT_OF_RANGE", refused.Reason);
+        Assert.Equal(wreckType, refused.TargetType);
+        Assert.Equal(snapshot.Ship.TypeId, refused.ShipType);
+        Assert.DoesNotContain(rig.Sim.Heard, message => message is SimActivate);
+
+        rig.Sim.MeasureAnswer = range + 1;
+        StartModule(rig, flying);
+        var cycle = SalvageCycle(flying, flying.Module, wreck, 6);
+        Assert.True((await SettleAsync(rig, cycle)).Accepted);
+        Assert.True((await SettleAsync(rig, cycle)).Accepted);
+        var (name, body) = Assert.Single(RemoteMessagesOf(flying));
+        Assert.Equal("CustomNotify", name);
+        Assert.Equal("Salvaging succeeded, but nothing of value was found.", JsSemantics.StringValue(Assert.Single(body.Entries).Value));
+    }
 
     [PgFact]
     public async Task A_granted_salvage_tells_the_pilot_what_it_recovered_and_announces_the_wreck_salvaged()

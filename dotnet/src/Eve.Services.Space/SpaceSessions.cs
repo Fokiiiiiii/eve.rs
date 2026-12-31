@@ -1519,7 +1519,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     RecordTrafficCharge(scan);
                     break;
                 case SimServiceNotify { Service: "homefront", Method: "RemoteArmorRepaired" or "RemoteShieldBoosted" } repair:
-                    RecordProjectRepair(repair);
+                    if (RecordProjectRepair(repair) is { } assistance)
+                        QueueObjectiveChange(IncursionRepair.Topic, assistance, $"instance:{assistance.InstanceId}");
                     RecordObjectiveChange(repair);
                     break;
                 case SimServiceNotify { Service: "homefront", Method: "ObjectiveChanged" } change:
@@ -1689,6 +1690,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     ForgetLockedTarget(destroyed.ShipId);
                     NoteAttackOn(destroyed.ShipId);
                     var finalBlow = FinalBlowPilot(destroyed.KillerShipId);
+                    // The killing blow can complete the site. Publish earlier repairs first.
+                    Task priorChanges;
+                    lock (_objectiveChangesSync) priorChanges = _objectiveChanges;
                     Background(async () =>
                     {
                         try
@@ -1697,7 +1701,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                                 p.SimulationScene.InstanceId == room.InstanceId && p.SimulationScene.RoomIndex == room.RoomIndex) is { } owner)
                                 await AirLossAsync(owner, destroyed);
                             else
-                                await FinishNpcDeathAsync(npc, destroyed, finalBlow);
+                                await FinishNpcDeathAsync(npc, destroyed, finalBlow, priorChanges);
                         }
                         finally { _pendingNpcKills.TryRemove(destroyed.ShipId, out _); }
                     });

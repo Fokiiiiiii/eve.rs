@@ -14,8 +14,9 @@ public enum IncursionRefusal
     LowContribution = 12,
 }
 
-/// <summary>What a pilot did in a site as a member of one fleet (0: in none): the damage dealt to its ships, and whether it aided another member.</summary>
-public sealed record IncursionContribution(long CharacterId, long FleetId, double Damage, bool Assisted);
+/// <summary>Damage and HP restored by target in one fleet. Assisted preserves credits stored before per-target accounting.</summary>
+public sealed record IncursionContribution(long CharacterId, long FleetId, double Damage, bool Assisted,
+    IReadOnlyDictionary<long, double>? Repairs = null);
 
 /// <summary>A pilot on the grid of the last ship that a site lost.</summary>
 public sealed record IncursionCrewMember(long CharacterId, long FleetId, bool Capsule, bool Cloaked);
@@ -74,15 +75,18 @@ public static class IncursionRewardRules
             .Where(fleet => fleet.Damage > 0)
             .OrderByDescending(fleet => fleet.Damage).ThenBy(fleet => fleet.Id)
             .Select(fleet => fleet.Id).FirstOrDefault();
+        var participants = contributions.Where(part => winner > 0 && part.FleetId == winner).ToDictionary(part => part.CharacterId);
+        var eligibleTargets = crew.Where(pilot => pilot.FleetId == winner && participants.GetValueOrDefault(pilot.CharacterId)?.Damage > 0)
+            .Select(pilot => pilot.CharacterId).ToHashSet();
         IncursionRefusal? RefusalOf(IncursionCrewMember pilot)
         {
             if (pilot.FleetId <= 0) return IncursionRefusal.NotInFleet;
             if (pilot.Capsule) return IncursionRefusal.ShipNotAllowed;
             if (pilot.Cloaked) return IncursionRefusal.Cloaked;
             if (winner > 0 && pilot.FleetId != winner) return IncursionRefusal.NotBestFleet;
-            return contributions.Any(part => part.CharacterId == pilot.CharacterId && part.FleetId == winner && (part.Damage >= MinimumDamage || part.Assisted))
-                ? null
-                : IncursionRefusal.LowContribution;
+            if (!participants.TryGetValue(pilot.CharacterId, out var part)) return IncursionRefusal.LowContribution;
+            var restored = part.Repairs?.Where(pair => eligibleTargets.Contains(pair.Key)).Sum(pair => pair.Value) ?? 0;
+            return part.Assisted || part.Damage + restored >= MinimumDamage ? null : IncursionRefusal.LowContribution;
         }
         return crew.OrderBy(pilot => pilot.CharacterId).Select(pilot => new IncursionDecision(pilot.CharacterId, RefusalOf(pilot))).ToList();
     }

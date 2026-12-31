@@ -43,6 +43,13 @@ public sealed partial class SpaceContainers
     /// <summary>The deployable id of the pocket of a dungeon's room after the entry (its index is 1 or more).</summary>
     public static long RoomPocketDeployableId(long instanceId, int roomIndex) => RoomPocketIdBase + instanceId * IdSlotsPerInstance + roomIndex;
 
+    internal static long PocketInstanceId(long deployableId) => deployableId switch
+    {
+        > PocketIdBase => deployableId - PocketIdBase,
+        > RoomPocketIdBase and < PocketIdBase => (deployableId - RoomPocketIdBase) / IdSlotsPerInstance,
+        _ => 0,
+    };
+
     /// <summary>The deployable id of an acceleration gate of a dungeon: the instance and the gate's place in its dungeon's gate list.</summary>
     public static long AccelerationGateDeployableId(long instanceId, int gateIndex) => AccelerationGateIdBase + instanceId * IdSlotsPerInstance + gateIndex;
 

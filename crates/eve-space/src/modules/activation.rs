@@ -358,22 +358,7 @@ impl Scene {
         if let Some(reason) = velocity_refusal(&effect.rules, (v.x * v.x + v.y * v.y + v.z * v.z).sqrt()) {
             return vec![Out::Refused { session, command: CODE, reason }];
         }
-        if let Some(Action::MicroJumpDrive { distance_meters, cooldown_ms, field }) = effect.action.as_ref() {
-            if pilot.modules.blocks_jump(pilot.ship.spec.ship_id) {
-                return vec![Out::Refused { session, command: CODE, reason: "JUMP_DISRUPTED" }];
-            }
-            if field.is_some() && self.system().security >= 0.45 {
-                return vec![Out::Refused { session, command: CODE, reason: "DISALLOWED_IN_HIGH_SEC" }];
-            }
-            if !distance_meters.is_finite()
-                || *distance_meters <= 0.0
-                || *cooldown_ms <= 0
-                || effect.repeat != 1
-            {
-                return vec![Out::Refused { session, command: CODE, reason: "BAD_MJD" }];
-            }
-        }
-        // All module reactivation delays use the same client timer, including a jump drive's spool-end delay.
+        // a module that waits after it stopped (its reactivation delay, 669) does not start again before the time has passed
         if let Some(&(_, stopped, until)) = pilot
             .modules
             .reactivation
@@ -387,6 +372,24 @@ impl Scene {
                     remaining_ms: until.saturating_sub(now) / (TICKS_PER_SECOND / 1000),
                 },
             }];
+        }
+        if let Some(Action::MicroJumpDrive { distance_meters, cooldown_ms, field }) = effect.action.as_ref() {
+            if pilot.modules.blocks_jump(pilot.ship.spec.ship_id) {
+                return vec![Out::Refused { session, command: CODE, reason: "JUMP_DISRUPTED" }];
+            }
+            if pilot.micro_jump_scrambled(now) {
+                return vec![Out::Refused { session, command: CODE, reason: "MICRO_JUMP_DRIVE_BLOCKED" }];
+            }
+            if field.is_some() && self.system().security >= 0.45 {
+                return vec![Out::Refused { session, command: CODE, reason: "DISALLOWED_IN_HIGH_SEC" }];
+            }
+            if !distance_meters.is_finite()
+                || *distance_meters <= 0.0
+                || *cooldown_ms <= 0
+                || effect.repeat != 1
+            {
+                return vec![Out::Refused { session, command: CODE, reason: "BAD_MJD" }];
+            }
         }
         // a smartbomb that the safety forbids does not start with another pilot in its range
         if let Some(Action::Smartbomb { range, hurts_pilots: false, .. }) = effect.action.as_ref()
@@ -435,6 +438,11 @@ impl Scene {
             && !strike.is_valid()
         {
             return vec![Out::Refused { session, command: CODE, reason: "BAD_STRIKE" }];
+        }
+        if matches!(effect.action, Some(Action::Mining { .. } | Action::Salvage { .. }))
+            && !self.locked_by(session).contains(&effect.target_id)
+        {
+            return vec![Out::Refused { session, command: CODE, reason: "TARGET_NOT_LOCKED" }];
         }
         if let Some(Action::Tractor { range, .. }) = effect.action.as_ref() {
             if effect.target_id <= 0 {
@@ -868,10 +876,8 @@ impl Scene {
         out
     }
 
-    /// The host changes the rounds of a gun of this session's ship (a pilot loaded it or unloaded it in space): a gun that runs keeps its rounds here, so what they
-    /// come to is decided here and the host is told (`ChargeAdjusted`). A gun that does not run is not here: the host has its rounds and is told so. A gun that
-    /// runs a charge of another kind than the one the host loads is left as it is (the rounds it fires are those it began the cycle with). The client is told by
-    /// the host; the next shot tells it the rounds that are in the slot then.
+    /// Apply inventory changes to a running module's remaining charges. The current cycle keeps the charge
+    /// it spent at its start. Only a matching charge type can replenish the next cycle.
     pub fn adjust_charge(
         &mut self,
         request_id: u64,
@@ -905,18 +911,20 @@ impl Scene {
         let Some(run) = pilot.modules.running.iter_mut().find(|r| r.effect.module_id == module_id) else {
             return answer(false, 0, 0, 0, None);
         };
-        let (Some(charge), Some(rounds)) =
-            (run.effect.turret.as_ref().and_then(|t| t.charge), run.rounds.as_mut())
-        else {
+        let turret_charge = run.effect.turret.as_ref().and_then(|turret| turret.charge);
+        let loaded_type = turret_charge
+            .map(|charge| charge.type_id)
+            .or_else(|| run.effect.action.as_ref().and_then(Action::charge_use).map(|(type_id, ..)| type_id));
+        let (Some(loaded_type), Some(rounds)) = (loaded_type, run.rounds.as_mut()) else {
             return answer(false, 0, 0, 0, None);
         };
         let before = *rounds;
         let added_crystal_wear = match op {
-            ChargeOp::Add { crystal_wear, .. } if charge.type_id == charge_type => Some(crystal_wear),
+            ChargeOp::Add { crystal_wear, .. } if loaded_type == charge_type => Some(crystal_wear),
             _ => None,
         };
         *rounds = match op {
-            ChargeOp::Add { capacity, available, .. } if charge.type_id == charge_type => {
+            ChargeOp::Add { capacity, available, .. } if loaded_type == charge_type => {
                 before + (capacity - before).max(0).min(available.max(0))
             }
             ChargeOp::Add { .. } => before,
@@ -935,8 +943,8 @@ impl Scene {
             true,
             before,
             after,
-            charge.type_id,
-            if before > after { charge.crystal_wear } else { None },
+            loaded_type,
+            if before > after { turret_charge.and_then(|charge| charge.crystal_wear) } else { None },
         );
         if waiting {
             out.extend(if after > 0 {

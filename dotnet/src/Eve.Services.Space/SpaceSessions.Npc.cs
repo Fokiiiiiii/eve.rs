@@ -330,7 +330,7 @@ public sealed partial class SpaceSessions
     /// <summary>
     /// Records a Host-owned NPC death and captures the eligible recipients before handing it to durable settlement.
     /// </summary>
-    private async Task FinishNpcDeathAsync(NpcShip npc, SimDestroyed destroyed, Pilot? killer)
+    private async Task FinishNpcDeathAsync(NpcShip npc, SimDestroyed destroyed, Pilot? killer, Task priorChanges)
     {
         var attackers = TakeKillmailAttackers(destroyed.ShipId, destroyed.KillerShipId, out var damageTaken, out _);
         if (npc.Objective is not null && Events is { } events)
@@ -388,7 +388,10 @@ public sealed partial class SpaceSessions
                 ? death with { BountySharers = await NpcBountySharersAsync(kill.FinalBlowCharacterId, destroyed, token) }
                 : death;
         if (Events is { } bus)
+        {
+            await priorChanges;
             await CaptureNpcDeathAsync(bus, NpcDeathTopic, $"ship:{kill.ShipId}", CaptureSharersAsync);
+        }
         else
             await SettleNpcDeathAsync(await CaptureSharersAsync(CancellationToken.None), killer?.Session, null, CancellationToken.None);
     }
@@ -415,19 +418,16 @@ public sealed partial class SpaceSessions
     /// </summary>
     public Func<EventContext, SettledNpcDeath, CancellationToken, Task>? NpcDeathSettlingAsync { get; set; }
 
-    /// <summary>The last remote assistance a pilot started for another one: whom, where and when. It counts as long as the damage of the killmails does.</summary>
-    private readonly ConcurrentDictionary<long, (long Aided, int SolarSystemId, long AtMs)> _lastAid = new();
-
-    private IReadOnlyList<NpcGridPilot> GridPilots(IReadOnlyList<long>? characterIds, int solarSystemId)
+    internal IReadOnlyList<NpcGridPilot> GridPilots(IReadOnlyList<long>? characterIds, int solarSystemId)
     {
-        var now = _nowUnixMs();
         var fileTime = FileTimeNow();
         var onGrid = (characterIds ?? []).ToHashSet();
-        return onGrid.Count == 0 ? [] : _pilots.Values.Where(pilot => onGrid.Contains(pilot.CharacterId)).DistinctBy(pilot => pilot.CharacterId)
+        return onGrid.Count == 0 ? [] : _pilots.Values
+            .Where(pilot => pilot.SolarSystemId == solarSystemId && onGrid.Contains(pilot.CharacterId))
+            .DistinctBy(pilot => pilot.CharacterId)
             .Select(pilot => new NpcGridPilot(pilot.CharacterId,
                 pilot.TypeId == CharacterShips.CapsuleTypeId || _statics.Type(pilot.TypeId)?.GroupId == CapsuleGroup,
-                IsCloaked(pilot, fileTime),
-                _lastAid.TryGetValue(pilot.CharacterId, out var aid) && aid.SolarSystemId == solarSystemId && now - aid.AtMs <= KillmailDamageLedgerTtlMs ? aid.Aided : 0))
+                IsCloaked(pilot, fileTime), 0))
             .ToList();
     }
 

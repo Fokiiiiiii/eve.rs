@@ -20,7 +20,8 @@ impl Scene {
         {
             let module_id = run.effect.module_id;
             let cooldown_until = at.saturating_add((*cooldown_ms).saturating_mul(TICKS_PER_SECOND / 1000));
-            let scrammed = pilot.incoming.mwd_blocked() || pilot.modules.blocks_jump(pilot.ship.spec.ship_id);
+            let scrammed =
+                pilot.micro_jump_scrambled(at) || pilot.modules.blocks_jump(pilot.ship.spec.ship_id);
             let (owner, ship_id) = {
                 let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
                 pilot.modules.reactivation.retain(|(id, _, _)| *id != module_id);
@@ -133,7 +134,10 @@ impl Scene {
         let refresh =
             refresh_running(&mut pilot.modules.running[index], &pilot.ship.spec, session, owner, at);
         let run = pilot.modules.running[index].clone();
-        let cycle_capacitor_need = if run.rounds.is_some_and(|rounds| rounds <= 0) {
+        // A fitting refresh can replace the charged action while the empty magazine still has a round count.
+        let cycle_capacitor_need = if run.rounds.is_some_and(|rounds| rounds <= 0)
+            && matches!(run.effect.action, Some(Action::Charged { fallback: Some(_), .. }))
+        {
             run.effect.fallback_capacitor_need
         } else {
             run.effect.capacitor_need

@@ -63,8 +63,9 @@ public static class ModuleRefusals
             // the reference's wording for a module that cannot start (moduleOperation.js MODULE_INCAPACITATED: "is too damaged to activate.")
             "MODULE_INCAPACITATED" => MachoErrors.Notice($"{name} is too damaged to activate."),
             "NOT_ENOUGH_CAPACITOR" => MachoErrors.Notice("You do not have enough capacitor to activate that module."),
-            // the reference's wording for a microwarpdrive held by a warp scrambler (moduleOperation.js MICROWARPDRIVE_BLOCKED)
-            "MICROWARPDRIVE_BLOCKED" => MachoErrors.Notice("That module cannot be activated while you are warp scrambled."),
+            // moduleOperation.js distinguishes immobilization from an incoming scrambler.
+            "JUMP_DISRUPTED" => MachoErrors.Notice("That module cannot be activated while your ship is immobilized."),
+            "MICROWARPDRIVE_BLOCKED" or "MICRO_JUMP_DRIVE_BLOCKED" => MachoErrors.Notice("That module cannot be activated while you are warp scrambled."),
             // a running module blocks this one (activationBlocked 1349; the client's own UserError, fittingDogmaLocation: ModuleIsBlocked, moduleName the type)
             "MODULE_BLOCKED" => MachoErrors.ThrowUserError("ModuleIsBlocked", ("moduleName", new PyTuple([new PyInt(TypeReference), new PyInt(refusal.ModuleType)]))),
 
@@ -86,8 +87,16 @@ public static class ModuleRefusals
             // a module under nanite repair does not run, and no module is overheated while one is repaired (the wording is ours: the client has no text for it)
             "MODULE_REPAIRING" => MachoErrors.Notice($"{name} cannot be activated while it is being repaired."),
             "REPAIR_IN_PROGRESS" => MachoErrors.Notice("You cannot overheat a module while a module is being repaired."),
-            // DeniedActivateInWarp has no substitution values (EveJS moduleOperation.js).
+            // moduleOperation.js, _throwModuleActivationUserError.
             "MODULE_WARP_BLOCKED" => MachoErrors.ThrowUserError("DeniedActivateInWarp"),
+            "DISALLOWED_IN_HIGH_SEC" => MachoErrors.ThrowUserError("CantInHighSecSpace"),
+            "TARGET_RESISTS_SCAN" => MachoErrors.Notice("That ship is resistant to your scan."),
+            "VELOCITY_TOO_HIGH" => MachoErrors.Notice("You are moving too fast to activate that module."),
+            "ABYSSAL_CLOAK_RESTRICTED" => MachoErrors.Notice("You cannot cloak inside Abyssal Deadspace."),
+            "ANALYZER_TARGET_INVALID" => MachoErrors.Notice("That target cannot be hacked with this analyzer."),
+            "ANALYZER_TYPE_MISMATCH" => MachoErrors.Notice("That analyzer is not compatible with this container."),
+            "ANALYZER_TARGET_BUSY" => MachoErrors.Notice("That container is already being hacked."),
+            "ANALYZER_RANGE_UNAVAILABLE" => MachoErrors.Notice("Unable to determine this analyzer's activation range."),
             // the client's own UserErrors (FakeCloaking.PreStartChecks): the ship cannot cloak, or disallows a cloak
             "CLOAK_SHIP_UNSUITABLE" => MachoErrors.ThrowUserError("CantCloakTooShipUnsuitable"),
             "CLOAK_DISALLOWED" => MachoErrors.ThrowUserError("CantCloak"),
@@ -113,8 +122,9 @@ public static class ModuleRefusals
             // The entosis link works on a sovereignty hub only.
             "ENTOSIS_TARGET_NOT_SOV_HUB" => MachoErrors.Notice($"{name} can only act on a sovereignty hub."),
             "ALLIANCE_MEMBERSHIP_REQUIRED" => MachoErrors.Notice($"{name} can only be used by a member of an alliance."),
-            // a module of a group of which one runs at a time (the reactive armor hardeners) while another of its group runs
-            "MAX_GROUP_ACTIVE" => MachoErrors.Notice($"{name} cannot run while another module of its group is active."),
+            // fittingDogmaLocation._CheckIfTooManyModulesInGroupAreActive uses the raw type ID.
+            "MAX_GROUP_ACTIVE" => MachoErrors.ThrowUserError("EffectCrowdedOut",
+                ("module", new PyInt(refusal.ModuleType)), ("count", new PyInt(refusal.ActiveGroupCount))),
             _ when refusal.Reason?.EndsWith("_NOT_IMPLEMENTED", StringComparison.Ordinal) == true =>
                 throw new InvalidOperationException($"Unsupported module activation: {refusal.Reason}."),
             _ => MachoErrors.Notice($"Failed to activate {name}: {refusal.Reason ?? "unknown error"}."),

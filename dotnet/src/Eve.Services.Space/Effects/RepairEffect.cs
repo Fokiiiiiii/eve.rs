@@ -31,12 +31,14 @@ internal sealed class RepairEffect : ShipEffect
     }
 
     /// <summary>The package of a repair with its action: the cycle, its cost, and what the client is told. The ancillary repairers pass the action they charge.</summary>
-    internal static SimEffect Package(ModuleEffectContext module, SimAction action)
+    internal static SimEffect Package(ModuleEffectContext module, SimAction action, long? boosterChargeId = null)
     {
         var (duration, capacitor, durationAttribute) = module.Cycle();
+        var unloadedCost = boosterChargeId is { } id ? module.UnloadedCapacitorNeed(id) : capacitor;
+        if (boosterChargeId is not null) capacitor = 0;
         SimChange[] told = [new(module.ModuleId, CapacitorNeed, capacitor), new(module.ModuleId, durationAttribute, Three(duration))];
         return new SimEffect(
             module.ModuleId, module.Module.TypeId, module.Effect.Id, module.Effect.Guid, duration, capacitor, Math.Max(1, module.Repeat), 0, null, null, told, told, null,
-            action);
+            action, FallbackCapacitorNeed: action is SimAction.Charged ? unloadedCost : 0);
     }
 }

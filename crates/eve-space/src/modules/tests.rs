@@ -970,14 +970,13 @@ fn an_active_cloak_hides_a_ship_from_locking_until_the_module_ends() {
         labels(&started)
     );
     assert_eq!(scene.pilots[&A].cloak, crate::visibility::CloakState::Cloaked);
-    for (session, target) in [(B, ship_id), (A, target_id)] {
-        let refused = scene.target_order(session, crate::targeting::Order::Lock(target), t);
-        assert!(
-            refused
-                .iter()
-                .any(|event| matches!(event, Out::TargetRefused { reason: "TARGET_NOT_FOUND", .. }))
-        );
-    }
+    let incoming = scene.target_order(B, crate::targeting::Order::Lock(ship_id), t);
+    assert!(matches!(incoming.as_slice(), [Out::TargetRefused { reason: "TARGET_NOT_FOUND", .. }]));
+    let outgoing = scene.target_order(A, crate::targeting::Order::Lock(target_id), t);
+    assert!(matches!(
+        outgoing.as_slice(),
+        [Out::TargetRefused { reason: "SOURCE_CLOAKED", target_type: 601, .. }]
+    ));
     let (_, cloaked_at) = poll_until(&mut scene, t, 1.1);
     assert!(!scene.pilots[&B].sees.contains(&A));
     scene.deactivate(A, MODULE, cloaked_at);
@@ -1136,6 +1135,90 @@ fn a_power_booster_transfers_to_its_own_ship_and_spends_one_charge_per_cycle() {
     assert!(last.iter().any(|event| matches!(event, Out::ModuleEnded { module_id: MODULE, reason: 4, .. })));
     assert!(!last.iter().any(|event| matches!(event, Out::ChargeSpent { .. })));
     assert!(!scene.pilots[&A].modules.running.iter().any(|run| run.effect.module_id == MODULE));
+}
+
+#[test]
+fn a_running_ancillary_repairer_uses_reloaded_charges_on_the_next_cycle() {
+    use crate::link::ChargeOp;
+    let (mut scene, t) = hurt();
+    let mut effect = repairer(Layer::Armor, 15.0, Applies::CycleEnd);
+    effect.fallback_capacitor_need = effect.capacitor_need;
+    effect.action = Some(Action::Charged {
+        action: Box::new(effect.action.take().unwrap()),
+        fallback: Some(Box::new(Action::Repair {
+            layer: Layer::Armor,
+            amount: 5.0,
+            when: Applies::CycleEnd,
+        })),
+        charge_type_id: 91001,
+        charge_flag: 27,
+        charge_per_cycle: 1,
+        charges: 1,
+    });
+    let started = scene.activate(A, effect, t);
+    assert!(started.iter().any(|event| matches!(event, Out::ChargeSpent { rounds_left: 0, .. })));
+    let (_, at) = poll_until(&mut scene, t, 5.0);
+    let before = layers(&scene, at).armor;
+    let loaded = scene.adjust_charge(
+        1,
+        A,
+        MODULE,
+        91001,
+        ChargeOp::Add { capacity: 3, available: 2, crystal_wear: None },
+        at,
+    );
+    assert!(matches!(
+        loaded.as_slice(),
+        [Out::ChargeAdjusted { running: true, before: 0, after: 2, charge_type: 91001, .. }]
+    ));
+    let (out, at) = poll_until(&mut scene, at, 5.0);
+    assert!((layers(&scene, at).armor - before - 5.0).abs() < 0.001);
+    assert!(out.iter().any(|event| matches!(event, Out::ChargeSpent { rounds_left: 1, .. })));
+    let removed = scene.adjust_charge(2, A, MODULE, 91001, ChargeOp::Remove { quantity: 0 }, at);
+    assert!(matches!(removed.as_slice(), [Out::ChargeAdjusted { before: 1, after: 0, .. }]));
+    let before = layers(&scene, at).armor;
+    let (out, at) = poll_until(&mut scene, at, 5.0);
+    assert!((layers(&scene, at).armor - before - 15.0).abs() < 0.001);
+    assert!(!out.iter().any(|event| matches!(event, Out::ChargeSpent { .. })));
+}
+
+#[test]
+fn an_unloaded_ancillary_booster_pays_the_refreshed_cost_after_its_last_charge() {
+    let (mut scene, t) = hurt();
+    let mut effect = repairer(Layer::Shield, 20.0, Applies::CycleStart);
+    let repair = effect.action.take().unwrap();
+    effect.capacitor_need = 0.0;
+    effect.fallback_capacitor_need = 10.0;
+    effect.action = Some(Action::Charged {
+        action: Box::new(repair.clone()),
+        fallback: Some(Box::new(repair.clone())),
+        charge_type_id: 91002,
+        charge_flag: 27,
+        charge_per_cycle: 1,
+        charges: 1,
+    });
+    let start = scene.activate(A, effect, t);
+    assert!(start.iter().any(|event| matches!(event, Out::ChargeSpent { rounds_left: 0, .. })));
+
+    // A fitting refresh now builds a plain repair with no charge wrapper.
+    scene.update_effect(
+        A,
+        MODULE,
+        PendingUpdate {
+            duration_ms: 5_000.0,
+            capacitor_need: 7.0,
+            fallback_capacitor_need: 0.0,
+            turret: None,
+            action: Some(Box::new(repair)),
+            changes: vec![],
+        },
+        None,
+    );
+    let boundary = t + 5 * SECOND;
+    let before = charge(&scene, A, boundary);
+    let (out, _) = poll_until(&mut scene, t, 5.0);
+    assert_eq!(charge(&scene, A, boundary), before - 7.0);
+    assert!(!out.iter().any(|event| matches!(event, Out::ChargeSpent { .. } | Out::ModuleEnded { .. })));
 }
 
 #[test]
@@ -2090,6 +2173,44 @@ fn project_repairs_distinguish_the_restored_layer_on_ordinary_ships() {
             Out::ServiceNotify { session: B, method, args, .. }
                 if *method == name && args[2] == id(scene.combat_owner(A)) && args[3] == real(restored))));
         assert!(scene.mend_remote(A, partner(), layer, 1_000.0, t).is_empty());
+    }
+}
+
+#[test]
+fn remote_repair_identifies_the_pocket_only_when_both_ships_are_in_range() {
+    let (mut scene, t) = reaching(5_000.0);
+    let here = scene.pilots[&A].ship.position;
+    let pocket_id = 4_500_000_000_000_000_123;
+    scene.place_deadspace_pocket(
+        crate::link::DisruptorPlacement {
+            deployable_id: pocket_id,
+            solar_system_id: scene.solar_system_id(),
+            name: "Deadspace Pocket".to_string(),
+            type_id: 0,
+            group_id: 0,
+            position: [here.x + 250_000.0, here.y, here.z],
+            radius: 1_000_000_000.0,
+            range: 0.0,
+            active: true,
+            owner_id: 0,
+            corporation_id: 0,
+            alliance_id: 0,
+            ship_id: 0,
+        },
+        t,
+    );
+    for (offset, inside) in [(0.0, true), (-1.0, false)] {
+        scene.pilots.get_mut(&A).unwrap().ship.position.x = here.x + offset;
+        hurt_partner(&mut scene, t);
+        let out = scene.mend_remote(A, partner(), Layer::Armor, 100.0, t);
+        let args = out
+            .iter()
+            .find_map(|event| match event {
+                Out::ServiceNotify { session: B, method: "RemoteArmorRepaired", args, .. } => Some(args),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(args.get(8), inside.then(|| id(pocket_id)).as_ref());
     }
 }
 
@@ -3132,8 +3253,29 @@ fn jump_field_selects_at_spool_end_and_accounts_for_capitals_separately() {
         let p = passenger.ship.position;
         let travel = (p.x - before.x).hypot(p.y - before.y).hypot(p.z - before.z);
         assert!((travel - if carried { 100_000.0 } else { 0.0 }).abs() < 0.01);
-        assert_eq!(passenger.warp_blocked_until > deadline, carried);
+        assert_eq!(passenger.post_jump_scramble_until > deadline, carried);
         assert_jump_cooldown(&scene.activate(A, drive, deadline + SECOND), A);
+        if carried {
+            let held = scene.activate(B, micro_jump_drive(), deadline + SECOND);
+            assert_eq!(refusal_of(&held), "MICRO_JUMP_DRIVE_BLOCKED");
+            assert!(accepted(&scene.activate(B, micro_jump_drive(), deadline + 5 * SECOND)));
+        }
+    }
+}
+
+#[test]
+fn only_a_scrambler_blocks_a_micro_jump_drive_before_spool() {
+    for blocks_mwd in [false, true] {
+        let (mut scene, t) = reaching(3_000.0);
+        let tackle = holding(MODULE + 201, Remote::Scramble { strength: 1.0, blocks_mwd }, "warpScrambler");
+        assert!(accepted(&scene.activate(A, tackle, t)));
+        let start = scene.activate(B, micro_jump_drive(), t);
+        if blocks_mwd {
+            assert_eq!(refusal_of(&start), "MICRO_JUMP_DRIVE_BLOCKED");
+            assert!(!scene.pilots[&B].modules.is_mjd_spooling());
+        } else {
+            assert!(accepted(&start));
+        }
     }
 }
 
@@ -3214,6 +3356,9 @@ fn a_scram_at_mjd_spool_end_aborts_and_cooldown_expires() {
     assert!(!scene.pilots[&B].modules.running.iter().any(|run| run.effect.module_id == MODULE + 200));
 
     assert_jump_cooldown(&scene.activate(B, micro_jump_drive(), deadline + SECOND), B);
+    scene.deactivate(A, MODULE + 201, deadline + SECOND);
+    poll_until(&mut scene, deadline + SECOND, 8.0);
+    assert!(!scene.pilots[&B].incoming.mwd_blocked());
     let expired = scene.activate(B, micro_jump_drive(), deadline + 180 * SECOND);
     assert!(expired.iter().any(|out| matches!(out, Out::Accepted { .. })));
 }
@@ -4077,6 +4222,22 @@ fn lifecycle_auto_repeat_keeps_running_past_the_client_display_count() {
 }
 
 #[test]
+fn mining_and_salvaging_require_a_completed_lock_before_the_first_cycle() {
+    let (mut scene, now) = mining_rock(99_300_111);
+    scene.place_wreck(tractor_wreck(&scene, WRECK), now);
+    scene.target_order(A, Order::Clear, now);
+    let laser = mining_on(99_300_111, 1_000);
+    let mut salvager = mining_on(WRECK, 1_000);
+    salvager.action = Some(Action::Salvage { access_bonus: 5.0 });
+    for effect in [laser, salvager] {
+        scene.target_order(A, Order::Lock(effect.target_id), now);
+        let out = scene.activate(A, effect, now);
+        assert_eq!(refusal_of(&out), "TARGET_NOT_LOCKED");
+        assert!(effect_states(&out, A, MODULE).is_empty());
+    }
+}
+
+#[test]
 fn a_mining_cycle_asks_the_host_at_its_end_and_parks_until_the_answer() {
     let (mut scene, t) = reaching(0.0);
     assert!(matches!(scene.activate(A, mining(3), t).first(), Some(Out::Accepted { command: 17, .. })));
@@ -4523,6 +4684,8 @@ fn a_tractor_pulls_its_locked_wreck_toward_the_hold_distance_and_lets_go_when_st
     tractor.repeat = 1000;
     tractor.target_id = WRECK;
     let module = tractor.module_id;
+    // tractorBeamRuntime.resolvePersistentRepeat keeps the beam visible for twelve hours of ten-second cycles.
+    assert_eq!(tractor.fx_repeat(), Some(4_320));
     let accepted = scene.activate(A, tractor, t);
     assert!(!accepted.iter().any(|out| matches!(out, Out::Refused { .. })), "the beam is accepted");
     let source = scene.pilots[&A].ship.spec.ship_id;
@@ -6080,7 +6243,10 @@ fn a_lock_is_refused_for_the_targeting_delay_of_the_cloak_that_ended_and_modules
         scene.poll(refused_at);
         let refused = scene.target_order(A, crate::targeting::Order::Lock(b_ship), refused_at);
         assert!(
-            refused.iter().any(|o| matches!(o, Out::TargetRefused { reason: "TARGET_NOT_FOUND", .. })),
+            matches!(
+                refused.as_slice(),
+                [Out::TargetRefused { reason: "SENSORS_RECALIBRATING", target_type: 601, .. }]
+            ),
             "{delay_ms} ms: {:?}",
             labels(&refused)
         );

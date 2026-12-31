@@ -15,6 +15,25 @@ public class ScannerHostTests
     private const int Tritanium = 34;
 
     [PgFact]
+    public async Task A_blockade_runner_resists_a_locked_in_range_cargo_scan_before_the_first_cycle()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var types = await new Eve.Sde.SdeReader(rig.Source).ReadTypeSummariesAsync();
+        var blockadeRunner = DroneHostTests.SdeTypeId(types, "Viator");
+        var (scanner, target, _) = await ScannerAndTargetAsync(rig, "Cargo Scanner I", blockadeRunner);
+        var targetId = ShipOf(target);
+        rig.Sim.TargetAnswer = rig.Sim.TargetAnswer with { Pending = false, Targets = [targetId] };
+        rig.Sim.MeasureAnswer = 1000;
+
+        var result = await rig.Space.ActivateAsync(scanner.Session, scanner.Module, "cargoScan", targetId, 1, CancellationToken.None);
+
+        Assert.Equal("TARGET_RESISTS_SCAN", result?.Reason);
+        Assert.DoesNotContain(rig.Sim.Heard, message => message is SimActivate);
+        Assert.Empty(Revealed(scanner, "OnCargoScanComplete"));
+        Assert.Empty(Revealed(target, "OnCargoScanComplete"));
+    }
+
+    [PgFact]
     public async Task A_granted_cargo_scan_reveals_the_hold_of_the_locked_ship_once_and_its_fittings_are_not_in_it()
     {
         await using var rig = await Rig.CreateAsync();
@@ -85,13 +104,13 @@ public class ScannerHostTests
     }
 
     /// <summary>A pilot with a scanner of <paramref name="scannerName"/> fitted, and a second pilot in the same system whose ship is the target.</summary>
-    private static async Task<(DroneHostTests.Flying Scanner, DroneHostTests.Flying Target, int ScannerType)> ScannerAndTargetAsync(Rig rig, string scannerName)
+    private static async Task<(DroneHostTests.Flying Scanner, DroneHostTests.Flying Target, int ScannerType)> ScannerAndTargetAsync(Rig rig, string scannerName, int? targetTypeId = null)
     {
         var types = await new Eve.Sde.SdeReader(rig.Source).ReadTypeSummariesAsync();
         var scannerType = DroneHostTests.SdeTypeId(types, scannerName);
         var scanner = await DroneHostTests.FlyingWithADroneAsync(rig, minerTypeId: scannerType);
         // a second pilot needs its own session: the rig's sessions are keyed by their id
-        var target = await DroneHostTests.FlyingWithADroneAsync(rig, characterName: "Scanned Pilot", sessionId: 2);
+        var target = await DroneHostTests.FlyingWithADroneAsync(rig, characterName: "Scanned Pilot", sessionId: 2, shipTypeId: targetTypeId);
         Assert.Equal(scanner.System, target.System);
         await rig.Statics.EnsureTypesAsync([scannerType]);
         return (scanner, target, scannerType);

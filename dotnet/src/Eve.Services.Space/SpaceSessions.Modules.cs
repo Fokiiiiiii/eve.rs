@@ -9,6 +9,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Npc;
 using Eve.Services.Ships;
+using Eve.Services.Space.Scanning;
 using Eve.Ships;
 using Eve.Space;
 using Eve.Universe;
@@ -18,6 +19,9 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceSessions
 {
+    // miningRuntime.js and salvagerRuntime.js allow one metre at activation and at the cycle boundary.
+    internal const double ModuleWorkRangeGrace = 1;
+
     public ILookup<long, ActiveModuleEffect>? ActiveEffects(ClientSession session, long shipId) =>
         _pilots.TryGetValue((ulong)session.SessionId, out var pilot) && ReferenceEquals(pilot.Session, session)
         && pilot.ShipId == shipId && !pilot.EffectCycles.IsEmpty
@@ -305,8 +309,11 @@ public sealed partial class SpaceSessions
             return ModuleResult.Refusal(abyssalRefusal, made.ModuleType, made.ModuleName);
 
         // a mining laser mines the family of its rock only (EVE.js isFamilyCompatibleWithYield): an ore laser takes ore, an ice laser takes ice
-        if (package.Action is SimAction.Mining mining && TypeOfSpaceItemAsync is { } typeOfSpaceItem
-            && await typeOfSpaceItem(package.TargetId, cancellationToken).ConfigureAwait(false) is { } rockTypeId)
+        var isHarvesting = package.Action is SimAction.Mining or SimAction.Salvage;
+        var workTargetType = isHarvesting && TypeOfSpaceItemAsync is { } typeOfSpaceItem
+            ? await typeOfSpaceItem(package.TargetId, cancellationToken).ConfigureAwait(false)
+            : null;
+        if (package.Action is SimAction.Mining mining && workTargetType is { } rockTypeId)
         {
             await _statics.EnsureTypesAsync([rockTypeId], cancellationToken).ConfigureAwait(false);
             var rock = _statics.Type(rockTypeId);
@@ -331,6 +338,23 @@ public sealed partial class SpaceSessions
                 }
             }
         }
+
+        async Task<ModuleResult?> CheckReachAsync(double range, int? targetType)
+        {
+            var measured = await _sim.CommandAsync(id, SimCommands.Measure, [package.TargetId], cancellationToken);
+            if (!measured.Accepted || measured.Distance is not { } distance || !double.IsFinite(distance))
+                return ModuleResult.Refusal("TARGET_NOT_FOUND", made.ModuleType, made.ModuleName);
+            if (distance <= range + ModuleWorkRangeGrace)
+                return null;
+            return ModuleResult.Refusal("TARGET_OUT_OF_RANGE", made.ModuleType, made.ModuleName) with
+            {
+                TargetType = targetType ?? 0, ShipType = snapshot.Ship.TypeId,
+                DesiredRange = range, ActualDistance = distance, EffectName = effectName,
+            };
+        }
+
+        if (isHarvesting && await CheckReachAsync(snapshot.World.Get(moduleId, ModuleAttributes.MaxRange), workTargetType) is { } outOfReach)
+            return outOfReach;
 
         // a tractor beam pulls a wreck or a can only when the pilot may take from it (EVE.js hasTractorLootRight); the simulation has the target's place, not the rights
         if (package.Action is SimAction.Tractor)
@@ -418,11 +442,30 @@ public sealed partial class SpaceSessions
             targetAttributes = resistingSnapshot.World.Attributes(resisting.ShipId);
         else if (targetTypeId is { } resistingType)
             targetAttributes = _statics.Type(resistingType)?.Attributes;
-        if (package.Action is SimAction.Remote remoteAction && targetAttributes is not null)
+
+        if (package.Action is SimAction.Scan scan && targetAttributes is not null && package.TargetId != pilot.ShipId)
         {
-            var multiplier = Eve.Services.Space.Effects.RemoteResistance.MultiplierOf(
-                Eve.Services.Space.Effects.RemoteResistance.AttributeOf(remoteAction.What, id => snapshot.World.Get(moduleId, id)), targetAttributes);
-            package = package with { Action = remoteAction with { What = Eve.Services.Space.Effects.RemoteResistance.Weakened(remoteAction.What, multiplier) } };
+            var resistance = targetAttributes.GetValueOrDefault(scan.Kind == SimScanKinds.Cargo
+                ? ModuleAttributes.CargoScanResistance : ModuleAttributes.ShipScanResistance);
+            if (resistance > 0 && double.IsFinite(resistance))
+            {
+                // scannerModuleRuntime.resolveScannerActivation checks the lock and range before resistance.
+                var locks = await OrderAsync(session, TargetingOrder.Targets, [], cancellationToken);
+                if (locks is not { Ok: true } || !locks.Targets.Contains(package.TargetId))
+                    return ModuleResult.Refusal("TARGET_NOT_LOCKED", made.ModuleType, made.ModuleName);
+                if (await CheckReachAsync(scan.OptimalMeters + scan.FalloffMeters, targetTypeId) is { } tooFar)
+                    return tooFar;
+                if (ScanRows.IsResisted(Random.Shared.NextDouble(), resistance))
+                    return ModuleResult.Refusal("TARGET_RESISTS_SCAN", made.ModuleType, made.ModuleName);
+            }
+        }
+
+        var remoteMultiplier = 1.0;
+        if (assistanceAction is SimAction.Remote remoteAction && targetAttributes is not null && package.TargetId != pilot.ShipId)
+        {
+            remoteMultiplier = Effects.RemoteResistance.MultiplierOf(
+                Effects.RemoteResistance.AttributeOf(remoteAction.What, id => snapshot.World.Get(moduleId, id)), targetAttributes);
+            package = package with { Action = Effects.RemoteResistance.Apply(package.Action, remoteMultiplier) };
         }
 
         if (package.TargetId > 0
@@ -597,7 +640,10 @@ public sealed partial class SpaceSessions
                 chargeOwnerTrackedHere = pilot.ModuleChargeOwners.TryAdd(moduleId, fittedModule.OwnerId);
                 structureModuleTrackedHere = pilot.StructureModuleIds.TryAdd(moduleId, 0);
             }
-            var provisional = RunningModule.Of(effectName, targetId, repeat, aim, aimEnd, package);
+            var provisional = RunningModule.Of(effectName, targetId, repeat, aim, aimEnd, package) with
+            {
+                RemoteMultiplier = remoteMultiplier,
+            };
             if (package.Turret?.Charge is { CrystalWear: not null } turretCharge
                 && snapshot.Charges.FirstOrDefault(item => item.Flag == turretCharge.Flag && item.TypeId == turretCharge.TypeId) is { } loaded)
                 provisional = provisional with { Crystal = new RunningModule.LoadedCrystal(loaded.Id) };
@@ -658,6 +704,11 @@ public sealed partial class SpaceSessions
                     "MODULE_REACTIVATING" when reply.Reactivation is { } cooldown =>
                         refusal with { Reactivation = (moduleId, cooldown.ElapsedMs, cooldown.RemainingMs) },
                     "CLOAK_MODULE_ACTIVE" => refusal with { CloakBlockingModuleType = reply.CloakBlockingModuleType },
+                    "MAX_GROUP_ACTIVE" => refusal with
+                    {
+                        ActiveGroupCount = snapshot.Fitted.Count(item => pilot.ActiveModules.ContainsKey(item.Id)
+                            && _statics.Type(item.TypeId)?.GroupId == package.Rules?.GroupId),
+                    },
                     _ => refusal,
                 };
             }
@@ -692,7 +743,6 @@ public sealed partial class SpaceSessions
                 EndInvulnerability(pilot, keepsJumpCloak: snapshot.World.Get(moduleId, ModuleAttributes.CanActivateInGateCloak) > 0);
             if (assistanceRequest is { } remoteRequest && recordAssistance is { } recordRemoteAssistance)
             {
-                _lastAid[characterId] = (remoteRequest.Target, pilot.SolarSystemId, _nowUnixMs());
                 try
                 {
                     await recordRemoteAssistance(remoteRequest, cancellationToken);

@@ -60,6 +60,54 @@ public sealed partial class IncursionDirectorTests
     }
 
     [PgFact]
+    public async Task Repairs_count_only_for_a_present_fleet_member_who_damaged_the_site()
+    {
+        await using var rig = await IncursionRig.CreateAsync();
+        await rig.RunDueAsync();
+        var (_, sites) = await rig.HighSecAsync();
+        var site = sites.First(candidate => candidate.Role == "vanguard");
+        foreach (var member in new long[] { 21, 22, 23, 24, 25, 26 }) rig.Fleets[member] = 5;
+
+        await rig.KillOneAsync(site.Instance, [new Shooter(21, 0), new Shooter(22, 0, Aids: 21),
+            new Shooter(23, 0), new Shooter(24, 0, Aids: 23), new Shooter(25), new Shooter(26, 0, Aids: 25)]);
+        await rig.WinAsync(site, [new Shooter(21), new Shooter(22, 0), new Shooter(23, 0), new Shooter(24, 0), new Shooter(26, 0)]);
+
+        Assert.Single(await rig.JournalAsync(22));
+        Assert.Empty(await rig.JournalAsync(24));
+        Assert.Empty(await rig.JournalAsync(26));
+    }
+
+    [PgFact]
+    public async Task Repairs_accumulate_by_target_and_fleet_across_a_restart_without_counting_the_same_hp_per_kill()
+    {
+        await using var rig = await IncursionRig.CreateAsync();
+        await rig.RunDueAsync();
+        var (_, sites) = await rig.HighSecAsync();
+        var site = sites.First(candidate => candidate.Role == "vanguard");
+        foreach (var member in new long[] { 21, 22, 23, 24, 25, 26, 27 }) rig.Fleets[member] = 5;
+
+        Task Repair(long helper, long target, double amount, long fleet = 5) =>
+            rig.Bus.PublishAsync(IncursionRepair.Topic, new IncursionRepair(site.Instance, helper, fleet, target, amount));
+        await Repair(23, 21, 0.25);
+        await Repair(23, 21, 0.25);
+        await Repair(24, 21, 0.5);
+        await Repair(25, 21, 3, 6);
+        await Repair(26, 21, 0.5);
+        await rig.KillOneAsync(site.Instance, [new Shooter(21), new Shooter(24, 0), new Shooter(26, 0.5)]);
+        await rig.RestartAsync();
+        await Repair(23, 22, 0.5);
+        await Repair(23, 27, 5);
+        await Repair(24, 27, 5);
+        await rig.WinAsync(site, [new Shooter(21), new Shooter(22), new Shooter(23, 0), new Shooter(24, 0),
+            new Shooter(25, 0), new Shooter(26, 0), new Shooter(27, 0)]);
+
+        Assert.Single(await rig.JournalAsync(23));
+        Assert.Empty(await rig.JournalAsync(24));
+        Assert.Empty(await rig.JournalAsync(25));
+        Assert.Single(await rig.JournalAsync(26));
+    }
+
+    [PgFact]
     public async Task Too_many_pilots_get_nothing()
     {
         await using var rig = await IncursionRig.CreateAsync();
@@ -223,9 +271,11 @@ public sealed partial class IncursionDirectorTests
                 command.Parameters.AddWithValue(instanceId);
                 system = Assert.IsType<int>(await command.ExecuteScalarAsync());
             }
+            foreach (var helper in pilots.Where(pilot => pilot.Aids > 0))
+                await Bus.PublishAsync(IncursionRepair.Topic, new IncursionRepair(instanceId, helper.Id, Fleets[helper.Id], helper.Aids, 1));
             await Bus.PublishAsync(DeathTopic, new SettledNpcDeath(ship, system, _now, true,
                 pilots.Where(pilot => pilot.Damage > 0).Select(pilot => new ShipKillmailAttacker(pilot.Id, 0, 0, 0, 0, 0, 0, pilot.Damage, null, 0)).ToList(),
-                pilots.Select(pilot => new NpcGridPilot(pilot.Id, false, false, pilot.Aids)).ToList()));
+                pilots.Select(pilot => new NpcGridPilot(pilot.Id, false, false, 0)).ToList()));
             await RunDueAsync();
         }
 

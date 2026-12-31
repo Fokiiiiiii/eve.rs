@@ -382,7 +382,7 @@ public sealed partial class SpaceContainers
         {
             return WorkOutcome.Refuse(cycle.Command == SimDroneCommands.MineRepeatedly ? "NO_TARGET" : "NO_WRECK");
         }
-        if (distance > controlRange)
+        if (distance > controlRange + (cycle.IsModule ? SpaceSessions.ModuleWorkRangeGrace : 0))
         {
             return WorkOutcome.Refuse("OUT_OF_RANGE");
         }
@@ -513,9 +513,14 @@ public sealed partial class SpaceContainers
             return new WorkOutcome(true, "", 0, 1, true);
 
         var salvageRewards = salvaged.Rewards ?? [];
+        var recovered = salvageRewards.Select(reward =>
+        {
+            var name = _statics.Type(reward.TypeId)?.Name ?? reward.TypeId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return $"{reward.Quantity} x {name}";
+        });
         var notice = salvageRewards.Count > 0
-            ? $"Salvaging succeeded. Recovered {string.Join(", ", salvageRewards.Select(reward => $"{reward.Quantity} x {_statics.Type(reward.TypeId)?.Name ?? "salvage"}"))} and placed it in your cargo hold."
-            : "Salvaging succeeded, but no salvage materials were recovered.";
+            ? $"Salvaging succeeded. Recovered {string.Join(", ", recovered)} and placed it in your cargo hold."
+            : "Salvaging succeeded, but nothing of value was found.";
         return new WorkOutcome(true, "", 0, 1, true, Notice: [new PyStr("CustomNotify"), new PyDict([
             new(new PyStr("notify"), new PyStr(notice))])]);
     }

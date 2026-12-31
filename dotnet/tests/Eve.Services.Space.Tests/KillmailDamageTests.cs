@@ -70,6 +70,37 @@ public sealed class KillmailDamageTests(Xunit.Abstractions.ITestOutputHelper out
         Assert.Equal(second.CharacterId, attackers.MaxBy(attacker => attacker.LastHitOrder)!.CharacterId);
     }
 
+    [Theory]
+    [InlineData("RemoteArmorRepaired")]
+    [InlineData("RemoteShieldBoosted")]
+    public void Repairs_require_the_same_fleet_and_the_same_room_at_the_time_of_the_effect(string method)
+    {
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, new Eve.Dogma.DogmaStatic([], [], []), null!, null!, () => 123);
+        var target = Enter(space, 1, VictimShip);
+        var helper = Enter(space, 2, AttackerShip);
+        var source = helper.CharacterId!.Value;
+        var recipient = target.CharacterId!.Value;
+        IncursionRepair? Repair(long pocket, double amount)
+        {
+            var args = MarshalCodec.Encode(Py.Tuple(new PyInt(SystemId), new PyLong(VictimShip), new PyLong(source),
+                new PyReal(amount), new PyLong(123), new PyReal(0), new PyReal(0), new PyReal(0), new PyLong(pocket)));
+            return space.RecordProjectRepair(new SimServiceNotify(1, "homefront", method, args));
+        }
+
+        var first = SpaceContainers.PocketDeployableId(42);
+        var second = SpaceContainers.RoomPocketDeployableId(42, 1);
+        Assert.Null(Repair(first, 2));
+        helper.Set("fleetid", new PyLong(5));
+        target.Set("fleetid", new PyLong(6));
+        Assert.Null(Repair(first, 2));
+        target.Set("fleetid", new PyLong(5));
+        Assert.Null(Repair(first, 0));
+        Assert.Null(Repair(0, 2));
+        Assert.Equal(new IncursionRepair(42, source, 5, recipient, 0.25), Repair(first, 0.25));
+        Assert.Equal(new IncursionRepair(42, source, 5, recipient, 0.75), Repair(second, 0.75));
+    }
+
     [Fact]
     public async Task Project_hits_are_summed_per_pilot_and_flushed_on_removal_and_shutdown()
     {

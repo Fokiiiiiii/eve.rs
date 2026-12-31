@@ -87,7 +87,7 @@ impl Scene {
         if pilot.disrupted_until > now {
             return refused("WARP_DISRUPTED");
         }
-        if pilot.warp_blocked_until > now {
+        if pilot.warp_blocked_until > now || pilot.post_jump_scramble_until > now {
             return refused("WARP_BLOCKED");
         }
         // The hull and running stabilizers can cancel incoming scramble points.

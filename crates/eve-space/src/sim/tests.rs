@@ -4141,7 +4141,7 @@ fn mining_cycles_can_measure_a_placed_belt_rock_and_keep_the_partial_yield_on_re
     let measured = sim.handle(measure, boundary).unwrap();
     assert!(
         matches!(measured.as_slice(), [Message::Measured { distance: Some(distance), .. }]
-        if (distance - 1_419.0).abs() < 0.001),
+        if (distance - (1_444.0 - 25.0 - spec().radius)).abs() < 0.001),
         "{measured:?}"
     );
     let grant = |cycle_id, units_remaining, delivered_units, complete| Message::ModuleWorkResult {

@@ -21,8 +21,7 @@ internal static class HostRpcErrors
     private static MachoError? MapCorporation(string code) => code switch
     {
         "CORPORATION_ACCESS_DENIED" or "CUSTOM_CORPORATION_REQUIRED" or "MEMBER_NOT_FOUND" =>
-            MachoErrors.UserError("CrpAccessDenied",
-            ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles")))),
+            MachoErrors.CorporationAccessDenied().Error,
         "OFFICE_STATION_REQUIRED" => MachoErrors.CustomNotify("A station or structure is required to access corporation offices."),
         "OFFICE_STATION_NOT_FOUND" => MachoErrors.CustomNotify("The station or structure for this corporation office no longer exists."),
         "CORPORATION_NAME_REQUIRED" => MachoErrors.UserError("EnterCorporationName"),

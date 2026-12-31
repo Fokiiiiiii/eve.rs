@@ -79,8 +79,8 @@ public sealed class DynamicItemRpcService : IService
     {
         var types = await _itemTypes.GetAsync(changes.Select(change => change.After.TypeId).Distinct().ToArray(), call.Cancellation);
         ItemRow Row(Item item) => types.TryGetValue(item.TypeId, out var type)
-            ? new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Quantity, type.GroupId, type.CategoryId)
-            : new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Quantity, 0, 0);
+            ? ItemRows.Of(item, type)
+            : ItemRows.Of(item, 0, 0);
         foreach (var change in changes)
         {
             ShipNotifications.SendItemChange(call.Session,

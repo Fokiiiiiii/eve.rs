@@ -25,7 +25,7 @@ public sealed partial class InvBrokerService
 
     private async ValueTask<Item?> OwnedStructureHullAsync(ClientSession session, long structureId, CancellationToken token)
     {
-        var owner = CorporationIdOf(session);
+        var owner = session.CorporationId;
         if (owner <= 0 || DockedLocationOf(session) != structureId || session.GetInt("structureid") != structureId
             || StructureCores is null || await StructureCores.HullAsync(session, structureId, token) is not { } hull
             || hull.Id != structureId || hull.OwnerId != owner)
@@ -58,7 +58,7 @@ public sealed partial class InvBrokerService
     {
         if (destination is { } id)
             return await OwnedStructureHullAsync(call.Session, id, call.Cancellation);
-        return source.LocationId == call.Session.GetInt("structureid") && source.OwnerId == CorporationIdOf(call.Session)
+        return source.LocationId == call.Session.GetInt("structureid") && source.OwnerId == call.Session.CorporationId
             && CharacterShips.IsDockedStructureStorageFlag(source.Flag)
             ? await OwnedStructureHullAsync(call.Session, source.LocationId, call.Cancellation)
             : null;
@@ -69,15 +69,14 @@ public sealed partial class InvBrokerService
         && CharacterShips.IsDockedStructureStorageFlag(item.Flag);
 
     private static MachoWrappedException StructureBayAccessDenied() =>
-        MachoErrors.ThrowUserError("CrpAccessDenied",
-            ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+        MachoErrors.CorporationAccessDenied();
 
     private void NotifyStructureBayMove(ClientSession actor, Item? hull, ShipChanged changed)
     {
         if (hull is null || characterSessions is null)
             return;
         var observers = characterSessions.InStructure(hull.Id)
-            .Where(session => session != actor && DockedLocationOf(session) == hull.Id && CorporationIdOf(session) == hull.OwnerId)
+            .Where(session => session != actor && DockedLocationOf(session) == hull.Id && session.CorporationId == hull.OwnerId)
             .ToArray();
         if (observers.Length == 0)
             return;

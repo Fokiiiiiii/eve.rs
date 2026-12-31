@@ -373,8 +373,7 @@ public sealed partial class PlanetMgrService
         ItemRow Row(Item item)
         {
             var type = dogma?.Type(item.TypeId);
-            return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+            return ItemRows.Of(item, type);
         }
 
         foreach (var change in changes)

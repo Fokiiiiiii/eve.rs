@@ -104,7 +104,7 @@ internal sealed class SovHubGateway(
             foreach (var (system, amount) in view.Sources)
             {
                 var source = new ProtoWriter();
-                source.Message(1, Identifier(system));
+                source.Message(1, ProtoWriter.Identifier(system));
                 if (state) source.Uint(2, amount);
                 imports.Message(1, source.ToArray());
             }
@@ -118,7 +118,7 @@ internal sealed class SovHubGateway(
                 var link = new ProtoWriter();
                 if (view.Connected && view.Destination is { } destination)
                 {
-                    link.Message(1, Identifier(destination));
+                    link.Message(1, ProtoWriter.Identifier(destination));
                     link.Uint(2, view.Reserved);
                     export.Message(5, link.ToArray());
                 }
@@ -131,7 +131,7 @@ internal sealed class SovHubGateway(
             else
             {
                 export.Uint(2, view.Amount);
-                if (view.Destination is { } destination) export.Message(3, Identifier(destination));
+                if (view.Destination is { } destination) export.Message(3, ProtoWriter.Identifier(destination));
                 else export.Bool(4, true);
             }
             mode.Message(3, export.ToArray());
@@ -176,8 +176,8 @@ internal sealed class SovHubGateway(
         foreach (var hub in hubs)
         {
             var row = new ProtoWriter();
-            row.Message(1, Identifier(hub.HubId));
-            row.Message(2, Identifier(hub.SystemId));
+            row.Message(1, ProtoWriter.Identifier(hub.HubId));
+            row.Message(2, ProtoWriter.Identifier(hub.SystemId));
             row.Message(3, WorkforceMode(hub.Workforce, false));
             row.Message(4, WorkforceMode(hub.Workforce, true));
             payload.Message(1, row.ToArray());
@@ -188,10 +188,10 @@ internal sealed class SovHubGateway(
     internal static byte[] WorkforceNotice(SovHubView hub, SovWorkforce before, SovWorkforce after, bool state)
     {
         var payload = new ProtoWriter();
-        payload.Message(1, Identifier(hub.SystemId));
+        payload.Message(1, ProtoWriter.Identifier(hub.SystemId));
         payload.Message(2, WorkforceMode(before, state));
         payload.Message(3, WorkforceMode(after, state));
-        payload.Message(4, Identifier(hub.HubId));
+        payload.Message(4, ProtoWriter.Identifier(hub.HubId));
         return payload.ToArray();
     }
 
@@ -266,21 +266,14 @@ internal sealed class SovHubGateway(
             fields.LastOrDefault(field => field.Number == 2 && field.WireType == 0).Scalar != 0);
     }
 
-    private static byte[] Identifier(long id)
-    {
-        var writer = new ProtoWriter();
-        writer.Uint(1, (ulong)id);
-        return writer.ToArray();
-    }
-
     private static byte[] Definition(SovHubUpgradeDefinition definition)
     {
         var writer = new ProtoWriter();
-        writer.Message(1, Identifier(definition.TypeId));
+        writer.Message(1, ProtoWriter.Identifier(definition.TypeId));
         writer.Uint(2, definition.Power);
         writer.Uint(3, definition.Workforce);
         if (definition.FuelTypeId > 0)
-            writer.Message(4, Identifier(definition.FuelTypeId));
+            writer.Message(4, ProtoWriter.Identifier(definition.FuelTypeId));
         writer.Uint(5, definition.HourlyFuel);
         writer.Uint(6, definition.StartupFuel);
         writer.String(7, definition.ExclusiveGroup);
@@ -292,13 +285,13 @@ internal sealed class SovHubGateway(
     internal static byte[] Upgrades(SovHubView state)
     {
         var hub = new ProtoWriter();
-        hub.Message(1, Identifier(state.HubId));
+        hub.Message(1, ProtoWriter.Identifier(state.HubId));
         foreach (var upgrade in state.Upgrades)
         {
             var id = new ProtoWriter();
-            id.Message(1, Identifier(state.HubId));
-            id.Message(2, Identifier(upgrade.Definition.TypeId));
-            id.Message(3, Identifier(upgrade.Definition.TypeId));
+            id.Message(1, ProtoWriter.Identifier(state.HubId));
+            id.Message(2, ProtoWriter.Identifier(upgrade.Definition.TypeId));
+            id.Message(3, ProtoWriter.Identifier(upgrade.Definition.TypeId));
             var attributes = new ProtoWriter();
             attributes.Message(1, Definition(upgrade.Definition));
             attributes.Uint(2, (ulong)upgrade.PowerState);
@@ -307,7 +300,7 @@ internal sealed class SovHubGateway(
             row.Message(2, attributes.ToArray());
             hub.Message(2, row.ToArray());
         }
-        hub.Message(3, Timestamp(state.UpgradesUpdatedMs));
+        hub.Message(3, ProtoWriter.Timestamp(state.UpgradesUpdatedMs));
         var payload = new ProtoWriter();
         payload.Message(1, hub.ToArray());
         return payload.ToArray();
@@ -319,14 +312,14 @@ internal sealed class SovHubGateway(
         foreach (var (type, amount) in state.Fuel)
         {
             var row = new ProtoWriter();
-            row.Message(1, Identifier(type));
+            row.Message(1, ProtoWriter.Identifier(type));
             row.Uint(2, amount);
             var hourly = state.Upgrades.Where(upgrade => upgrade.PowerState == SovUpgradeBudget.PowerStateOnline &&
                 upgrade.Definition.FuelTypeId == type).Sum(upgrade => (long)upgrade.Definition.HourlyFuel);
             row.Uint(3, checked((uint)hourly));
             payload.Message(1, row.ToArray());
         }
-        payload.Message(2, Timestamp(state.FuelUpdatedMs));
+        payload.Message(2, ProtoWriter.Timestamp(state.FuelUpdatedMs));
         return payload.ToArray();
     }
 
@@ -341,8 +334,8 @@ internal sealed class SovHubGateway(
     internal static byte[] ResourcesNotice(SovHubView state)
     {
         var payload = new ProtoWriter();
-        payload.Message(1, Identifier(state.HubId));
-        payload.Message(2, Identifier(state.SystemId));
+        payload.Message(1, ProtoWriter.Identifier(state.HubId));
+        payload.Message(2, ProtoWriter.Identifier(state.SystemId));
         payload.Message(3, Resource(state.TotalPower, state.AllocatedPower, state.LocalPower));
         payload.Message(4, Resource(state.TotalWorkforce, state.AllocatedWorkforce, state.LocalWorkforce));
         return payload.ToArray();
@@ -354,14 +347,6 @@ internal sealed class SovHubGateway(
         writer.Uint(1, total);
         writer.Uint(2, allocated);
         writer.Uint(3, local);
-        return writer.ToArray();
-    }
-
-    private static byte[] Timestamp(long milliseconds)
-    {
-        var writer = new ProtoWriter();
-        writer.Uint(1, (ulong)(milliseconds / 1000));
-        writer.Uint(2, (ulong)(milliseconds % 1000) * 1_000_000);
         return writer.ToArray();
     }
 }

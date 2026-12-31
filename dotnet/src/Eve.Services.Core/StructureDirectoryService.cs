@@ -149,7 +149,7 @@ public sealed class StructureDirectoryService(IStructureDirectoryReadCallbacks r
                 return await _read.GetStructureDescriptionAsync(call);
             case "GetStructureMapData":
             {
-                var solarSystemId = PositiveId(call.Arg(0));
+                var solarSystemId = WireRead.Positive(call.Arg(0));
                 if (solarSystemId <= 0)
                     solarSystemId = call.Session?.GetInt("solarsystemid2") ??
                         call.Session?.GetInt("solarsystemid") ?? 0;
@@ -165,7 +165,7 @@ public sealed class StructureDirectoryService(IStructureDirectoryReadCallbacks r
                 return await _read.GetSolarSystemsWithBeaconsAsync(call.Cancellation);
             case "GetValidWarHQs":
             {
-                var ownerId = PositiveId(call.Arg(0));
+                var ownerId = WireRead.Positive(call.Arg(0));
                 var corporationId = call.Session?.GetInt("corpid") ?? 0;
                 var allianceId = call.Session?.GetInt("allianceid") ?? 0;
                 return ownerId > 0 && (ownerId == corporationId || ownerId == allianceId)
@@ -174,7 +174,7 @@ public sealed class StructureDirectoryService(IStructureDirectoryReadCallbacks r
             }
             case "SetStructureDescription":
             {
-                var structureId = PositiveId(call.Arg(0));
+                var structureId = WireRead.Positive(call.Arg(0));
                 if (structureId <= 0 || !await _read.SetStructureDescriptionAsync(call))
                     throw StructureDescriptionDenied();
                 return PyNone.Instance;
@@ -182,7 +182,7 @@ public sealed class StructureDirectoryService(IStructureDirectoryReadCallbacks r
             case "GetStructureInfo":
             case "GetStructureInfo_":
             {
-                var structureId = PositiveId(call.Arg(0));
+                var structureId = WireRead.Positive(call.Arg(0));
                 if (structureId <= 0)
                     return PyNone.Instance;
                 var structure = await _read.GetStructureInfoForCharacterAsync(
@@ -197,7 +197,7 @@ public sealed class StructureDirectoryService(IStructureDirectoryReadCallbacks r
                 var characterId = call.Session?.CharacterId ?? 0;
                 var corporationId = call.Session?.GetInt("corpid") ?? 0;
                 var allianceId = call.Session?.GetInt("allianceid") ?? 0;
-                var requested = PositiveIds(call.Arg(0));
+                var requested = WireRead.PositiveIds(call.Arg(0));
                 if (characterId <= 0 || requested.Count == 0)
                     return new PyList([]);
 
@@ -210,7 +210,7 @@ public sealed class StructureDirectoryService(IStructureDirectoryReadCallbacks r
                 var characterId = call.Session?.CharacterId ?? 0;
                 var corporationId = call.Session?.GetInt("corpid") ?? 0;
                 var allianceId = call.Session?.GetInt("allianceid") ?? 0;
-                var solarSystemId = PositiveId(call.Arg(0));
+                var solarSystemId = WireRead.Positive(call.Arg(0));
                 if (solarSystemId <= 0)
                     solarSystemId = call.Session?.GetInt("solarsystemid2") ??
                         call.Session?.GetInt("solarsystemid") ?? 0;
@@ -275,38 +275,7 @@ public sealed class StructureDirectoryService(IStructureDirectoryReadCallbacks r
     }
 
     private static Eve.Services.MachoWrappedException StructureDescriptionDenied() =>
-        Eve.Services.MachoErrors.ThrowUserError(
-            "CrpAccessDenied",
-            ("reason", new PyList([
-                new PyInt(101),
-                new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"),
-            ])));
-
-    private static long PositiveId(PyValue? value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
-
-    private static IReadOnlyList<long> PositiveIds(PyValue? value)
-    {
-        var values = value switch
-        {
-            PyList list => list.Items,
-            PyTuple tuple => tuple.Items,
-            _ => Array.Empty<PyValue>(),
-        };
-        var seen = new HashSet<long>();
-        var result = new List<long>(values.Count);
-        foreach (var item in values)
-        {
-            var id = PositiveId(item);
-            if (id > 0 && seen.Add(id))
-                result.Add(id);
-        }
-        return result;
-    }
+        MachoErrors.CorporationAccessDenied();
 
     public static bool CanDock(
         StructureDockingAccessSnapshot structure,
@@ -675,7 +644,7 @@ public sealed class StructureAssetSafetyService(
             {
                 if (characterId <= 0)
                     return new PyDict([]);
-                var wrapIds = PositiveIds(call.Arg(0));
+                var wrapIds = WireRead.PositiveIds(call.Arg(0));
                 if (wrapIds.Count == 0)
                     return new PyDict([]);
                 await _read.ProcessDueAutomaticDeliveriesAsync(call.Cancellation);
@@ -684,22 +653,22 @@ public sealed class StructureAssetSafetyService(
 
             case "GetDefaultAssetSafetyDestination":
                 return await _read.GetDefaultAssetSafetyDestinationAsync(
-                    PositiveId(call.Arg(0)), PositiveId(call.Arg(1)), call.Cancellation);
+                    WireRead.Positive(call.Arg(0)), WireRead.Positive(call.Arg(1)), call.Cancellation);
 
             case "GetStructuresICanDeliverTo":
             {
-                var solarSystemId = PositiveId(call.Arg(0));
+                var solarSystemId = WireRead.Positive(call.Arg(0));
                 if (characterId <= 0 || solarSystemId <= 0)
                     return new PyList([]);
                 await _read.ProcessDueAutomaticDeliveriesAsync(call.Cancellation);
                 return await _read.GetStructuresICanDeliverToAsync(
-                    characterId, corporationId, solarSystemId, PositiveId(call.Arg(1)), call.Cancellation);
+                    characterId, corporationId, solarSystemId, WireRead.Positive(call.Arg(1)), call.Cancellation);
             }
 
             case "MovePersonalAssetsToSafety":
             {
-                var solarSystemId = PositiveId(call.Arg(0));
-                var structureId = PositiveId(call.Arg(1));
+                var solarSystemId = WireRead.Positive(call.Arg(0));
+                var structureId = WireRead.Positive(call.Arg(1));
                 RequireAssetSafetyRequest(characterId, solarSystemId, structureId);
                 if (call.Session?.GetInt("stationid") == structureId || call.Session?.GetInt("structureid") == structureId)
                     throw Eve.Services.MachoErrors.ThrowUserError(
@@ -717,8 +686,8 @@ public sealed class StructureAssetSafetyService(
 
             case "MoveCorpAssetsToSafety":
             {
-                var solarSystemId = PositiveId(call.Arg(0));
-                var structureId = PositiveId(call.Arg(1));
+                var solarSystemId = WireRead.Positive(call.Arg(0));
+                var structureId = WireRead.Positive(call.Arg(1));
                 RequireAssetSafetyRequest(characterId, corporationId, solarSystemId, structureId);
                 await _read.ProcessDueAutomaticDeliveriesAsync(call.Cancellation);
                 var result = await _read.MoveCorpAssetsToSafetyAsync(
@@ -731,9 +700,9 @@ public sealed class StructureAssetSafetyService(
 
             case "MoveSafetyWrapToStructure":
             {
-                var assetWrapId = PositiveId(call.Arg(0));
-                var solarSystemId = PositiveId(call.Arg(1));
-                var destinationId = PositiveId(call.Kwarg("destinationID"));
+                var assetWrapId = WireRead.Positive(call.Arg(0));
+                var solarSystemId = WireRead.Positive(call.Arg(1));
+                var destinationId = WireRead.Positive(call.Kwarg("destinationID"));
                 if (characterId <= 0 || assetWrapId <= 0 || solarSystemId <= 0 || destinationId <= 0)
                     throw Eve.Services.MachoErrors.ThrowUserError(
                         "CustomNotify", ("notify", new PyWString("Invalid Asset Safety delivery request.")));
@@ -756,8 +725,8 @@ public sealed class StructureAssetSafetyService(
 
             case "MoveEjectTimeGM":
             {
-                var assetWrapId = PositiveId(call.Arg(0));
-                var days = PositiveId(call.Arg(1));
+                var assetWrapId = WireRead.Positive(call.Arg(0));
+                var days = WireRead.Positive(call.Arg(1));
                 if (call.Session is null ||
                     !Eve.Services.GameMasterRoles.Has(call.Session, Eve.Services.GameMasterRoles.Gml) ||
                     assetWrapId <= 0 || days is not 5 and not 30)
@@ -781,38 +750,12 @@ public sealed class StructureAssetSafetyService(
             _ => null,
         };
         return fields is not null && fields.Entries.Any(entry =>
-            Eve.Macho.JsSemantics.StringValue(entry.Key) == "assetWrapID" && PositiveId(entry.Value) == wrapId);
+            Eve.Macho.JsSemantics.StringValue(entry.Key) == "assetWrapID" && WireRead.Positive(entry.Value) == wrapId);
     });
 
     private static Eve.Services.MachoWrappedException MoveEjectTimeDenied() =>
         Eve.Services.MachoErrors.ThrowUserError(
             "CustomInfo", ("info", new PyWString("This Asset Safety timer cannot be changed.")));
-
-    private static long PositiveId(PyValue? value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
-
-    private static IReadOnlyList<long> PositiveIds(PyValue? value)
-    {
-        var values = value switch
-        {
-            PyList list => list.Items,
-            PyTuple tuple => tuple.Items,
-            _ => Array.Empty<PyValue>(),
-        };
-        var seen = new HashSet<long>();
-        var result = new List<long>(values.Count);
-        foreach (var item in values)
-        {
-            var id = PositiveId(item);
-            if (id > 0 && seen.Add(id))
-                result.Add(id);
-        }
-        return result;
-    }
 
     private static void RequireAssetSafetyRequest(long characterId, long solarSystemId, long structureId)
     {

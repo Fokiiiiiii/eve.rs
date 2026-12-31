@@ -517,7 +517,7 @@ public sealed class SkyhookReagentTests
         var gateway = new Dictionary<string, GatewayHandler>();
         new SkyhookGateway(restarted, rig.CharacterSessions, 3_396_210, () => rig.Now, new NoticeHub(), rig.Space).Register(gateway);
         var payload = new ProtoWriter();
-        payload.Message(1, SkillPlanWire.EncodeTypeId(skyhookId));
+        payload.Message(1, ProtoWriter.Identifier(skyhookId));
         const string request = "eve_public.sovereignty.skyhook.api.GetRequest";
         var answer = await gateway[request](new GatewayRequest([], request, payload.ToArray(), character), CancellationToken.None);
         Assert.Equal(200u, answer.StatusCode);

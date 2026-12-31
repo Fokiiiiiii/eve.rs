@@ -60,7 +60,7 @@ public sealed partial class SpaceSessions
 
             var corporationId = session.GetInt("corpid") ?? 0;
             if (shipPilot.CharacterId != session.CharacterId || shipPilot.SolarSystemId != solarSystemId || corporationId <= 0)
-                throw Notify("The physical ship could not be verified for structure control.");
+                throw MachoErrors.Notice("The physical ship could not be verified for structure control.");
             var abandoned = new EjectedShip(
                 shipPilot.CharacterId, corporationId, shipPilot.TypeId, solarSystemId, id,
                 session.GetInt("allianceid") ?? session.GetInt("allianceID") ?? 0,
@@ -73,7 +73,7 @@ public sealed partial class SpaceSessions
             else if (_ejectedShips.TryGetValue(shipPilot.ShipId, out var existing) && existing == abandoned)
                 trackedShipId = shipPilot.ShipId;
             else
-                throw Notify("The physical ship is already tracked as unpiloted.");
+                throw MachoErrors.Notice("The physical ship is already tracked as unpiloted.");
         }
 
         var controllerShipId = _pilots.TryGetValue(id, out var controllerBefore) ? controllerBefore.ShipId : (long?)null;
@@ -94,7 +94,7 @@ public sealed partial class SpaceSessions
                 await restore(solarSystemId, token);
                 refusal = await _sim.ControlStructureAsync(control, token);
             }
-            if (refusal is not null) throw Notify($"Structure control was refused: {refusal}");
+            if (refusal is not null) throw MachoErrors.Notice($"Structure control was refused: {refusal}");
             session.Set("structureControlLeaseGeneration", active ? new PyLong(controlLeaseGeneration) : None);
             if (active) return;
 

@@ -22,7 +22,7 @@ public sealed partial class BeyonceService
     public async ValueTask<PyValue> CallComponentFromClient(ServiceCall call)
     {
         // the names are the client's Python strings (PyBytes on the wire) or string-table items (PyStr)
-        if (!_binding.Owns(call) || Number(call.Arg(0)) is not { } itemId || TextOf(call.Arg(1)) is not { } component || TextOf(call.Arg(2)) is not { } method)
+        if (!_binding.Owns(call) || WireRead.Number(call.Arg(0)) is not { } itemId || TextOf(call.Arg(1)) is not { } component || TextOf(call.Arg(2)) is not { } method)
         {
             return None;
         }

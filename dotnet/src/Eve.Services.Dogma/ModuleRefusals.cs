@@ -11,20 +11,18 @@ public static class ModuleRefusals
     /// <summary>The client's UserError kind for a type (eveexceptions/const.py: UE_TYPEID = 4).</summary>
     private const int TypeReference = 4;
 
-    private static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
-
     internal static MachoWrappedException Overload(ModuleResult refusal)
     {
         var name = string.IsNullOrEmpty(refusal.ModuleName) ? "module" : refusal.ModuleName;
         return refusal.Reason switch
         {
             "NOT_IN_SPACE" or "NO_SHIP_IN_SPACE" or "SHIP_NOT_FOUND" or "MODULE_NOT_FOUND" => MachoErrors.ThrowUserError("DeniedShipChanged"),
-            "MODULE_NOT_ONLINE" => Notify($"{name} is offline."),
-            "MODULE_INCAPACITATED" => Notify($"{name} is too damaged to overload."),
-            "MODULE_NOT_OVERLOADABLE" => Notify($"{name} cannot be overloaded."),
+            "MODULE_NOT_ONLINE" => MachoErrors.Notice($"{name} is offline."),
+            "MODULE_INCAPACITATED" => MachoErrors.Notice($"{name} is too damaged to overload."),
+            "MODULE_NOT_OVERLOADABLE" => MachoErrors.Notice($"{name} cannot be overloaded."),
             "THERMODYNAMICS_SKILL_REQUIRED" => MachoErrors.ThrowUserError("DontHaveThermoDynamicsSkill", ("skillLevel", new PyInt(1))),
             "REPAIR_IN_PROGRESS" => Of(refusal, starting: true),
-            _ => Notify($"Failed to change overload state for {name}."),
+            _ => MachoErrors.Notice($"Failed to change overload state for {name}."),
         };
     }
 
@@ -37,15 +35,15 @@ public static class ModuleRefusals
             return refusal.Reason switch
             {
                 "NOT_IN_SPACE" or "NO_SHIP_IN_SPACE" or "MODULE_NOT_FOUND" => MachoErrors.ThrowUserError("DeniedShipChanged"),
-                _ => Notify($"Failed to deactivate {name}."),
+                _ => MachoErrors.Notice($"Failed to deactivate {name}."),
             };
         }
         return refusal.Reason switch
         {
             "NOT_IN_SPACE" or "NO_SHIP_IN_SPACE" or "MODULE_NOT_FOUND" => MachoErrors.ThrowUserError("DeniedShipChanged"),
             "MODULE_ALREADY_ACTIVE" => MachoErrors.ThrowUserError("EffectAlreadyActive2", ("modulename", new PyTuple([new PyInt(TypeReference), new PyInt(refusal.ModuleType)]))),
-            "TARGET_REQUIRED" => Notify("You need an active target to activate that module."),
-            "TARGET_NOT_LOCKED" => Notify("That target is not locked."),
+            "TARGET_REQUIRED" => MachoErrors.Notice("You need an active target to activate that module."),
+            "TARGET_NOT_LOCKED" => MachoErrors.Notice("That target is not locked."),
             "TARGET_NOT_FOUND" => MachoErrors.ThrowUserError("DeniedActivateTargetNotPresent"),
             "TARGET_SELF" => MachoErrors.ThrowUserError("DeniedTargetSelf"),
             // a mining laser's target out of reach is TargetTooFar with the distance, the target and the module (moduleOperation.js: _buildModuleTargetTooFarUserErrorValues)
@@ -61,16 +59,16 @@ public static class ModuleRefusals
                 ("shipType", refusal.ShipType > 0 ? new PyTuple([new PyInt(TypeReference), new PyInt(refusal.ShipType)]) : new PyInt(0)),
                 ("actualDistance", Py.Number(Math.Max(0, refusal.ActualDistance)))),
             "NO_AMMO" => MachoErrors.ThrowUserError("NoCharges", ("launcher", new PyTuple([new PyInt(TypeReference), new PyInt(refusal.ModuleType)]))),
-            "MODULE_NOT_ONLINE" => Notify($"{name} is offline."),
+            "MODULE_NOT_ONLINE" => MachoErrors.Notice($"{name} is offline."),
             // the reference's wording for a module that cannot start (moduleOperation.js MODULE_INCAPACITATED: "is too damaged to activate.")
-            "MODULE_INCAPACITATED" => Notify($"{name} is too damaged to activate."),
-            "NOT_ENOUGH_CAPACITOR" => Notify("You do not have enough capacitor to activate that module."),
+            "MODULE_INCAPACITATED" => MachoErrors.Notice($"{name} is too damaged to activate."),
+            "NOT_ENOUGH_CAPACITOR" => MachoErrors.Notice("You do not have enough capacitor to activate that module."),
             // the reference's wording for a microwarpdrive held by a warp scrambler (moduleOperation.js MICROWARPDRIVE_BLOCKED)
-            "MICROWARPDRIVE_BLOCKED" => Notify("That module cannot be activated while you are warp scrambled."),
+            "MICROWARPDRIVE_BLOCKED" => MachoErrors.Notice("That module cannot be activated while you are warp scrambled."),
             // a running module blocks this one (activationBlocked 1349; the client's own UserError, fittingDogmaLocation: ModuleIsBlocked, moduleName the type)
             "MODULE_BLOCKED" => MachoErrors.ThrowUserError("ModuleIsBlocked", ("moduleName", new PyTuple([new PyInt(TypeReference), new PyInt(refusal.ModuleType)]))),
 
-            "ACTIVE_INDUSTRIAL_CORE_REQUIRED" => Notify("An active industrial core is required to activate that module."),
+            "ACTIVE_INDUSTRIAL_CORE_REQUIRED" => MachoErrors.Notice("An active industrial core is required to activate that module."),
 
             // FakeCloaking.PreStartChecks identifies the running module by type.
             "CLOAK_MODULE_ACTIVE" => MachoErrors.ThrowUserError("CantCloakModuleActive",
@@ -83,43 +81,43 @@ public static class ModuleRefusals
                 ("itemID", new PyLong(cooldown.ModuleId)),
                 ("timeSinceLastStop", new PyLong(cooldown.ElapsedMs))),
             "MODULE_REACTIVATING" => throw new InvalidOperationException("The module refusal is missing reactivation timing."),
-            "CLOAK_WARP_BLOCKED" => Notify("You cannot activate that cloaking device while warping."),
+            "CLOAK_WARP_BLOCKED" => MachoErrors.Notice("You cannot activate that cloaking device while warping."),
             "MODULE_CLOAKED" => MachoErrors.ThrowUserError("DeniedActivateCloaked"),
             // a module under nanite repair does not run, and no module is overheated while one is repaired (the wording is ours: the client has no text for it)
-            "MODULE_REPAIRING" => Notify($"{name} cannot be activated while it is being repaired."),
-            "REPAIR_IN_PROGRESS" => Notify("You cannot overheat a module while a module is being repaired."),
+            "MODULE_REPAIRING" => MachoErrors.Notice($"{name} cannot be activated while it is being repaired."),
+            "REPAIR_IN_PROGRESS" => MachoErrors.Notice("You cannot overheat a module while a module is being repaired."),
             // disallowActivateOnWarp (ModuleRestrictions.CheckWarp): the wording is ours; the static data's rule is the source, not a client UserError
-            "MODULE_WARP_BLOCKED" => Notify($"{name} cannot be activated while your ship is warping."),
+            "MODULE_WARP_BLOCKED" => MachoErrors.Notice($"{name} cannot be activated while your ship is warping."),
             // the client's own UserErrors (FakeCloaking.PreStartChecks): the ship cannot cloak, or disallows a cloak
             "CLOAK_SHIP_UNSUITABLE" => MachoErrors.ThrowUserError("CantCloakTooShipUnsuitable"),
             "CLOAK_DISALLOWED" => MachoErrors.ThrowUserError("CantCloak"),
-            "CLOAK_TARGET_LOCKED" => Notify("Your ship is already target locked and cannot activate a cloaking device."),
-            "CLOAK_PROXIMITY_BLOCKED" => Notify("You are too close to another object to activate your cloaking device."),
+            "CLOAK_TARGET_LOCKED" => MachoErrors.Notice("Your ship is already target locked and cannot activate a cloaking device."),
+            "CLOAK_PROXIMITY_BLOCKED" => MachoErrors.Notice("You are too close to another object to activate your cloaking device."),
 
-        "CYNO_NOT_IN_FLEET" => Notify($"{name} can only be lit by a member of a fleet."),
-        "CYNO_JAMMED" => Notify($"{name} cannot be lit: a cynosural jammer is active in this system."),
+        "CYNO_NOT_IN_FLEET" => MachoErrors.Notice($"{name} can only be lit by a member of a fleet."),
+        "CYNO_JAMMED" => MachoErrors.Notice($"{name} cannot be lit: a cynosural jammer is active in this system."),
 
-        "CYNOSURAL_FIELD_JAMMED" => Notify("A cynosural system jammer is preventing cynosural fields from forming in this solar system."),
-        "SMARTBOMB_NEAR_STATION" => Notify($"{name} cannot be activated this close to a station or stargate."),
+        "CYNOSURAL_FIELD_JAMMED" => MachoErrors.Notice("A cynosural system jammer is preventing cynosural fields from forming in this solar system."),
+        "SMARTBOMB_NEAR_STATION" => MachoErrors.Notice($"{name} cannot be activated this close to a station or stargate."),
 
-            "ACTIVE_SIEGE_MODULE_REQUIRED" => Notify($"{name} requires an active siege module."),
+            "ACTIVE_SIEGE_MODULE_REQUIRED" => MachoErrors.Notice($"{name} requires an active siege module."),
             // an effect with no body yet (PendingModuleEffect) or a module that burns a resource not taken yet (DogmaModifierEffect) is shown as one this module cannot run,
             // the same as an effect with no handler
             // the module burns fuel and the ship has not got the fuel of its cycle (the host's answer to the fuel of the first cycle; moduleOperation.js, shipModuleFuel.js NO_FUEL)
-            "NO_FUEL" => Notify("You do not have enough fuel to activate that module."),
+            "NO_FUEL" => MachoErrors.Notice("You do not have enough fuel to activate that module."),
             // the host refused the fuel for a reason that is not the lack of it: the module cannot be run
-            "FUEL_REFUSED" => Notify($"{name} cannot be activated."),
+            "FUEL_REFUSED" => MachoErrors.Notice($"{name} cannot be activated."),
             "UNSUPPORTED_EFFECT" or "EFFECT_NOT_IMPLEMENTED" or "MODULE_NOT_PUBLISHED" or "UNSUPPORTED_MODULE" =>
                 throw new InvalidOperationException($"Unsupported module activation: {refusal.Reason}."),
-            "REFUSED" => Notify($"{name} cannot be activated."),
+            "REFUSED" => MachoErrors.Notice($"{name} cannot be activated."),
             // The entosis link works on a sovereignty hub only.
-            "ENTOSIS_TARGET_NOT_SOV_HUB" => Notify($"{name} can only act on a sovereignty hub."),
-            "ALLIANCE_MEMBERSHIP_REQUIRED" => Notify($"{name} can only be used by a member of an alliance."),
+            "ENTOSIS_TARGET_NOT_SOV_HUB" => MachoErrors.Notice($"{name} can only act on a sovereignty hub."),
+            "ALLIANCE_MEMBERSHIP_REQUIRED" => MachoErrors.Notice($"{name} can only be used by a member of an alliance."),
             // a module of a group of which one runs at a time (the reactive armor hardeners) while another of its group runs
-            "MAX_GROUP_ACTIVE" => Notify($"{name} cannot run while another module of its group is active."),
+            "MAX_GROUP_ACTIVE" => MachoErrors.Notice($"{name} cannot run while another module of its group is active."),
             _ when refusal.Reason?.EndsWith("_NOT_IMPLEMENTED", StringComparison.Ordinal) == true =>
                 throw new InvalidOperationException($"Unsupported module activation: {refusal.Reason}."),
-            _ => Notify($"Failed to activate {name}: {refusal.Reason ?? "unknown error"}."),
+            _ => MachoErrors.Notice($"Failed to activate {name}: {refusal.Reason ?? "unknown error"}."),
         };
     }
 }

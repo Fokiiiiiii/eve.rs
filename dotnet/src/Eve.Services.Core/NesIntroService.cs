@@ -42,14 +42,7 @@ public sealed partial class NesIntroService(
 
     private static long CharacterId(ServiceCall call)
     {
-        var direct = Positive(call.Arg(0));
-        return direct > 0 ? direct : Positive(call.Session.Get("charid"));
+        var direct = WireRead.Positive(call.Arg(0));
+        return direct > 0 ? direct : WireRead.Positive(call.Session.Get("charid"));
     }
-
-    private static long Positive(PyValue? value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
 }

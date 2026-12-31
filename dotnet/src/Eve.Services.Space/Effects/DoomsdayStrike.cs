@@ -13,6 +13,23 @@ namespace Eve.Services.Space.Effects;
 /// </summary>
 internal static class DoomsdayStrike
 {
+    /// <summary>Why a lance or a cone aimed at a point cannot fire: <paramref name="shape"/> is the <c>doomsdayAOEShape</c> its family must have.</summary>
+    public static string? Refusal(ModuleEffectContext module, int shape, string family) =>
+        module.Aim is not { Count: 3 } aim || Unit(aim) is null ? "TARGET_POINT_REQUIRED"
+        : module.Value(DoomsdayAoeShape, 0) != shape ? $"SUPERWEAPON_{family}_NOT_IMPLEMENTED"
+        : Of(module, aim) is { IsValid: true } ? null
+        : $"SUPERWEAPON_{family}_DATA_MISSING";
+
+    /// <summary>One cycle of a lance or a cone: its strike along the module's aim.</summary>
+    public static SimEffect Effect(ModuleEffectContext module)
+    {
+        var (duration, capacitor, durationAttribute) = module.Cycle();
+        SimChange[] told = [new(module.ModuleId, CapacitorNeed, capacitor), new(module.ModuleId, durationAttribute, Three(duration))];
+        return new SimEffect(
+            module.ModuleId, module.Module.TypeId, module.Effect.Id, module.Effect.Guid, duration, capacitor, Math.Max(1, module.Repeat), 0, null, null, told, told, null,
+            Of(module, module.Aim!, beacon: true));
+    }
+
     /// <summary>The strike the module's data gives when aimed along <paramref name="aim"/> (a point from the ship; its direction is the aim).</summary>
     /// <param name="aim">The point the strike is aimed at, from the ship (a reaper's start point when <paramref name="sweepEnd"/> is given).</param>
     /// <param name="sweepEnd">A reaper's end point, from the ship: the axis sweeps from <paramref name="aim"/> to it over the window (protocol 28).</param>

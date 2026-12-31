@@ -15,7 +15,7 @@ internal sealed record SkinLicenseActivationIntent(Guid Id, string OverridePath,
 /// </summary>
 internal static class SkinLicenseActivationIntents
 {
-    private static string Schema(string schema) => Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$")
+    internal static string Schema(string schema) => Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$")
         ? schema
         : throw new ArgumentException("not a usable schema name", nameof(schema));
 

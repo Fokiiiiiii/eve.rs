@@ -43,7 +43,7 @@ public sealed class SpaceJumpDrive(
     {
         if (structureId <= 0 || structureTypeId <= 0 || solarSystemId <= 0)
         {
-            throw Notify("That cynosural beacon is no longer available.");
+            throw MachoErrors.Notice("That cynosural beacon is no longer available.");
         }
         if (session.CharacterId is not { } character || session.GetInt("shipid") is not { } shipId || shipId <= 0)
         {
@@ -56,7 +56,7 @@ public sealed class SpaceJumpDrive(
         }
         if (origin == solarSystemId)
         {
-            throw Notify("You are already in that solar system.");
+            throw MachoErrors.Notice("You are already in that solar system.");
         }
         return await JumpToTargetAsync(session, character, shipId, origin, structureId, structureTypeId, solarSystemId, boundObjectId, cancellationToken);
     }
@@ -78,7 +78,7 @@ public sealed class SpaceJumpDrive(
             || field.SolarSystemId != solarSystemId
             || (ownerId != 0 && field.OwnerId != ownerId))
         {
-            throw Notify("That cynosural field is not lit.");
+            throw MachoErrors.Notice("That cynosural field is not lit.");
         }
         if (field.SolarSystemId == origin)
         {
@@ -88,7 +88,7 @@ public sealed class SpaceJumpDrive(
         var fleet = await fleets.FleetIdForCharacterAsync(character, cancellationToken);
         if (fleet is null || fleet != await fleets.FleetIdForCharacterAsync(field.OwnerId, cancellationToken))
         {
-            throw Notify("You are not in the fleet of that cynosural field.");
+            throw MachoErrors.Notice("You are not in the fleet of that cynosural field.");
         }
         return await JumpToTargetAsync(session, character, shipId, origin, fieldId, field.TypeId, field.SolarSystemId, boundObjectId, cancellationToken);
     }
@@ -106,12 +106,12 @@ public sealed class SpaceJumpDrive(
         await statics.EnsureTypesAsync([shipType], cancellationToken);
         if (statics.Type(shipType) is not { } hull || await ships.LoadShipAsync(character, shipId, cancellationToken) is not { } flown)
         {
-            throw Notify("Your ship has no jump drive.");
+            throw MachoErrors.Notice("Your ship has no jump drive.");
         }
         if (hull.GroupId != JumpDriveRules.JumpFreighterGroup &&
             systems.Get(origin) is { } place && Security.IsHighSecOrHigher(Security.ClassFromLevel(place.Security)))
         {
-            throw Notify("Jump drives cannot be used in high-security space.");
+            throw MachoErrors.Notice("Jump drives cannot be used in high-security space.");
         }
         // Range and capacitor keep their separately applied skill rules. Fuel uses the same fitted,
         // skilled attribute the client reads in Capital Navigation.
@@ -124,44 +124,44 @@ public sealed class SpaceJumpDrive(
         var hullShare = numbers.Get(shipId, JumpDriveRules.CapacitorNeedAttribute);
         if (baseRange <= 0 || spool < 0 || fuelPerLightYear <= 0 || fuelType <= 0 || hullShare <= 0)
         {
-            throw Notify("Your ship has no jump drive.");
+            throw MachoErrors.Notice("Your ship has no jump drive.");
         }
         if (!JumpDriveRules.MayJumpTo(JumpDriveRules.KindOf(targetTypeId), hull.GroupId))
         {
-            throw Notify("That cynosural field does not take this ship.");
+            throw MachoErrors.Notice("That cynosural field does not take this ship.");
         }
 
         if (systems.Get(targetSolarSystemId) is { } destination && !JumpDriveRules.MayJumpInto(hull.GroupId, Eve.Universe.Security.ClassFromLevel(destination.Security)))
         {
-            throw Notify("Jump freighters cannot jump into high-security space.");
+            throw MachoErrors.Notice("Jump freighters cannot jump into high-security space.");
         }
         if (systems.Get(targetSolarSystemId) is { } entered && JumpDriveRules.EntryRefusal(entered.RegionId) is { } entry)
         {
-            throw Notify(entry);
+            throw MachoErrors.Notice(entry);
         }
         var state = await fatigue.GetAsync(character, cancellationToken);
         if (state.CooldownUntilMs > nowUnixMs())
         {
-            throw Notify("Your jump drive is still cooling down.");
+            throw MachoErrors.Notice("Your jump drive is still cooling down.");
         }
         var lightYears = systems.LightYearsBetween(origin, targetSolarSystemId) ?? throw Refusal("DeniedShipChanged");
-        var calibration = await LevelAsync(JumpDriveRules.CalibrationSkill, character, cancellationToken);
-        var calibrationPerLevel = await PerLevelAsync(JumpDriveRules.CalibrationSkill, JumpDriveRules.CalibrationPerLevelAttribute, cancellationToken);
+        var calibration = await skills.LevelAsync(source, JumpDriveRules.CalibrationSkill, character, cancellationToken);
+        var calibrationPerLevel = await statics.PerLevelAsync(JumpDriveRules.CalibrationSkill, JumpDriveRules.CalibrationPerLevelAttribute, cancellationToken);
         if (lightYears > JumpDriveRules.Range(baseRange, calibration, calibrationPerLevel))
         {
-            throw Notify("That cynosural field is out of your jump drive's range.");
+            throw MachoErrors.Notice("That cynosural field is out of your jump drive's range.");
         }
         var quantity = JumpDriveRules.FuelQuantity(lightYears, fuelPerLightYear);
         var fuelId = (int)fuelType;
         if (await ships.FuelHeldAsync(character, shipId, fuelId, cancellationToken) < quantity)
         {
-            throw Notify("Your ship does not have enough fuel for that jump.");
+            throw MachoErrors.Notice("Your ship does not have enough fuel for that jump.");
         }
         // the activation's capacitor share: the hull's (SDE 898) less the pilot's Jump Drive Operation (SDE 899 of the skill, a percentage a level)
         var capacitorShare = JumpDriveRules.CapacitorNeed(
             hullShare,
-            await LevelAsync(JumpDriveRules.OperationSkill, character, cancellationToken),
-            await PerLevelAsync(JumpDriveRules.OperationSkill, JumpDriveRules.CapacitorNeedPerLevelAttribute, cancellationToken));
+            await skills.LevelAsync(source, JumpDriveRules.OperationSkill, character, cancellationToken),
+            await statics.PerLevelAsync(JumpDriveRules.OperationSkill, JumpDriveRules.CapacitorNeedPerLevelAttribute, cancellationToken));
         var now = nowUnixMs();
         var fatigueMultiplier = numbers.Get(shipId, JumpDriveRules.FatigueMultiplierAttribute);
         var multiplier = fatigueMultiplier > 0 ? fatigueMultiplier : 1.0;
@@ -174,7 +174,7 @@ public sealed class SpaceJumpDrive(
         var fuelChanges = new List<ItemChanged>();
         if (!await ships.DebitJumpAsync(fatigue, spools, pending, next: null, cancellationToken, fuelChanges))
         {
-            throw Notify("Your ship does not have enough fuel for that jump.");
+            throw MachoErrors.Notice("Your ship does not have enough fuel for that jump.");
         }
         var accepted = false;
         try
@@ -326,23 +326,5 @@ public sealed class SpaceJumpDrive(
         }
     }
 
-    /// <summary>A skill's percentage a level as a fraction, from its own SDE attribute (a missing attribute is a data fault, not a zero).</summary>
-    private async Task<double> PerLevelAsync(int skillTypeId, int attribute, CancellationToken cancellationToken)
-    {
-        await statics.EnsureTypesAsync([skillTypeId], cancellationToken);
-        return statics.Type(skillTypeId) is { } skill && skill.Attributes.TryGetValue(attribute, out var percent)
-            ? percent / 100
-            : throw new InvalidOperationException($"skill {skillTypeId} has no attribute {attribute} in the SDE");
-    }
-
-    /// <summary>A character's skill level, 0 when the character lacks it.</summary>
-    private async Task<int> LevelAsync(int skillTypeId, long characterId, CancellationToken cancellationToken)
-    {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        return await skills.LevelAsync(connection, null!, characterId, skillTypeId, cancellationToken);
-    }
-
     private static MachoWrappedException Refusal(string name) => MachoErrors.ThrowUserError(name);
-
-    private static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
 }

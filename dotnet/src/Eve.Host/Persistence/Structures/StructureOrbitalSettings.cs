@@ -59,7 +59,7 @@ public sealed partial class StructureDeploymentAuthority
         var transition = await _timers.ApplyAsync(connection, transaction, structureId,
             new ReinforceTimeRequested(record.Snapshot.ReinforceWeekday, settings.ReinforceHour), cancellationToken);
         if (transition?.Refusal is { } refusal)
-            throw Refusal($"Failed to update reinforcement timing: {refusal}.");
+            throw MachoErrors.Notice($"Failed to update reinforcement timing: {refusal}.");
         if (transition is null)
             throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
 

@@ -17,7 +17,7 @@ public sealed partial class InvBrokerService
 {
     private async ValueTask<NpcCorporationOffice?> OfficeAtAsync(ClientSession session, CancellationToken token)
     {
-        var corporation = CorporationIdOf(session);
+        var corporation = session.CorporationId;
         return readNpcCorporationOffice is not null && corporation > 0 && session.CharacterId is not null
             && DockedLocationOf(session) is { } location && location > 0
             ? await readNpcCorporationOffice(corporation, location, token) : null;
@@ -73,8 +73,7 @@ public sealed partial class InvBrokerService
         return office;
     }
 
-    private static MachoWrappedException OfficeAccessDenied() => MachoErrors.ThrowUserError("CrpAccessDenied",
-        ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+    private static MachoWrappedException OfficeAccessDenied() => MachoErrors.CorporationAccessDenied();
 
     // The client passes the office from its item row; existing items can be stored at any of the office roots.
     private static bool MatchesOfficeSource(Item item, NpcCorporationOffice office) =>
@@ -122,7 +121,7 @@ public sealed partial class InvBrokerService
         if (item.OwnerId != characterId)
         {
             var station = DockedLocationOf(session);
-            var visible = station is { } location && CorporationIdOf(session) == item.OwnerId
+            var visible = station is { } location && session.CorporationId == item.OwnerId
                 && (item.LocationId == location || office?.Contains(item.LocationId) == true)
                 && await CorporationAccessAsync(characterId, item.OwnerId, location, item.Flag,
                     CorporationHangarOperation.Query, CancellationToken.None);

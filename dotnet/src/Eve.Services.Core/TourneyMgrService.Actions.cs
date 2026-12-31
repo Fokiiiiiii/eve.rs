@@ -63,7 +63,7 @@ public sealed partial class TourneyMgrService
             call.Session.CharacterId is not > 0 || call.Session.DockedLocationId is not null ||
             call.Session.GetInt("solarsystemid") != binding.SystemId)
             throw MachoErrors.ThrowUserError("UnMachoDestination", ("what", new PyStr("The bound object is not available to this session.")));
-        if (call.Args.Count == 0 || Positive(call.Arg(0)) is not { } matchId)
+        if (call.Args.Count == 0 || WireRead.PositiveOrNull(call.Arg(0)) is not { } matchId)
             throw new ArgumentException("Invalid tournament match ID.");
         var spaceOperation = operation is TourneyMatchAction.TeleportPlayers or TourneyMatchAction.ReturnTeamPlayers or
             TourneyMatchAction.ReturnAllPlayers or TourneyMatchAction.TeleportRefHome or TourneyMatchAction.CleanupGrid or

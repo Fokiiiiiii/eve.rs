@@ -13,11 +13,11 @@ public sealed partial class DogmaIMService
     [Method("LaunchProbes")]
     public async ValueTask<PyValue> LaunchProbes(ServiceCall call)
     {
-        if (BoundContextOf(call) is null || call.Session.CharacterId is null || IdOf(call.Arg(0)) is not { } moduleId)
+        if (BoundContextOf(call) is null || call.Session.CharacterId is null || WireRead.Integer(call.Arg(0)) is not { } moduleId)
         {
             return None;
         }
-        var count = (int)Math.Clamp(IdOf(call.Arg(1)) ?? 1, 1, 1000);
+        var count = (int)Math.Clamp(WireRead.Integer(call.Arg(1)) ?? 1, 1, 1000);
         if (probes is null)
         {
             throw new InvalidOperationException("The scanner probe provider is missing.");

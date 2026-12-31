@@ -233,7 +233,7 @@ public sealed partial class CharUnboundMgrService(
     [Method("UpdateCharacterGender")]
     public async ValueTask<PyValue> UpdateCharacterGender(ServiceCall call)
     {
-        var characterId = Long(call.Arg(0));
+        var characterId = WireRead.IntegerOrZero(call.Arg(0));
         var character = readCharacterById is null
             ? await characters.GetAsync(characterId, Token(call))
             : await readCharacterById(characterId, Token(call));
@@ -265,7 +265,7 @@ public sealed partial class CharUnboundMgrService(
     [Method("UpdateCharacterBloodline")]
     public async ValueTask<PyValue> UpdateCharacterBloodline(ServiceCall call)
     {
-        var characterId = Long(call.Arg(0));
+        var characterId = WireRead.IntegerOrZero(call.Arg(0));
         var character = readCharacterById is null
             ? await characters.GetAsync(characterId, Token(call))
             : await readCharacterById(characterId, Token(call));
@@ -601,25 +601,18 @@ public sealed partial class CharUnboundMgrService(
 
     private static long RequestCharacterId(ServiceCall call)
     {
-        var positional = Long(call.Arg(0));
+        var positional = WireRead.IntegerOrZero(call.Arg(0));
         if (positional > 0)
         {
             return positional;
         }
-        return Long(call.Kwarg("charID") ?? call.Kwarg("characterID") ?? None);
+        return WireRead.IntegerOrZero(call.Kwarg("charID") ?? call.Kwarg("characterID") ?? None);
     }
 
     private static bool IsCurrentCharacter(ServiceCall call, long characterId) =>
         call.Session.CharacterId == characterId ||
-        Long(call.Session.Get("charid")) == characterId ||
-        Long(call.Session.Get("characterID")) == characterId;
-
-    private static long Long(PyValue? value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => 0,
-    };
+        WireRead.IntegerOrZero(call.Session.Get("charid")) == characterId ||
+        WireRead.IntegerOrZero(call.Session.Get("characterID")) == characterId;
 
     private static bool BooleanLike(PyValue? value)
     {

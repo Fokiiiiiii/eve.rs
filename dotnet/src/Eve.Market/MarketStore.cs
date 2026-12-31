@@ -596,21 +596,4 @@ public sealed partial class MarketStore
         command.Parameters.Add(new NpgsqlParameter { Value=walletOwner });
         return await ReadOwnersAsync(command,token);
     }
-
-    public async Task<IReadOnlyList<MarketOwnedOrder>> OrdersForWalletAsync(long actor,long walletOwner,bool includeHistory,CancellationToken token = default)
-    {
-        await using var command=_source.CreateCommand($"""
-            SELECT {BookColumns},actor_id,wallet_owner_id,account_key,escrow_isk,state,last_state_change_ms
-            FROM {_schema}.orders WHERE NOT is_npc AND wallet_owner_id=$2 AND (actor_id=$1 OR $2<>$1)
-                AND ($3 OR state=0)
-            ORDER BY issued_ms DESC,id DESC
-            """);
-        command.Parameters.Add(new NpgsqlParameter { Value=actor });
-        command.Parameters.Add(new NpgsqlParameter { Value=walletOwner });
-        command.Parameters.Add(new NpgsqlParameter { Value=includeHistory });
-        return await ReadOwnersAsync(command,token);
-    }
-
-
-
 }

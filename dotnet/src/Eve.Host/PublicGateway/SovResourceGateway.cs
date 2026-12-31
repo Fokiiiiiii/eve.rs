@@ -71,7 +71,7 @@ internal sealed class SovResourceGateway(IReadOnlyList<SdeRow> rows, IReadOnlySe
     private static byte[] Star(SdeRow row)
     {
         var writer = new ProtoWriter();
-        writer.Message(1, Identifier(row.Key));
+        writer.Message(1, ProtoWriter.Identifier(row.Key));
         writer.Uint(2, Number(row.Doc, "power"));
         return writer.ToArray();
     }
@@ -79,7 +79,7 @@ internal sealed class SovResourceGateway(IReadOnlyList<SdeRow> rows, IReadOnlySe
     private static byte[] Planet(SdeRow row)
     {
         var writer = new ProtoWriter();
-        writer.Message(1, Identifier(row.Key));
+        writer.Message(1, ProtoWriter.Identifier(row.Key));
         writer.Uint(2, Number(row.Doc, "power"));
         writer.Uint(3, Number(row.Doc, "workforce"));
         if (row.Doc.TryGetProperty("reagent", out var reagent))
@@ -94,7 +94,7 @@ internal sealed class SovResourceGateway(IReadOnlyList<SdeRow> rows, IReadOnlySe
             definition.Uint(3, secured + unsecured == 0 ? 0 : 100 * secured / (secured + unsecured));
             definition.Uint(4, secured);
             definition.Uint(5, unsecured);
-            var type = Identifier((long)Number(reagent, "type_id"));
+            var type = ProtoWriter.Identifier((long)Number(reagent, "type_id"));
             var entry = new ProtoWriter();
             entry.Message(1, type);
             entry.Message(2, definition.ToArray());
@@ -105,11 +105,4 @@ internal sealed class SovResourceGateway(IReadOnlyList<SdeRow> rows, IReadOnlySe
     }
 
     private static ulong Number(JsonElement row, string name) => row.TryGetProperty(name, out var value) ? value.GetUInt64() : 0;
-
-    private static byte[] Identifier(long id)
-    {
-        var writer = new ProtoWriter();
-        writer.Uint(1, (ulong)id);
-        return writer.ToArray();
-    }
 }

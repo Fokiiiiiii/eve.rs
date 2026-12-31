@@ -74,24 +74,15 @@ public sealed partial class JumpTimersService(ReadJumpTimersCallback? readTimers
         call.Cancellation.ThrowIfCancellationRequested();
         if (call.Args.Count != 1 || call.Kwargs is not PyNone)
             throw MachoErrors.ThrowUserError("JUMP_TIMER_ARGUMENTS_INVALID");
-        var requested = Positive(call.Arg(0));
+        var requested = WireRead.Positive(call.Arg(0));
         var characterId = call.Session.CharacterId ?? 0;
         if (requested <= 0 || characterId <= 0 || requested != characterId)
             throw MachoErrors.ThrowUserError("JUMP_TIMER_CHARACTER_INVALID");
         var state = characterId > 0 && readTimers is { } read
             ? await read(characterId, call.Cancellation)
             : null;
-        return Py.Tuple(Long(state?.JumpActivation), Long(state?.JumpFatigue), Long(state?.LastUpdated));
+        return Py.Tuple(Py.LongOrNone(state?.JumpActivation), Py.LongOrNone(state?.JumpFatigue), Py.LongOrNone(state?.LastUpdated));
     }
-
-    private static long Positive(PyValue value) => value switch
-    {
-        PyInt number when number.Value > 0 => number.Value,
-        PyLong number when number.Value > 0 => number.Value,
-        _ => 0,
-    };
-
-    private static PyValue Long(long? value) => value is { } ticks ? new PyLong(ticks) : PyNone.Instance;
 }
 
 /// <summary>

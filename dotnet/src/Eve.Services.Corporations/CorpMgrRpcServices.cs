@@ -464,24 +464,18 @@ public sealed partial class CorpMgrService
             ? new PyValue[]
             {
                 new PyLong(location.LocationId),
-                OptionalLongValue(location.SolarSystemId),
-                OptionalIntValue(location.TypeId),
+                Py.LongOrNone(location.SolarSystemId),
+                Py.IntegerOrNone(location.TypeId),
                 new PyInt(location.ItemCount)
             }
             : new PyValue[]
             {
                 new PyLong(location.LocationId),
-                OptionalLongValue(location.SolarSystemId),
-                OptionalIntValue(location.TypeId)
+                Py.LongOrNone(location.SolarSystemId),
+                Py.IntegerOrNone(location.TypeId)
             });
         return BuildCRowset(columns, rows);
     }
-
-    private static PyValue OptionalLongValue(long? value) =>
-        value is { } number ? new PyLong(number) : PyNone.Instance;
-
-    private static PyValue OptionalIntValue(int? value) =>
-        value is { } number ? new PyInt(number) : PyNone.Instance;
 
     private static PyValue AssetItemsRowset(IEnumerable<AssetItemRow> entries) =>
         BuildCRowset(AssetItemColumns, entries.Select(entry =>
@@ -695,7 +689,7 @@ if (readInvitesBlocked is null) throw NotAvailable();
         if (sendInvite is null || readInvitesBlocked is null)
             throw NotAvailable();
         var fromOwnerId = OwnerId(call.Session);
-        var toOwnerId = InviteInteger(call.Arg(0));
+        var toOwnerId = WireRead.IntegerOrZero(call.Arg(0));
         if (fromOwnerId > 0 && toOwnerId > 0 &&
             !await readInvitesBlocked(toOwnerId, call.Cancellation))
             await sendInvite(call, fromOwnerId, toOwnerId, call.Cancellation);
@@ -708,7 +702,7 @@ if (readInvitesBlocked is null) throw NotAvailable();
         if (withdrawInvite is null)
             throw NotAvailable();
         var fromOwnerId = OwnerId(call.Session);
-        var toOwnerId = InviteInteger(call.Arg(0));
+        var toOwnerId = WireRead.IntegerOrZero(call.Arg(0));
         if (fromOwnerId > 0 && toOwnerId > 0)
             await withdrawInvite(call, fromOwnerId, toOwnerId, call.Cancellation);
         return PyNone.Instance;
@@ -719,7 +713,7 @@ if (readInvitesBlocked is null) throw NotAvailable();
     {
         if (respondToInvite is null)
             throw NotAvailable();
-        var fromOwnerId = InviteInteger(call.Arg(0));
+        var fromOwnerId = WireRead.IntegerOrZero(call.Arg(0));
         var toOwnerId = OwnerId(call.Session);
         var accepts = JsTruthy(call.Arg(1));
         if (fromOwnerId > 0 && toOwnerId > 0)
@@ -747,13 +741,6 @@ if (readInvitesBlocked is null) throw NotAvailable();
         Positive(session.GetInt("corpid")) ?? 0;
 
     private static long? Positive(long? value) => value is > 0 ? value : null;
-
-    private static long InviteInteger(PyValue? value) => value switch
-    {
-        PyInt integer => integer.Value,
-        PyLong integer => integer.Value,
-        _ => 0
-    };
 
     private static bool JsTruthy(PyValue? value) => value switch
     {

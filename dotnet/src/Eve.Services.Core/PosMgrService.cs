@@ -41,7 +41,7 @@ public sealed partial class PosMgrService(
             result = await ((IService)this).CallAsync(new ServiceCall
             {
                 Method = method,
-                Args = [.. ArgsOf(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
+                Args = [.. WireRead.Items(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
                 Kwargs = nested.Items.Count > 2 ? nested.Items[2] : PyNone.Instance,
                 Session = call.Session,
                 CallId = call.CallId,
@@ -91,9 +91,9 @@ public sealed partial class PosMgrService(
         return new PyList([.. rows
             .Where(row => row.TypeId > 0 && row.StructureId > 0 && row.SolarSystemId > 0)
             .Select(row => (PyValue)new PyList([
-                WireId(row.TypeId),
-                WireId(row.StructureId),
-                WireId(row.SolarSystemId),
+                InventoryWire.Id(row.TypeId),
+                InventoryWire.Id(row.StructureId),
+                InventoryWire.Id(row.SolarSystemId),
             ]))]);
     }
 
@@ -159,17 +159,6 @@ public sealed partial class PosMgrService(
         call.Cancellation.ThrowIfCancellationRequested();
         return operation is null ? ValueTask.FromException<PyValue>(NotAvailable()) : operation(call);
     }
-
-    private static IEnumerable<PyValue> ArgsOf(PyValue value) => value switch
-    {
-        PyTuple tuple => tuple.Items,
-        PyList list => list.Items,
-        _ => [],
-    };
-
-    private static PyValue WireId(long value) => value <= int.MaxValue
-        ? new PyInt((int)value)
-        : new PyLong(value);
 
     private static double[]? PositionOf(PyValue value)
     {

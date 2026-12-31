@@ -208,7 +208,7 @@ public sealed partial class CorporationService(
         var (corporationId,actor) = await RequireMedalManagerAsync(call);
         var rawRecipients = call.Arg(1);
         IReadOnlyList<PyValue> recipientValues = rawRecipients is PyList or PyTuple
-            ? MedalSequence(rawRecipients)
+            ? WireRead.Items(rawRecipients)
             : [rawRecipients];
         if (recipientValues.Count > 500)
             throw new CorporationError("MEDAL_BULK_LIMIT_EXCEEDED");
@@ -287,14 +287,14 @@ public sealed partial class CorporationService(
 
     private static IReadOnlyList<CorporationStore.MedalGraphic> ParseMedalGraphics(PyValue value)
     {
-        var items = MedalSequence(value);
+        var items = WireRead.Items(value);
         if (items.Count > 32)
             throw new CorporationError("MEDAL_GRAPHICS_LIMIT_EXCEEDED");
         return items.Select(item =>
         {
             if (item is PyList or PyTuple)
             {
-                var positional = MedalSequence(item);
+                var positional = WireRead.Items(item);
                 return new CorporationStore.MedalGraphic(
                     positional.Count > 0 ? MedalInteger(positional[0]) : 0,
                     positional.Count > 1 && positional[1] is not PyNone ? JsSemantics.ToJsString(positional[1]) : "",
@@ -314,8 +314,8 @@ public sealed partial class CorporationService(
         var entries = MedalDictionary(value)?.Entries ?? [];
         if (MedalText(MedalField(value, "type")) == "dict")
         {
-            var encoded = MedalSequence(MedalField(value, "entries"));
-            return encoded.Select(pair => MedalSequence(pair))
+            var encoded = WireRead.Items(MedalField(value, "entries"));
+            return encoded.Select(pair => WireRead.Items(pair))
                 .Where(pair => pair.Count > 1)
                 .Select(pair => (MedalInteger(pair[0]), MedalInteger(pair[1])))
                 .ToArray();
@@ -335,13 +335,6 @@ public sealed partial class CorporationService(
         var entry = MedalDictionary(value)?.Entries.FirstOrDefault(e => JsSemantics.StringValue(e.Key) == name);
         return entry?.Value ?? PyNone.Instance;
     }
-
-    private static IReadOnlyList<PyValue> MedalSequence(PyValue value) => value switch
-    {
-        PyList list => list.Items,
-        PyTuple tuple => tuple.Items,
-        _ => []
-    };
 
     private static string MedalText(PyValue value) =>
         JsSemantics.Truthy(value) ? JsSemantics.ToJsString(value) : "";

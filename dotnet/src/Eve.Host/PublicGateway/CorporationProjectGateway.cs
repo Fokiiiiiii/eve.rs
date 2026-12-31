@@ -179,7 +179,7 @@ internal sealed partial class CorporationProjectGateway(CorporationStore store, 
             hub.Publish("eve_public.goal.contribution.api.ContributedNotice", Write(w =>
             {
                 w.Message(1, Time(at));
-                w.Message(2, EncodeTypeId(change.Actor));
+                w.Message(2, ProtoWriter.Identifier(change.Actor));
                 w.Message(3, id);
                 w.Uint(4, (ulong)(project.Progress - change.Delta));
                 w.Uint(5, (ulong)project.Progress);
@@ -191,7 +191,7 @@ internal sealed partial class CorporationProjectGateway(CorporationStore store, 
         switch (project.State)
         {
             case ProjectState.Active: Broadcast(Goal + "CreatedNotice", WithId(w => w.Message(2, Attributes(project)))); break;
-            case ProjectState.Closed: Broadcast(Goal + "ClosedNotice", WithId(w => w.Message(2, EncodeTypeId(change.Actor)))); break;
+            case ProjectState.Closed: Broadcast(Goal + "ClosedNotice", WithId(w => w.Message(2, ProtoWriter.Identifier(change.Actor)))); break;
             case ProjectState.Expired: Broadcast(Corporation + "ExpiredNotice", WithId()); break;
             case ProjectState.Deleted: Broadcast(Goal + "DeletedNotice", WithId()); break;
         }

@@ -164,7 +164,7 @@ public sealed class ProjectDiscoveryService(ProjectDiscoveryRpcCallbacks? callba
             }
 
             case "fix_task_id":
-                var taskId = FixedTaskId(call.Arg(0));
+                var taskId = WireRead.PositiveOrNull(call.Arg(0));
                 if (characterId <= 0)
                     throw MachoErrors.ThrowUserError("PROJECT_DISCOVERY_TASK_FIX_UNAVAILABLE");
                 if (!PublicQaToolsServerService.HasStaffAccountRole(call.Session))
@@ -341,11 +341,4 @@ public sealed class ProjectDiscoveryService(ProjectDiscoveryRpcCallbacks? callba
 
     private static double NonNegativeInteger(double value) =>
         double.IsFinite(value) ? Math.Max(0, Math.Truncate(value)) : 0;
-
-    private static long? FixedTaskId(PyValue value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => null,
-    };
 }

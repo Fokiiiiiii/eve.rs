@@ -44,9 +44,6 @@ public sealed class NpcCommands(ISpaceNpcs space)
         return (amount, query);
     }
 
-    /// <summary><c>formatSuggestions</c>.</summary>
-    private static string Suggestions(IReadOnlyList<string> suggestions) => suggestions.Count == 0 ? "" : $" Suggestions: {string.Join(", ", suggestions)}";
-
     public async Task<string> RunAsync(ClientSession session, string argument, CancellationToken cancellationToken)
     {
         // QA: the word "still" makes the NPCs hold where they are (no top speed), for walks that need a target that does not move
@@ -63,7 +60,7 @@ public sealed class NpcCommands(ISpaceNpcs space)
         var report = await space.SpawnNpcsAsync(session, query, amount, cancellationToken, stationary);
         if (report.Error is { } error)
         {
-            var suggestions = Suggestions(report.Suggestions);
+            var suggestions = ItemCommands.Suggestions(report.Suggestions);
             return error switch
             {
                 NpcSpawnReport.NotInSpace => "You must be in space before using /npc.",

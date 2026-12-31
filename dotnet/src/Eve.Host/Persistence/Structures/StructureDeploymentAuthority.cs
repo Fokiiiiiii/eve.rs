@@ -54,7 +54,7 @@ public sealed partial class StructureDeploymentAuthority
             var transition = await _timers.ApplyAsync(connection, transaction, structureId, new ReinforceTimeRequested(weekday, hour), cancellationToken);
             if (transition?.Refusal is { } refusal)
             {
-                throw Refusal($"Failed to update reinforcement timing: {refusal}.");
+                throw MachoErrors.Notice($"Failed to update reinforcement timing: {refusal}.");
             }
             if (transition is { Changed: true } && transition.Next.PendingEffectiveMs > 0)
             {
@@ -98,13 +98,13 @@ public sealed partial class StructureDeploymentAuthority
         var ceo = call.Session.Get("isCEO") is PyBool { Value: true };
         if (!ceo && (roles & DirectorRole) == 0)
         {
-            throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", new PyStr("Insufficient roles")));
+            throw MachoErrors.CorporationAccessDenied();
         }
         var transition = await _timers.ApplyAsync(connection, transaction, structureId, change, cancellationToken);
         if (transition?.Refusal is { } refusal && !(refusal is "ALREADY_UNANCHORING" or "NOT_UNANCHORING"))
         {
             // the same words as EVE.js (structureState.startStructureUnanchoring: STRUCTURE_CANNOT_UNANCHOR_IN_STATE)
-            throw Refusal($"Failed to unanchor structure: {(refusal == "UNANCHOR_NOT_ALLOWED" ? "STRUCTURE_CANNOT_UNANCHOR_IN_STATE" : refusal)}.");
+            throw MachoErrors.Notice($"Failed to unanchor structure: {(refusal == "UNANCHOR_NOT_ALLOWED" ? "STRUCTURE_CANNOT_UNANCHOR_IN_STATE" : refusal)}.");
         }
         await transaction.CommitAsync(cancellationToken);
         _scheduler.Wake();
@@ -165,7 +165,7 @@ public sealed partial class StructureDeploymentAuthority
         var ceo = call.Session.Get("isCEO") is PyBool { Value: true };
         if (!ceo && (roles & (StationManagerRole | DirectorRole)) == 0)
         {
-            throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", new PyStr("Insufficient roles")));
+            throw MachoErrors.CorporationAccessDenied();
         }
     }
 
@@ -175,7 +175,4 @@ public sealed partial class StructureDeploymentAuthority
         var text = Regex.Replace(Regex.Replace(name.Trim(), @"[\r\n]+", " "), @"\s+", " ").Trim();
         return text.Length > MaximumNameLength ? text[..MaximumNameLength].Trim() : text;
     }
-
-    /// <summary>The refusal the client shows: a named notice.</summary>
-    private static Exception Refusal(string message) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
 }

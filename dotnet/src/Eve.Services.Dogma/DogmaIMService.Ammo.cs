@@ -19,9 +19,9 @@ public sealed partial class DogmaIMService
     private static IEnumerable<long> IdsOf(PyValue? value) => value switch
     {
         PyList list => list.Items.SelectMany(IdsOf),
-        PyTuple tuple when tuple.Items.Count > 0 && tuple.Items[0] is PyInt or PyLong => [IdOf(tuple.Items[0])!.Value],
+        PyTuple tuple when tuple.Items.Count > 0 && tuple.Items[0] is PyInt or PyLong => [WireRead.Integer(tuple.Items[0])!.Value],
         PyTuple tuple => tuple.Items.SelectMany(IdsOf),
-        _ when IdOf(value!) is { } id => [id],
+        _ when WireRead.Integer(value!) is { } id => [id],
         _ => [],
     };
 
@@ -32,11 +32,11 @@ public sealed partial class DogmaIMService
     [Method("LoadAmmo")]
     public async ValueTask<PyValue> LoadAmmo(ServiceCall call)
     {
-        if (BoundContextOf(call) is null || call.Session.CharacterId is not { } character || IdOf(call.Arg(0)) is not { } shipId)
+        if (BoundContextOf(call) is null || call.Session.CharacterId is not { } character || WireRead.Integer(call.Arg(0)) is not { } shipId)
         {
             return None;
         }
-        var location = IdOf(call.Arg(3)) ?? shipId;
+        var location = WireRead.Integer(call.Arg(3)) ?? shipId;
         if (call.Session.DockedLocationId is null && rounds is not null)
         {
             long? sourceOwnerId = null;
@@ -84,7 +84,7 @@ public sealed partial class DogmaIMService
     [Method("UnloadAmmo")]
     public async ValueTask<PyValue> UnloadAmmo(ServiceCall call)
     {
-        if (BoundContextOf(call) is null || call.Session.CharacterId is not { } character || IdOf(call.Arg(0)) is not { } shipId)
+        if (BoundContextOf(call) is null || call.Session.CharacterId is not { } character || WireRead.Integer(call.Arg(0)) is not { } shipId)
         {
             return None;
         }
@@ -93,20 +93,20 @@ public sealed partial class DogmaIMService
         int? flag = null;
         if (call.Arg(2) is PyTuple or PyList)
         {
-            var parts = (call.Arg(2) is PyTuple t ? t.Items : ((PyList)call.Arg(2)).Items).Select(IdOf).ToList();
+            var parts = (call.Arg(2) is PyTuple t ? t.Items : ((PyList)call.Arg(2)).Items).Select(WireRead.Integer).ToList();
             location = parts.Count > 0 ? parts[0] ?? shipId : shipId;
             destinationOwnerId = parts.Count > 1 ? parts[1] : null;
             flag = parts.Count > 2 && parts[2] is { } given and >= int.MinValue and <= int.MaxValue ? (int)given : null;
         }
         else
         {
-            location = IdOf(call.Arg(2)) ?? shipId;
+            location = WireRead.Integer(call.Arg(2)) ?? shipId;
         }
         if (IsHangarContainer(location) && call.Session.DockedLocationId is { } station)
         {
             location = station;
         }
-        var quantity = IdOf(call.Arg(3)) is { } asked and > 0 ? asked : (long?)null;
+        var quantity = WireRead.Integer(call.Arg(3)) is { } asked and > 0 ? asked : (long?)null;
         if (flag is { } destinationFlag && Eve.Fitting.Slots.IsSlotFlag(destinationFlag))
         {
             throw MachoErrors.ThrowUserError("CantMoveChargesBetweenModules");

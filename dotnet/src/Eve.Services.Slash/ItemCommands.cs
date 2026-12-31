@@ -24,7 +24,7 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
     private const int ModuleCategory = 7;
     private const int SubsystemCategory = 32;
 
-    private static string Suggestions(IReadOnlyList<string> suggestions) => suggestions.Count == 0 ? "" : $" Suggestions: {string.Join(", ", suggestions)}";
+    internal static string Suggestions(IReadOnlyList<string> suggestions) => suggestions.Count == 0 ? "" : $" Suggestions: {string.Join(", ", suggestions)}";
 
     private static string Count(long number) => number.ToString("N0", CultureInfo.InvariantCulture);
 
@@ -300,7 +300,7 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
     private Eve.Services.ItemRow DogmaInfoRow(Item item)
     {
         var type = statics.Type(item.TypeId);
-        return new Eve.Services.ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+        return ItemRows.Of(item, type);
     }
 
     private static string FamilyName(SlotFamily family) => family switch

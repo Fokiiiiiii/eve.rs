@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Eve.Content;
@@ -95,7 +96,7 @@ public sealed class PersistenceDungeonReadModel(
         var dungeonState = await readGameStoreTable("dungeonRuntimeState", cancellationToken).ConfigureAwait(false);
         if (dungeonState["instancesByID"] is JsonObject instances && instances.Any(entry =>
             entry.Value is JsonObject instance && (instance["siteKind"] is JsonObject ||
-                Text(instance["siteKind"]).Trim().Equals("anomaly", StringComparison.OrdinalIgnoreCase))))
+                StoredJson.Text(instance["siteKind"]).Trim().Equals("anomaly", StringComparison.OrdinalIgnoreCase))))
             return null;
         return await countSharedAnomalies(archetypeId, nowUnixMs(), cancellationToken).ConfigureAwait(false);
     }
@@ -180,7 +181,7 @@ public sealed class PersistenceDungeonReadModel(
 
         foreach (var mission in missions.Select(pair => pair.Value).OfType<JsonObject>())
         {
-            if (!string.Equals(Text(mission["runtimeStatus"]), "accepted", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(StoredJson.Text(mission["runtimeStatus"]), "accepted", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             var instanceId = Positive(mission["dungeonInstanceID"]);
@@ -315,7 +316,4 @@ public sealed class PersistenceDungeonReadModel(
             ? Math.Max(0, integer)
             : 0;
     }
-
-    private static string Text(JsonNode? value) =>
-        value is JsonValue json && json.TryGetValue<string>(out var text) ? text : "";
 }

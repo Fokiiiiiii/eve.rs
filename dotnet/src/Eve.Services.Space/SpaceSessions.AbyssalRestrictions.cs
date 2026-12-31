@@ -15,7 +15,7 @@ public sealed partial class SpaceSessions
 
     private void AssertAbyssalShipSwapAllowed(ClientSession session)
     {
-        if (IsInAbyssalRun(session)) throw Notify(AbyssalShipSwapBlockedMessage);
+        if (IsInAbyssalRun(session)) throw MachoErrors.Notice(AbyssalShipSwapBlockedMessage);
     }
 
     private static string? AbyssalRestrictedAction(SimAction? action) => action switch

@@ -151,9 +151,9 @@ internal static class DailyGoalGateway
     private static byte[] Attributes(Card card)
     {
         var writer = new ProtoWriter();
-        writer.Message(1, SkillPlanWire.EncodeTypeId(card.Name));
-        writer.Message(2, SkillPlanWire.EncodeTypeId(card.Description));
-        writer.Message(3, SkillPlanWire.EncodeTypeId(card.Help));
+        writer.Message(1, ProtoWriter.Identifier(card.Name));
+        writer.Message(2, ProtoWriter.Identifier(card.Description));
+        writer.Message(3, ProtoWriter.Identifier(card.Help));
         writer.Uint(5, (ulong)card.Category);
         var contribution = new ProtoWriter();
         contribution.Message((int)card.Activity, []);
@@ -189,7 +189,7 @@ internal static class DailyGoalGateway
         {
             var currency = new ProtoWriter();
             currency.Uint(1, (ulong)reward.Evermarks);
-            currency.Message(2, SkillPlanWire.EncodeTypeId(DailyGoalCatalog.EvermarkIssuer));
+            currency.Message(2, ProtoWriter.Identifier(DailyGoalCatalog.EvermarkIssuer));
             yield return Unit(2, Wrapped(currency));
         }
         if (reward.SkillPoints > 0)
@@ -202,7 +202,7 @@ internal static class DailyGoalGateway
         {
             var item = new ProtoWriter();
             item.Uint(1, (ulong)reward.ItemQuantity);
-            item.Message(2, SkillPlanWire.EncodeTypeId(reward.ItemTypeId));
+            item.Message(2, ProtoWriter.Identifier(reward.ItemTypeId));
             yield return Unit(5, item.ToArray());
         }
     }

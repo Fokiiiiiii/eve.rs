@@ -80,7 +80,7 @@ public sealed class StructureCompressionAuthority
         if (!await _dogma.TypeListNamesAsync(CompressionTypeList, item.TypeId, cancellationToken)
             || await _dogma.CompressedTypeOfAsync(item.TypeId, cancellationToken) is not { } compressedTypeId)
         {
-            throw Refusal("That item cannot be compressed in a structure.");
+            throw MachoErrors.Notice("That item cannot be compressed in a structure.");
         }
         return await AnnounceAsync(call, await ReplaceAsync(connection, transaction, item, compressedTypeId, item.Quantity, cancellationToken), item, structureId, cancellationToken);
     }
@@ -99,7 +99,7 @@ public sealed class StructureCompressionAuthority
         await _dogma.EnsureTypesAsync([item.TypeId], cancellationToken);
         if (await GasSourceOfAsync(item.TypeId, cancellationToken) is not { } gasTypeId)
         {
-            throw Refusal("That item is not compressed gas.");
+            throw MachoErrors.Notice("That item is not compressed gas.");
         }
         var total = Math.Min(1.0, await StructureEfficiencyAsync(structure.TypeId, cancellationToken) + await CharacterEfficiencyAsync(connection, transaction, characterId, cancellationToken));
 
@@ -144,11 +144,11 @@ public sealed class StructureCompressionAuthority
     {
         if (structureId <= 0 || await _store.GetAsync(connection, transaction, structureId, true, cancellationToken) is not { } record || record.Snapshot.DestroyedMs > 0)
         {
-            throw Refusal("You must be docked at a structure to compress here.");
+            throw MachoErrors.Notice("You must be docked at a structure to compress here.");
         }
         if (!ReprocessingOnline(await _store.ServicesAsync(connection, transaction, structureId, cancellationToken)))
         {
-            throw Refusal("The reprocessing service of this structure is offline.");
+            throw MachoErrors.Notice("The reprocessing service of this structure is offline.");
         }
         return record;
     }
@@ -160,11 +160,11 @@ public sealed class StructureCompressionAuthority
     /// </summary>
     private async Task<Item> SourceItemAsync(ServiceCall call, NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long structureId, long shipId, long itemId, CancellationToken cancellationToken)
     {
-        var corporationId = CorporationOf(call.Session);
+        var corporationId = call.Session.CorporationId;
         if (await _items.LockAndGetAsync(connection, transaction, itemId, cancellationToken) is not { } item || item.Singleton || item.Quantity <= 0
             || (item.OwnerId != characterId && (corporationId <= 0 || item.OwnerId != corporationId)))
         {
-            throw Refusal("That item is not yours or cannot be used here.");
+            throw MachoErrors.Notice("That item is not yours or cannot be used here.");
         }
         if (item.OwnerId == characterId)
         {
@@ -184,12 +184,8 @@ public sealed class StructureCompressionAuthority
         {
             return item;
         }
-        throw Refusal("That item is not in your hangar or your ship at this structure.");
+        throw MachoErrors.Notice("That item is not in your hangar or your ship at this structure.");
     }
-
-    /// <summary>The corporation of the session (its corporationID, else its corpid, as the inventory broker reads it); 0 when none.</summary>
-    private static long CorporationOf(ClientSession session) =>
-        session.GetInt("corporationID") is { } corporationId && corporationId != 0 ? corporationId : session.GetInt("corpid") ?? 0;
 
     /// <summary>The compressed type's source in the SDE (<c>compressibleTypes</c>, read backwards), loaded once.</summary>
     private async Task<int?> SourceOfAsync(int compressedTypeId, CancellationToken cancellationToken)
@@ -311,12 +307,5 @@ public sealed class StructureCompressionAuthority
         return result.Outcome;
     }
 
-    private ItemRow RowOf(Item item)
-    {
-        var type = _dogma.Type(item.TypeId);
-        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
-    }
-
-    /// <summary>The refusal the client shows: a named notice. The client reports success on any reply, so an empty answer would look like a compression.</summary>
-    public static Exception Refusal(string message) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
+    private ItemRow RowOf(Item item) => ItemRows.Of(item, _dogma);
 }

@@ -649,8 +649,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         try
         {
             if (!await corporations.CanReadWalletDivisionAsync(actor, accountKey, call.Cancellation))
-                throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101),
-                    new PyStr("UI/Corporations/AccessRestrictions/NoAccessToWalletDivision"))));
+                throw MachoErrors.CorporationAccessDenied("UI/Corporations/AccessRestrictions/NoAccessToWalletDivision");
             var character = await characters.GetAsync(actor, call.Cancellation);
             if (character is null || character.CorporationId <= 0) return Py.List();
             var fills = await store.WalletFillsAsync(character.CorporationId, accountKey, FromDateMs(call.Arg(0)), call.Cancellation);

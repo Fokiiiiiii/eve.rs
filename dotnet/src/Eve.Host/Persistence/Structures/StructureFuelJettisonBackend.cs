@@ -143,8 +143,7 @@ public sealed class StructureFuelJettisonBackend(
         return typeIds;
     }
 
-    private static Exception AccessDenied() => MachoErrors.ThrowUserError(
-        "CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+    private static Exception AccessDenied() => MachoErrors.CorporationAccessDenied();
 
     private static Exception Unavailable() => new InvalidOperationException("The simulation could not place the fuel container.");
 }

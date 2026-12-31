@@ -121,8 +121,7 @@ public sealed partial class ItemCommands
             ItemRow Row(Item item)
             {
                 var type = statics.Type(item.TypeId);
-                return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                    item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+                return ItemRows.Of(item, type);
             }
             foreach (var change in result.Changes)
                 ShipNotifications.SendItemChange(session, new ItemChanged(change.After, change.PreviousLocationId, change.PreviousFlag, change.PreviousQuantity), Row);

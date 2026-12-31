@@ -65,15 +65,7 @@ public sealed class SuperWeaponService(SpaceSessions spaces)
         {
             return null;
         }
-        var numbers = tuple.Items.Take(3).Select(Number).ToArray();
+        var numbers = tuple.Items.Take(3).Select(WireRead.Number).ToArray();
         return numbers.All(n => n is not null) ? [numbers[0]!.Value, numbers[1]!.Value, numbers[2]!.Value] : null;
     }
-
-    private static double? Number(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        PyReal number => number.Value,
-        _ => null,
-    };
 }

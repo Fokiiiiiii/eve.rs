@@ -951,16 +951,6 @@ public sealed partial class SpaceSessions
         _sim.RemoveWreck(wreckId, effect);
     }
 
-    private static bool IsValidAbyssalTrace(SimAbyssalTrace trace) =>
-        trace.SolarSystemId > 0 && trace.ItemId > 0 &&
-        trace.TypeId == 48_964 && trace.GroupId == 1_991 && trace.CategoryId == 2 &&
-        trace.OwnerId > 0 && double.IsFinite(trace.Radius) && trace.Radius > 0 &&
-        IsVector(trace.Position) && IsVector(trace.Velocity) &&
-        IsVector(trace.Direction) && trace.Direction.Any(value => value != 0) &&
-        (trace.TargetPoint is null || IsVector(trace.TargetPoint)) &&
-        double.IsFinite(trace.SpeedFraction) && trace.GameModeId is >= 1 and <= 3 &&
-        trace.FilamentTypeId > 0 && trace.DifficultyTier is >= 0 and <= 6 && trace.ExpiresAtMs > 0;
-
     private static bool IsVector(IReadOnlyList<double> vector) =>
         vector.Count == 3 && vector.All(double.IsFinite);
 
@@ -1002,7 +992,7 @@ public sealed partial class SpaceSessions
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(trace);
-        if (!IsValidAbyssalTrace(trace) || actorSessionId == 0)
+        if (!trace.IsValid || actorSessionId == 0)
             return new(false, false, 0, false, "BAD_ABYSSAL_TRACE");
         if (trace.ExpiresAtMs <= _nowUnixMs())
             return new(false, false, 0, false, "ABYSSAL_TRACE_EXPIRED");

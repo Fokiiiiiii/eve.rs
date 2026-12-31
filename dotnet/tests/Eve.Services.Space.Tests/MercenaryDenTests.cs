@@ -331,7 +331,7 @@ public sealed class MercenaryDenTests
         var activationRoutes = new Dictionary<string, GatewayHandler>();
         activationGateway.Register(activationRoutes);
         var identifier = new ProtoWriter();
-        identifier.Message(1, SkillPlanWire.EncodeTypeId(hookId));
+        identifier.Message(1, ProtoWriter.Identifier(hookId));
         Task<GatewayAnswer> SwitchProduction(bool active)
         {
             var type = $"eve_public.sovereignty.skyhook.api.{(active ? "Activate" : "Deactivate")}Request";
@@ -449,7 +449,7 @@ public sealed class MercenaryDenTests
         async Task<GatewayAnswer> Ask(string name, long who, byte[] payload) =>
             await handlers["eve_public.sovereignty.mercenaryden." + name](new GatewayRequest([], name, payload, who), CancellationToken.None);
         var identified = new ProtoWriter();
-        identified.Message(1, SkillPlanWire.EncodeTypeId(denId));
+        identified.Message(1, ProtoWriter.Identifier(denId));
         var owned = await Ask("api.GetAsOwnerRequest", character, identified.ToArray());
         Assert.Equal(200u, owned.StatusCode);
         var evolution = SkillPlanWire.Message(SkillPlanWire.Message(owned.Payload, 3)!.Value, 2)!.Value;

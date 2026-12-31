@@ -47,7 +47,10 @@ internal sealed class StructureBurstProjectorEffect : ShipEffect
 
     protected override bool Implemented => true;
 
-    protected override SimEffect Build(ModuleEffectContext module)
+    protected override SimEffect Build(ModuleEffectContext module) => Burst(module);
+
+    /// <summary>One cycle of a burst, from a structure or from a ship's burst projector.</summary>
+    internal static SimEffect Burst(ModuleEffectContext module)
     {
         var what = What(module)!;
         var (duration, capacitor, durationAttribute) = module.Cycle();
@@ -63,6 +66,6 @@ internal sealed class StructureBurstProjectorEffect : ShipEffect
             null, null, told, told, null, new SimAction.StructureBurst(range, duration, what));
     }
 
-    private static SimRemote? What(ModuleEffectContext module) =>
+    internal static SimRemote? What(ModuleEffectContext module) =>
         ProjectedEffect.StructureBurstWhat(module.Effect.Name, attribute => module.World.Get(module.ModuleId, attribute));
 }

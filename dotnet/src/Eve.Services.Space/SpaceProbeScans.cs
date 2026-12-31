@@ -525,18 +525,16 @@ public sealed class SpaceProbeScans
             ("typeID", typed ? new PyInt(row.TypeId) : PyNone.Instance),
             // the kind of a cosmic site (data, relic, ...) is known with its group; its dungeon, with its name
             ("strengthAttributeID", row.Code is not null && !named ? PyNone.Instance : new PyInt(row.StrengthAttributeId)),
-            ("dungeonID", typed ? Optional(row.DungeonId) : PyNone.Instance),
-            ("dungeonNameID", typed ? Optional(row.DungeonNameId) : PyNone.Instance),
-            ("archetypeID", named ? Optional(row.ArchetypeId) : PyNone.Instance),
-            ("factionID", typed ? Optional(row.FactionId) : PyNone.Instance),
+            ("dungeonID", typed ? Py.IntegerOrNone(row.DungeonId) : PyNone.Instance),
+            ("dungeonNameID", typed ? Py.IntegerOrNone(row.DungeonNameId) : PyNone.Instance),
+            ("archetypeID", named ? Py.IntegerOrNone(row.ArchetypeId) : PyNone.Instance),
+            ("factionID", typed ? Py.IntegerOrNone(row.FactionId) : PyNone.Instance),
             ("itemID", row.Code is not null ? PyNone.Instance : new PyLong(row.ItemId)),
             ("difficulty", new PyInt(row.Difficulty)),
             ("certainty", new PyReal(certainty)),
             ("data", data),
             ("pos", position));
     }
-
-    private static PyValue Optional(int? value) => value is { } number ? new PyInt(number) : PyNone.Instance;
 
     /// <summary>A position as the client's vector (a tuple of three reals).</summary>
     private static PyValue Vector(double[] v) => new PyTuple([new PyReal(v[0]), new PyReal(v[1]), new PyReal(v[2])]);

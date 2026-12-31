@@ -397,7 +397,7 @@ internal sealed class StructurePaintworkGateway(
     private long? SystemOf(long actor) => sessions.Of(actor) is { } session
         ? session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")
         : null;
-    private static byte[] Id(long id) => SkillPlanWire.EncodeTypeId(id);
+    private static byte[] Id(long id) => ProtoWriter.Identifier(id);
     private static long IdOf(ReadOnlyMemory<byte> payload, int number) =>
         SkillPlanWire.Message(payload, number) is { } value ? SkillPlanWire.VarintOf(value, 1) : 0;
     private static Guid ReadGuid(ReadOnlyMemory<byte> payload) =>

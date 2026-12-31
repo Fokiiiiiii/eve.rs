@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Text.Json.Nodes;
@@ -146,7 +147,7 @@ public static partial class MiningLedgerStore
                     header.Parameters.AddWithValue(itemId);
                     header.Parameters.AddWithValue(corporationId);
                     header.Parameters.AddWithValue(Integer(bucket["solarSystemID"]));
-                    header.Parameters.AddWithValue(Text(bucket["itemName"]));
+                    header.Parameters.AddWithValue(StoredJson.Text(bucket["itemName"]));
                     header.Parameters.AddWithValue(rows.Min(entry => entry.VisibleAfter));
                     header.Parameters.AddWithValue(rows.Max(entry => entry.EventDate));
                     await header.ExecuteNonQueryAsync(cancellationToken);
@@ -178,7 +179,7 @@ public static partial class MiningLedgerStore
             Integer(row["entryID"]), kind, owner, character, corporation,
             Integer(row["solarSystemID"]) is > 0 and var system ? system : Integer(row["solarsystemID"]),
             eventDate, visibleAfter, Integer(row["typeID"]), Integer(row["quantity"]), Integer(row["quantityWasted"]), Integer(row["quantityCritical"]),
-            Integer(row["shipTypeID"]), Integer(row["moduleTypeID"]), Integer(row["observerItemID"]), Text(row["yieldKind"]));
+            Integer(row["shipTypeID"]), Integer(row["moduleTypeID"]), Integer(row["observerItemID"]), StoredJson.Text(row["yieldKind"]));
     }
 
     private static async Task<bool> InsertAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, Entry entry,
@@ -233,8 +234,6 @@ public static partial class MiningLedgerStore
         }
         return 0;
     }
-
-    private static string Text(JsonNode? value) => value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : "";
 
     [GeneratedRegex("^[a-z_][a-z0-9_]{0,62}$")]
     private static partial Regex SchemaName();

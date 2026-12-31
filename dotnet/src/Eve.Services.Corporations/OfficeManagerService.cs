@@ -81,7 +81,7 @@ public sealed partial class OfficeManagerService(
     {
         var corporationId = readCurrentCorporationId is { } readCorporation
             ? await readCorporation(call)
-            : await CurrentCorporationIdAsync(call);
+            : await corporations.CurrentIdAsync(call);
         if (corporationId <= 0) return new PyList([]);
         var offices = readCorporationOffices is { } readOffices
             ? await readOffices(corporationId, call.Cancellation)
@@ -101,8 +101,8 @@ public sealed partial class OfficeManagerService(
     [Method("GetPriceQuote")]
     public async ValueTask<PyValue> GetPriceQuote(ServiceCall call)
     {
-        var corporationId = Integral(call.Arg(0)) ?? 0;
-        var sessionCorporationId = SessionCorporationId(call.Session);
+        var corporationId = WireRead.Integer(call.Arg(0)) ?? 0;
+        var sessionCorporationId = call.Session.CorporationId;
         if (corporationId <= 0 || corporationId != sessionCorporationId)
             throw ClientError("CrpAccessDenied");
         if (await StructureSiteAsync(call) is { } site)
@@ -116,7 +116,7 @@ public sealed partial class OfficeManagerService(
     public async ValueTask<PyValue> RentOffice(ServiceCall call)
     {
         var actor = RequireActor(call.Session);
-        var corporationId = SessionCorporationId(call.Session);
+        var corporationId = call.Session.CorporationId;
         if (await StructureSiteAsync(call) is { } structure) return await RentStructureOfficeAsync(call, actor, corporationId, structure);
         var station = LocalStation(call);
         var authority = await RequireAuthorityAsync(actor, corporationId, station.Id, call.Cancellation);
@@ -181,7 +181,7 @@ public sealed partial class OfficeManagerService(
     public async ValueTask<PyValue> UnrentOffice(ServiceCall call)
     {
         var actor = RequireActor(call.Session);
-        var corporationId = SessionCorporationId(call.Session);
+        var corporationId = call.Session.CorporationId;
         if (await StructureSiteAsync(call) is { } structure) return await UnrentStructureOfficeAsync(call, actor, corporationId, structure);
         var station = BoundStation(call);
         var authority = await RequireAuthorityAsync(actor, corporationId, station.Id, call.Cancellation);
@@ -214,7 +214,7 @@ public sealed partial class OfficeManagerService(
     {
         if (await StructureSiteAsync(call) is not null) return PyNone.Instance;
         var actor = RequireActor(call.Session);
-        var corporationId = SessionCorporationId(call.Session);
+        var corporationId = call.Session.CorporationId;
         var station = LocalStation(call);
         var authority = await RequireAuthorityAsync(actor, corporationId, station.Id, call.Cancellation);
         if (!IsCeoOrDirector(actor, authority)) throw ClientError("CrpAccessDenied");
@@ -283,7 +283,7 @@ public sealed partial class OfficeManagerService(
     public async ValueTask<PyValue> HasCorpImpoundedItems(ServiceCall call)
     {
         if (await StructureSiteAsync(call) is not null) return PyBool.False; // a structure office is never impounded (EVE.js)
-        var corporationId = await CurrentCorporationIdAsync(call);
+        var corporationId = await corporations.CurrentIdAsync(call);
         if (corporationId <= 0) return PyBool.False;
         var corporation = await corporations.GetAsync(corporationId, call.Cancellation);
         if (corporation is null || corporation.IsNpc) return PyBool.False;
@@ -303,7 +303,7 @@ public sealed partial class OfficeManagerService(
     public async ValueTask<PyValue> GetImpoundReleasePrice(ServiceCall call)
     {
         if (await StructureSiteAsync(call) is not null) return new PyInt(0);
-        var corporationId = await CurrentCorporationIdAsync(call);
+        var corporationId = await corporations.CurrentIdAsync(call);
         if (corporationId <= 0) return new PyInt(0);
         var corporation = await corporations.GetAsync(corporationId, call.Cancellation);
         if (corporation is null || corporation.IsNpc) return new PyInt(0);
@@ -326,7 +326,7 @@ public sealed partial class OfficeManagerService(
     {
         if (await StructureSiteAsync(call) is not null) return PyNone.Instance;
         var actor = RequireActor(call.Session);
-        var corporationId = SessionCorporationId(call.Session);
+        var corporationId = call.Session.CorporationId;
         var station = BoundStation(call);
         var authority = await RequireAuthorityAsync(actor, corporationId, station.Id, call.Cancellation);
         if (!IsCeoOrDirector(actor, authority)) throw ClientError("CrpAccessDenied");
@@ -360,20 +360,6 @@ public sealed partial class OfficeManagerService(
             ?? throw new InvalidOperationException($"SDE item type {CorporationOfficeNotifications.OfficeTypeId} is missing.");
     }
 
-    private async Task<long> CurrentCorporationIdAsync(ServiceCall call)
-    {
-        var corporationId = SessionCorporationId(call.Session);
-        if (corporationId <= 0) return 0;
-        var corporation = await corporations.GetAsync(corporationId, call.Cancellation);
-        if (corporation is null) return 0;
-        if (corporation.IsNpc) return corporationId;
-        var characterId = call.Session.CharacterId.GetValueOrDefault();
-        if (characterId <= 0 || await corporations.MemberAsync(characterId, call.Cancellation) is not { } member ||
-            member.CorporationId != corporationId)
-            return 0;
-        return corporationId;
-    }
-
     private static decimal Quote(CorporationOfficeStation station)
     {
         if (station.Id <= 0 || station.TypeId <= 0 || station.OwnerId <= 0 || station.SolarSystemId <= 0 ||
@@ -403,7 +389,7 @@ public sealed partial class OfficeManagerService(
         (authority.Roles.AtAll & CorporationRoles.Director) != 0;
 
     private static MachoWrappedException ClientError(string message) => message == "CrpAccessDenied"
-        ? MachoErrors.ThrowUserError(message, ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))))
+        ? MachoErrors.CorporationAccessDenied()
         : new(MachoErrors.UserError(message));
 
     private static MachoWrappedException NotEnoughMoney(decimal amount, decimal? balance) =>
@@ -443,7 +429,7 @@ public sealed partial class OfficeManagerService(
             PyList { Items.Count: > 0 } list => list.Items[0],
             _ => parameter,
         };
-        return value is null ? null : Integral(value);
+        return value is null ? null : WireRead.Integer(value);
     }
 
     /// <summary>
@@ -474,7 +460,7 @@ public sealed partial class OfficeManagerService(
                 var quote = await structures.RentForAsync(actor, site.StructureId, call.Cancellation);
                 rent = quote.Amount;
                 var confirmed = call.Arg(0);
-                if (confirmed is PyReal real ? real.Value != (double)rent : Integral(confirmed) != rent)
+                if (confirmed is PyReal real ? real.Value != (double)rent : WireRead.Integer(confirmed) != rent)
                     throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(FormattableString.Invariant(
                         $"The office rent is now {rent} ISK. Reopen the rent confirmation to review the current price."))));
 
@@ -557,19 +543,6 @@ public sealed partial class OfficeManagerService(
 
     private static long RequireActor(ClientSession session) =>
         session.CharacterId is > 0 ? session.CharacterId.Value : throw new CorporationError("CHARACTER_NOT_FOUND");
-
-    private static long SessionCorporationId(ClientSession session)
-    {
-        var id = session.GetInt("corporationID") ?? 0;
-        return id > 0 ? id : session.GetInt("corpid") ?? 0;
-    }
-
-    private static long? Integral(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
 
     private static decimal? Money(PyValue value) => value switch
     {

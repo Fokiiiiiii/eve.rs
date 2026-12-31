@@ -66,12 +66,12 @@ public sealed class PlayerBountyRpc(
             throw Eve.Services.MachoErrors.ThrowUserError("CharacterNotFound");
         var owner = await resolveOwner(targetId, call.Cancellation);
         if (owner.Kind == BountyOwnerKind.Unknown)
-            throw Custom("Bounty target is not a known character, corporation, or alliance.");
+            throw MachoErrors.Notice("Bounty target is not a known character, corporation, or alliance.");
         var minimum = MinimumFor(owner.Kind);
         if (!(amount > 0) || amount < minimum)
-            throw Custom($"Bounty must be at least {minimum:0} ISK for this target.");
+            throw MachoErrors.Notice($"Bounty must be at least {minimum:0} ISK for this target.");
         if (amount > MaximumBountyAmount)
-            throw Custom($"Bounty cannot exceed {MaximumBountyAmount:0} ISK.");
+            throw MachoErrors.Notice($"Bounty cannot exceed {MaximumBountyAmount:0} ISK.");
 
         var key = OperationKey(placer, call.Session.SessionId, call.CallId, targetId, amount);
         await using var connection = await source.OpenConnectionAsync(call.Cancellation);
@@ -221,7 +221,4 @@ public sealed class PlayerBountyRpc(
         PyReal real => decimal.Round((decimal)real.Value, 2),
         _ => 0m,
     };
-
-    private static Exception Custom(string message) =>
-        Eve.Services.MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
 }

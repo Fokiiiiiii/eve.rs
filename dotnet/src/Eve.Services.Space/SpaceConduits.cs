@@ -53,7 +53,7 @@ public sealed class SpaceConduits(
         if (structureTypeId is { } targetStructureTypeId)
         {
             if (targetStructureTypeId != StructureBeaconTravel.PharoluxCynoBeaconType || destinationSystem == origin)
-                throw Notify("That cynosural beacon is no longer available.");
+                throw MachoErrors.Notice("That cynosural beacon is no longer available.");
             targetTypeId = targetStructureTypeId;
         }
         else
@@ -63,7 +63,7 @@ public sealed class SpaceConduits(
                 || lighterId is { } lighter && (field.Kind != SpaceContainers.CynoFieldKind || field.OwnerId != lighter || field.ActivateAtMs > nowUnixMs())
                 || field.SolarSystemId != destinationSystem
                 || field.SolarSystemId == origin)
-                throw Notify("That cynosural field is not lit.");
+                throw MachoErrors.Notice("That cynosural field is not lit.");
             targetTypeId = field.TypeId;
             targetOwnerId = field.OwnerId;
         }
@@ -80,12 +80,12 @@ public sealed class SpaceConduits(
         var fuelPerLightYear = flown.World.Get(shipId, JumpDriveRules.ConduitFuelAttribute);
         var limit = (int)flown.World.Get(shipId, JumpDriveRules.ConduitPassengerCountAttribute);
         if (systems.Get(origin) is { } here && JumpDriveRules.IsWormholeRegion(here.RegionId))
-            throw Notify("Jump drives cannot be used in wormhole space.");
+            throw MachoErrors.Notice("Jump drives cannot be used in wormhole space.");
         if (HasActiveIndustrialCore(flown))
-            throw Notify("Your ship cannot perform a conduit jump while an Industrial Core is active.");
+            throw MachoErrors.Notice("Your ship cannot perform a conduit jump while an Industrial Core is active.");
         if (flown.World.Get(shipId, JumpDriveRules.CanJumpAttribute) <= 0
             || baseRange <= 0 || fuelType <= 0 || fuelPerLightYear <= 0 || limit <= 0)
-            throw Notify("Your ship is not capable of performing a conduit jump.");
+            throw MachoErrors.Notice("Your ship is not capable of performing a conduit jump.");
 
         var passengerAttribute = (int)hull.Attributes.GetValueOrDefault(JumpDriveRules.ConduitPassengerRequirementAttribute);
         var industrial = hull.GroupId == JumpDriveRules.CapitalIndustrialGroup;
@@ -100,27 +100,27 @@ public sealed class SpaceConduits(
                 && module.Attributes.GetValueOrDefault(JumpDriveRules.ConduitPassengerRequirementAttribute) > 0
                 && (module.Attributes.GetValueOrDefault(1298) == hull.GroupId || module.Attributes.GetValueOrDefault(1299) == hull.GroupId));
             if (generator.Attributes is null)
-                throw Notify("Your ship is not capable of performing a conduit jump.");
-            if (await LevelAsync(JumpDriveRules.JumpPortalGenerationSkill, character, cancellationToken) < 1)
-                throw Notify("Your pilot cannot use a jump portal generator yet (Jump Portal Generation at level one).");
+                throw MachoErrors.Notice("Your ship is not capable of performing a conduit jump.");
+            if (await skills.LevelAsync(source, JumpDriveRules.JumpPortalGenerationSkill, character, cancellationToken) < 1)
+                throw MachoErrors.Notice("Your pilot cannot use a jump portal generator yet (Jump Portal Generation at level one).");
             passengerAttribute = (int)generator.Attributes[JumpDriveRules.ConduitPassengerRequirementAttribute];
         }
         if (!JumpDriveRules.MayJumpTo(JumpDriveRules.KindOf(targetTypeId), hull.GroupId))
-            throw Notify("That cynosural field does not take this ship.");
+            throw MachoErrors.Notice("That cynosural field does not take this ship.");
         if (systems.Get(destinationSystem) is { } entered && JumpDriveRules.EntryRefusal(entered.RegionId) is { } entry)
-            throw Notify(entry);
+            throw MachoErrors.Notice(entry);
 
         var now = nowUnixMs();
         var anchorState = await fatigue.GetAsync(character, cancellationToken);
         if (anchorState.CooldownUntilMs > now)
-            throw Notify("Your jump drive is still cooling down.");
+            throw MachoErrors.Notice("Your jump drive is still cooling down.");
         var lightYears = systems.LightYearsBetween(origin, destinationSystem) ?? throw Refusal("DeniedShipChanged");
-        var calibration = await LevelAsync(JumpDriveRules.CalibrationSkill, character, cancellationToken);
-        if (lightYears > JumpDriveRules.Range(baseRange, calibration, await PerLevelAsync(JumpDriveRules.CalibrationSkill, JumpDriveRules.CalibrationPerLevelAttribute, cancellationToken)))
-            throw Notify("That cynosural field is out of your jump drive's range.");
+        var calibration = await skills.LevelAsync(source, JumpDriveRules.CalibrationSkill, character, cancellationToken);
+        if (lightYears > JumpDriveRules.Range(baseRange, calibration, await statics.PerLevelAsync(JumpDriveRules.CalibrationSkill, JumpDriveRules.CalibrationPerLevelAttribute, cancellationToken)))
+            throw MachoErrors.Notice("That cynosural field is out of your jump drive's range.");
         var quantity = JumpDriveRules.FuelQuantity(lightYears, fuelPerLightYear);
         if (await ships.FuelHeldAsync(character, shipId, (int)fuelType, cancellationToken) < quantity)
-            throw Notify("Your ship does not have enough jump fuel.");
+            throw MachoErrors.Notice("Your ship does not have enough jump fuel.");
 
         var passengers = new List<(long Character, long Ship, ClientSession Session, double Multiplier)>();
         var members = await fleets.MembersAsync(fleet.Value, cancellationToken);
@@ -200,23 +200,5 @@ public sealed class SpaceConduits(
         snapshot.World.Item(module.Id) is { State: >= ItemState.Active }
         && statics.Type(module.TypeId)?.EffectIds.Any(id => Effects.ShipEffect.IsIndustrialCore(statics.Effect(id)?.Name)) == true);
 
-    /// <summary>A skill's level of a character, 0 when it lacks the skill.</summary>
-    private async Task<int> LevelAsync(int skillTypeId, long characterId, CancellationToken cancellationToken)
-    {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        return await skills.LevelAsync(connection, null!, characterId, skillTypeId, cancellationToken);
-    }
-
-    /// <summary>A skill's percentage a level as a fraction, from its own SDE attribute.</summary>
-    private async Task<double> PerLevelAsync(int skillTypeId, int attribute, CancellationToken cancellationToken)
-    {
-        await statics.EnsureTypesAsync([skillTypeId], cancellationToken);
-        return statics.Type(skillTypeId) is { } skill && skill.Attributes.TryGetValue(attribute, out var percent)
-            ? percent / 100
-            : throw new InvalidOperationException($"skill {skillTypeId} has no attribute {attribute} in the SDE");
-    }
-
     private static MachoWrappedException Refusal(string name) => MachoErrors.ThrowUserError(name);
-
-    private static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
 }

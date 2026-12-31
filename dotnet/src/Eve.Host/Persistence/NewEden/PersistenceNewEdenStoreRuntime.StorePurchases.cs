@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -148,7 +149,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
                     await plexWallets.RecordPlexInvoiceAsync(connection, transaction, payerAccountId, payment.Id,
                         invoice, cancellationToken).ConfigureAwait(false);
                 }
-                else if (JsonText(request.OfferData["name"]) is { Length: > 0 } offerName)
+                else if (StoredJson.Text(request.OfferData["name"]) is { Length: > 0 } offerName)
                 {
                     var gifted = targetId != payerId;
                     var invoice = new PlexInvoice(Guid.NewGuid(), 1021275, gifted ? 1028862 : 1021292, payerId,
@@ -319,12 +320,12 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             return false;
 
         var price = (offer["offerPricings"] as JsonArray)?.OfType<JsonObject>()
-            .FirstOrDefault(value => string.Equals(JsonText(value["currency"]), "PLX", StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(value => string.Equals(StoredJson.Text(value["currency"]), "PLX", StringComparison.OrdinalIgnoreCase));
         var fulfillment = offer["fulfillment"] as JsonObject;
         var offerId = PositiveJson(offer["id"]);
-        var storeOfferId = JsonText(offer["storeOfferID"]);
-        var plexPrice = JsonLong(price?["price"], -1);
-        var kind = JsonText(fulfillment?["kind"]);
+        var storeOfferId = StoredJson.Text(offer["storeOfferID"]);
+        var plexPrice = StoredJson.Integer(price?["price"], -1);
+        var kind = StoredJson.Text(fulfillment?["kind"]);
         if (offerId <= 0 || storeOfferId.Length == 0 || plexPrice < 0)
             return false;
 
@@ -467,15 +468,9 @@ public sealed partial class PersistenceNewEdenStoreRuntime
 
     private static long PositiveJson(JsonNode? value, long fallback = 0)
     {
-        var parsed = JsonLong(value, fallback);
+        var parsed = StoredJson.Integer(value, fallback);
         return parsed > 0 ? parsed : fallback;
     }
-
-    private static long JsonLong(JsonNode? value, long fallback = 0) =>
-        long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : fallback;
-
-    private static string JsonText(JsonNode? value) =>
-        value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : string.Empty;
 
     private static PyValue ToPyValue(JsonNode? node) => Py.JsonNodeToPyValue(node);
 }

@@ -202,7 +202,7 @@ public sealed partial class SpaceContainers
     {
         if (_source is null || session.CharacterId is not { } character || session.GetInt("shipid") is not { } ship ||
             _space.SolarSystemOf(session) is not { } system || !_space.IsInPublicSystem(session, system))
-            throw LaunchRefuse("A cargo container can only be launched from a ship in normal space.");
+            throw MachoErrors.Notice("A cargo container can only be launched from a ship in normal space.");
         if (_space.IsWarping(session))
             throw MachoErrors.ThrowUserError("ShipInWarp");
         if (await _ships.CharacterAsync(character, ct) is not { } pilot)
@@ -230,7 +230,7 @@ public sealed partial class SpaceContainers
             before.OwnerId != character || before.LocationId != ship || before.TypeId != type.TypeId ||
             !(CharacterShips.IsJettisonable(before.Flag) || before.Flag == CharacterShips.FleetHangarFlag) ||
             await _items.IsInCustodyAsync(connection, transaction, before, ct))
-            throw LaunchRefuse("That container is not available in your ship.");
+            throw MachoErrors.Notice("That container is not available in your ship.");
 
         Item launched;
         if (before.Singleton)
@@ -257,7 +257,7 @@ public sealed partial class SpaceContainers
         ShipNotifications.SendItemChange(session, new ItemChanged(launched, launched.Id == before.Id ? before.LocationId : 0,
             before.Flag, launched.Id == before.Id ? before.Quantity : 0), RowOf);
         if (!await EnsureLaunchedItemPlacedAsync(launched, spaceItem, type, CancellationToken.None))
-            throw LaunchRefuse("The container left your hold but could not be shown in space yet.");
+            throw MachoErrors.Notice("The container left your hold but could not be shown in space yet.");
         return launched.Id;
     }
 
@@ -387,7 +387,4 @@ public sealed partial class SpaceContainers
             throw;
         }
     }
-
-    private static MachoWrappedException LaunchRefuse(string message) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
 }

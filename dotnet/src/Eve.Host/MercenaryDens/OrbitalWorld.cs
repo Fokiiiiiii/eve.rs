@@ -45,8 +45,6 @@ public sealed class OrbitalWorld(
 
     public static long FileTime(long unixMs) => unixMs * 10_000 + FileTimeEpoch;
 
-    public static MachoWrappedException Refuse(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
-
     public async Task<TypeDef> TypeAsync(int typeId, CancellationToken cancellationToken = default)
     {
         await statics.EnsureTypesAsync([typeId], cancellationToken);
@@ -62,9 +60,9 @@ public sealed class OrbitalWorld(
     {
         var system = (int)(session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid") ?? 0);
         if (session.CharacterId is not { } character || session.GetInt("shipid") is not { } ship || ship <= 0 || system <= 0 || !space.IsInSpace(session) || space.IsInAbyssalRun(session))
-            throw Refuse("It can only be deployed from a ship in space.");
+            throw MachoErrors.Notice("It can only be deployed from a ship in space.");
         if (space.IsWarping(session))
-            throw Refuse("It cannot be deployed while the ship is warping.");
+            throw MachoErrors.Notice("It cannot be deployed while the ship is warping.");
         return (character, ship, system);
     }
 
@@ -74,18 +72,14 @@ public sealed class OrbitalWorld(
     {
         var (character, ship, system) = Pilot(session);
         if (await ships.DropDisruptorAsync(character, ship, itemId, system, cancellationToken, ownerId, persist: persist) is not { } dropped)
-            throw Refuse("That item is not in your ship's cargo hold.");
+            throw MachoErrors.Notice("That item is not in your ship's cargo hold.");
         committed?.Invoke();
         foreach (var change in dropped.Changes)
             ShipNotifications.SendItemChange(session, change, RowOf);
         return dropped.Disruptor.Id;
     }
 
-    public ItemRow RowOf(Item item)
-    {
-        var type = statics.Type(item.TypeId);
-        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
-    }
+    public ItemRow RowOf(Item item) => ItemRows.Of(item, statics);
 
     public static SimStructureStatus Status(int state, long timerStartMs, long timerEndMs) => new(
         state, UpkeepState.FullPower, timerEndMs > 0 ? (FileTime(timerStartMs), FileTime(timerEndMs), null) : null, null, null);

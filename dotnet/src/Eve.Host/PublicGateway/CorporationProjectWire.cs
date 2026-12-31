@@ -96,11 +96,11 @@ internal static class CorporationProjectWire
     public static byte[] Attributes(CorporationProject project) => Write(w =>
     {
         var draft = project.Draft;
-        var organization = Write(o => o.Message(1, EncodeTypeId(project.CorporationId)));
+        var organization = Write(o => o.Message(1, ProtoWriter.Identifier(project.CorporationId)));
         w.Message(1, Time(project.CreatedMs));
         w.String(2, draft.Name);
         w.Message(3, System.Text.Encoding.UTF8.GetBytes(draft.Description));
-        w.Message(4, EncodeTypeId(project.CreatorId));
+        w.Message(4, ProtoWriter.Identifier(project.CreatorId));
         w.Message(5, Write(p =>
         {
             p.Uint(1, (ulong)draft.Target);
@@ -142,7 +142,7 @@ internal static class CorporationProjectWire
 
     public static byte[] Summary(ProjectContributor contributor) => Write(w =>
     {
-        w.Message(1, EncodeTypeId(contributor.CharacterId));
+        w.Message(1, ProtoWriter.Identifier(contributor.CharacterId));
         w.Uint(2, (ulong)contributor.Progress);
         w.Message(3, EncodeIdentifier(contributor.ProjectId));
         if (contributor.Paid)

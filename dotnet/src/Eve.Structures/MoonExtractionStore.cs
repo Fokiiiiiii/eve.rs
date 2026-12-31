@@ -276,7 +276,7 @@ public sealed class MoonExtractionStore
             return null;
         }
         var decay = Positive(row["naturalDecayTimeMs"]);
-        var yield = Real(row["yieldMultiplier"]);
+        var yield = StoredJson.Number(row["yieldMultiplier"]);
         var state = row["state"]?.ToString().Trim();
         return new MoonExtraction(
             extractionId, structureId, Positive(row["moonID"]), Positive(row["solarSystemID"]), Positive(row["ownerID"] ?? row["ownerCorpID"]),
@@ -291,7 +291,7 @@ public sealed class MoonExtractionStore
     internal static MoonResourceProfile ParseProfile(long structureId, JsonObject entry)
     {
         var resources = entry["resources"] as JsonObject ?? entry;
-        var yield = Real(entry["yieldMultiplier"]);
+        var yield = StoredJson.Number(entry["yieldMultiplier"]);
         return new MoonResourceProfile(structureId, Positive(entry["moonID"]), Positive(entry["solarSystemID"]), Positive(entry["ownerID"] ?? entry["ownerCorpID"]),
             yield > 0 ? yield : 1, Shares(resources));
     }
@@ -301,7 +301,7 @@ public sealed class MoonExtractionStore
         var shares = new Dictionary<long, double>();
         foreach (var (key, value) in resources)
         {
-            if (long.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var typeId) && typeId > 0 && Real(value) is var share && share > 0)
+            if (long.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var typeId) && typeId > 0 && StoredJson.Number(value) is var share && share > 0)
             {
                 shares[typeId] = share;
             }
@@ -325,9 +325,6 @@ public sealed class MoonExtractionStore
     }
 
     private static long Positive(JsonNode? node) => Math.Max(0, StructureStore.Integer(node));
-
-    private static double Real(JsonNode? node) =>
-        double.TryParse(node?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) ? number : 0;
 
     private static long SnapshotMilliseconds(JsonNode? node) =>
         long.TryParse(node?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value >= 0 ? value : -1;

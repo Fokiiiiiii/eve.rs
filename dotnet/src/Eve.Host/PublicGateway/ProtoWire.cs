@@ -8,6 +8,23 @@ internal sealed class ProtoWriter
 {
     private readonly MemoryStream _stream = new();
 
+    /// <summary>An identifier message: its number is field 1.</summary>
+    public static byte[] Identifier(long id)
+    {
+        var writer = new ProtoWriter();
+        writer.Uint(1, (ulong)id);
+        return writer.ToArray();
+    }
+
+    /// <summary>A google.protobuf.Timestamp of a Unix time in milliseconds.</summary>
+    public static byte[] Timestamp(long unixMs)
+    {
+        var writer = new ProtoWriter();
+        writer.Uint(1, (ulong)(unixMs / 1000));
+        writer.Uint(2, (ulong)(unixMs % 1000) * 1_000_000);
+        return writer.ToArray();
+    }
+
     public byte[] ToArray() => _stream.ToArray();
 
     public void Varint(ulong value)

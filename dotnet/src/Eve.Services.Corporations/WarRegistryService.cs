@@ -63,7 +63,7 @@ public sealed partial class WarRegistryService(
             result = await ((IService)this).CallAsync(new ServiceCall
             {
                 Method = method,
-                Args = [.. ArgsOf(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
+                Args = [.. WireRead.Items(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
                 Kwargs = nested.Items.Count > 2 ? nested.Items[2] : PyNone.Instance,
                 Session = call.Session,
                 CallId = call.CallId,
@@ -81,7 +81,7 @@ public sealed partial class WarRegistryService(
     [Method("GetWars")]
     public async ValueTask<PyValue> GetWars(ServiceCall call)
     {
-        var given = Integral(call.Arg(0)) ?? 0;
+        var given = WireRead.Integer(call.Arg(0)) ?? 0;
         var owner = given > 0 ? given : EntityOf(call.Session);
         var wars = await WarsAsync(call.Cancellation);
         var entries = wars.Where(war => WarsInfoMgrService.Owns(war, owner))
@@ -97,9 +97,9 @@ public sealed partial class WarRegistryService(
     [Method("SetOpenForAllies")]
     public async ValueTask<PyValue> SetOpenForAllies(ServiceCall call)
     {
-        var warId = Integral(call.Arg(0)) ?? 0;
+        var warId = WireRead.Integer(call.Arg(0)) ?? 0;
         var state = call.Arg(1);
-        if (state is not PyBool && Integral(state) is not (0 or 1))
+        if (state is not PyBool && WireRead.Integer(state) is not (0 or 1))
             return PyNone.Instance;
         var open = Truthy(state);
         var entity = EntityOf(call.Session);
@@ -115,7 +115,7 @@ public sealed partial class WarRegistryService(
     [Method("RetractMutualWar")]
     public async ValueTask<PyValue> RetractMutualWar(ServiceCall call)
     {
-        var warId = Integral(call.Arg(0)) ?? 0;
+        var warId = WireRead.Integer(call.Arg(0)) ?? 0;
         var entity = EntityOf(call.Session);
         await RequireWarDirectorAsync(call, entity);
         var now = nowMs();
@@ -161,8 +161,7 @@ public sealed partial class WarRegistryService(
         var characterId = call.Session.CharacterId ?? 0;
         if (characterId <= 0 || ownerId <= 0 || canManageWarAsync is not { } canManage ||
             !await canManage(characterId, ownerId, call.Cancellation))
-            throw MachoErrors.ThrowUserError("CrpAccessDenied",
-                ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/NotDirector"))));
+            throw MachoErrors.CorporationAccessDenied("UI/Corporations/AccessRestrictions/NotDirector");
     }
 
     private async Task<IReadOnlyList<WarsInfoMgrService.WarRecord>> WarsAsync(CancellationToken token) => await WarsInfoMgrService.ReadWarsAsync(relations, token);
@@ -197,8 +196,8 @@ public sealed partial class WarRegistryService(
         ("warHQ", OptionalId(war.WarHqId ?? war.WarHq)),
         ("timeDeclared", new PyLong(war.TimeDeclared)),
         ("timeStarted", new PyLong(war.TimeStarted)),
-        ("timeFinished", OptionalTime(war.TimeFinished)),
-        ("retracted", OptionalTime(war.Retracted)),
+        ("timeFinished", Py.LongOrNone(war.TimeFinished)),
+        ("retracted", Py.LongOrNone(war.Retracted)),
         ("retractedBy", OptionalId(war.RetractedBy)),
         ("billID", OptionalId(war.BillId)),
         ("mutual", new PyInt(war.Mutual ? 1 : 0)),
@@ -216,11 +215,9 @@ public sealed partial class WarRegistryService(
         new([.. war.Allies.Select(ally => new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(ally.AllyId), Py.KeyVal(
             ("allyID", InventoryWire.Id(ally.AllyId)),
             ("timeStarted", new PyLong(ally.TimeStarted)),
-            ("timeFinished", OptionalTime(ally.TimeFinished)))))]);
+            ("timeFinished", Py.LongOrNone(ally.TimeFinished)))))]);
 
     private static PyValue OptionalId(long? id) => id is > 0 ? InventoryWire.Id(id.Value) : PyNone.Instance;
-
-    private static PyValue OptionalTime(long? filetime) => filetime is { } value ? new PyLong(value) : PyNone.Instance;
 
     private static long EntityOf(ClientSession session)
     {
@@ -228,19 +225,5 @@ public sealed partial class WarRegistryService(
         return alliance > 0 ? alliance : session.GetInt("corpid") ?? 0;
     }
 
-    private static long? Integral(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
-
     private static bool Truthy(PyValue value) => JsSemantics.Truthy(value);
-
-    private static IEnumerable<PyValue> ArgsOf(PyValue value) => value switch
-    {
-        PyList list => list.Items,
-        PyTuple tuple => tuple.Items,
-        _ => [],
-    };
 }

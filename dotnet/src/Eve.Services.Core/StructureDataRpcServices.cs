@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -100,7 +101,7 @@ public sealed class MoonExtractionsRpcService : IService
             return Py.Dict();
 
         var entries = resources
-            .Select(pair => (TypeId: PositiveId(pair.Key), Abundance: Number(pair.Value, 0)))
+            .Select(pair => (TypeId: PositiveId(pair.Key), Abundance: StoredJson.Number(pair.Value, 0)))
             .Where(row => row.TypeId > 0 && row.Abundance > 0 && double.IsFinite(row.Abundance))
             .OrderBy(row => row.TypeId)
             .Select(row => new KeyValuePair<PyValue, PyValue>(new PyInt(row.TypeId), Py.Number(row.Abundance)))
@@ -122,11 +123,11 @@ public sealed class MoonExtractionsRpcService : IService
         if (extractionId <= 0 || structureId <= 0 || startMoveTimeMs <= 0 || chunkAvailableTimeMs <= 0)
             return null;
 
-        var duration = Number(source["durationSeconds"], 0);
+        var duration = StoredJson.Number(source["durationSeconds"], 0);
         var durationSeconds = duration <= 0
             ? 0
             : Math.Clamp((long)Math.Truncate(duration), MinimumDurationSeconds, MaximumDurationSeconds);
-        var yieldMultiplier = Math.Max(0, Number(source["yieldMultiplier"], 1));
+        var yieldMultiplier = Math.Max(0, StoredJson.Number(source["yieldMultiplier"], 1));
         if (yieldMultiplier == 0) yieldMultiplier = 1;
         var state = Text(source["state"], "active").Trim();
         var ownerId = PositiveId(source["ownerID"], PositiveId(source["ownerCorpID"]));
@@ -194,17 +195,12 @@ public sealed class MoonExtractionsRpcService : IService
 
     private static long PositiveId(JsonNode? value, long fallback = 0)
     {
-        var number = Number(value, 0);
+        var number = StoredJson.Number(value, 0);
         return number > 0 && number < long.MaxValue ? (long)Math.Truncate(number) : fallback;
     }
 
     private static long PositiveId(string value) =>
         long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) && number > 0 ? number : 0;
-
-    private static double Number(JsonNode? value, double fallback) =>
-        double.TryParse(value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number)
-            ? number
-            : fallback;
 
     private static string Text(JsonNode? value, string fallback) =>
         value is null ? fallback : value.ToString();
@@ -532,9 +528,9 @@ public sealed class OverviewPresetMgrService : IService
 
     private static JsonNode ToJsonObjectEx(PyObjectEx value, int depth)
     {
-        var header = Sequence(value.Header);
+        var header = WireRead.Items(value.Header);
         var headerName = header.Count > 0 ? StringValue(header[0]).Trim() : "";
-        var headerArgs = header.Count > 1 ? Sequence(header[1]) : [];
+        var headerArgs = header.Count > 1 ? WireRead.Items(header[1]) : [];
         if (headerName is "util.KeyVal" or "utillib.KeyVal" or "KeyVal")
         {
             if (header.Count > 2 && header[2] is PyDict headerDict)
@@ -552,13 +548,6 @@ public sealed class OverviewPresetMgrService : IService
             ["dict"] = ToJsonObject(value.Dict, depth + 1),
         };
     }
-
-    private static IReadOnlyList<PyValue> Sequence(PyValue? value) => value switch
-    {
-        PyTuple tuple => tuple.Items,
-        PyList list => list.Items,
-        _ => [],
-    };
 
     private static string StringValue(PyValue? value) => value switch
     {

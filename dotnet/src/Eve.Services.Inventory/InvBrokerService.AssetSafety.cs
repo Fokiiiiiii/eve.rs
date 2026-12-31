@@ -25,9 +25,9 @@ public sealed partial class InvBrokerService
     public async ValueTask<PyValue> GetPriceForItems(ServiceCall call)
     {
         var ids = call.Arg(0) switch { PyList list => list.Items, PyTuple tuple => tuple.Items, _ => [] };
-        var selected = ids.Select(IdOf).OfType<long>().ToHashSet();
+        var selected = ids.Select(WireRead.Integer).OfType<long>().ToHashSet();
         if (ContextOf(call) is not { Kind: Kind.AssetSafetyWrap } wrap
-            || selected.Count == 0 || ids.Any(id => IdOf(id) is not > 0)
+            || selected.Count == 0 || ids.Any(id => WireRead.Integer(id) is not > 0)
             || AssetSafetySelectionPriceAsync is not { } price
             || await price(call, wrap.ItemId, selected) is not { } fee)
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
@@ -73,7 +73,7 @@ public sealed partial class InvBrokerService
             case Kind.Hangar when locationId == docked && outputFlag == ItemFlags.Hangar:
                 break;
             case Kind.Hangar when locationId == docked && ItemFlags.IsCorporationHangar(outputFlag):
-                ownerId = CorporationIdOf(call.Session);
+                ownerId = call.Session.CorporationId;
                 if (ownerId <= 0 || !await CorporationAccessAsync(character, ownerId, docked, outputFlag,
                         CorporationHangarOperation.Deposit, call.Cancellation))
                     throw OfficeAccessDenied();

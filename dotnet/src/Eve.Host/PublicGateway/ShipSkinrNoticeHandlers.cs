@@ -21,7 +21,7 @@ internal static class ShipSkinrNoticeHandlers
                 job.Message(1, Uuid(completed.JobId));
 
                 var identifier = new ProtoWriter();
-                identifier.Message(1, Sequential(completed.CharacterId));
+                identifier.Message(1, ProtoWriter.Identifier(completed.CharacterId));
                 var skin = new ProtoWriter();
                 skin.String(1, completed.SkinHex);
                 identifier.Message(2, skin.ToArray());
@@ -61,13 +61,6 @@ internal static class ShipSkinrNoticeHandlers
         var uuid = new ProtoWriter();
         uuid.Bytes(1, value.ToByteArray(bigEndian: true));
         return uuid.ToArray();
-    }
-
-    private static byte[] Sequential(long value)
-    {
-        var identifier = new ProtoWriter();
-        identifier.Uint(1, (ulong)value);
-        return identifier.ToArray();
     }
 
     private static byte[] Timestamp(long unixMs)

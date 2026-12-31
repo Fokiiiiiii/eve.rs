@@ -204,11 +204,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
 
     private long FileTimeNow() => Py.FileTimeFromUnixMs(_nowUnixMs());
 
-    private ItemRow RowOf(Item item)
-    {
-        var type = _statics.Type(item.TypeId);
-        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
-    }
+    private ItemRow RowOf(Item item) => ItemRows.Of(item, _statics);
 
     /// <summary>The ids a drone order names, as the reference reads them: lists, tuples, sets and the keys of a dictionary, flattened, each once.</summary>
     public static IReadOnlyList<long> IdsOf(PyValue value)

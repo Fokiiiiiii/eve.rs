@@ -139,8 +139,7 @@ internal sealed partial class CharacterServicesComposition
             ShipNotifications.SendItemChange(call.Session, itemChange, changed =>
             {
                 var type = types[changed.TypeId];
-                return new ItemRow(changed.Id, changed.TypeId, changed.OwnerId, changed.LocationId, changed.Flag,
-                    changed.Singleton ? -1 : changed.Quantity, type.GroupId, type.CategoryId);
+                return ItemRows.Of(changed, type);
             });
         if (feeBalance is { } balance)
             economyWallets.AnnounceCommitted(new WalletBalanceChange(characterId, 1000, balance));

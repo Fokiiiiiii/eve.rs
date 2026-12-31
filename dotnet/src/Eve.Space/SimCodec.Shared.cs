@@ -370,7 +370,7 @@ public const byte UpdateEffect = 61;
         request.Container.Credit.CharacterId > 0 && double.IsFinite(request.Container.Radius) && request.Container.Radius > 0 &&
         IsVector(request.Container.Position) && IsVector(request.Container.Direction) && request.Container.Direction.Any(value => value != 0);
 
-    private static bool IsAbyssalTrace(SimAbyssalTrace trace) =>
+    internal static bool IsAbyssalTrace(SimAbyssalTrace trace) =>
         trace.SolarSystemId > 0 && trace.ItemId > 0 &&
         trace.TypeId == 48_964 && trace.GroupId == 1_991 && trace.CategoryId == 2 &&
         trace.OwnerId > 0 && double.IsFinite(trace.Radius) && trace.Radius > 0 &&

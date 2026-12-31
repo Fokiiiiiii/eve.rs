@@ -20,7 +20,7 @@ public sealed class StructureMonikerService(
 
         if (call.Method == "MachoBindObject")
         {
-            var structureId = PositiveId(call.Arg(0));
+            var structureId = WireRead.Positive(call.Arg(0));
             if (structureId == 0)
                 throw Denied();
             var objectId = $"N={MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
@@ -38,7 +38,7 @@ public sealed class StructureMonikerService(
         }
 
         if (call.Method == "JettisonStructureFuel")
-            return await CallBoundAsync(call, call.BoundObjectId, PositiveId(call.BoundObjectParameters),
+            return await CallBoundAsync(call, call.BoundObjectId, WireRead.Positive(call.BoundObjectParameters),
                 call.Method, new PyTuple(call.Args), call.Kwargs).ConfigureAwait(false);
 
         return PyNone.Instance;
@@ -64,13 +64,6 @@ public sealed class StructureMonikerService(
         return PyNone.Instance;
     }
 
-    private static long PositiveId(PyValue? value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
-
     private static IReadOnlyList<long> PositiveIds(PyValue? value)
     {
         var ids = value switch
@@ -81,11 +74,10 @@ public sealed class StructureMonikerService(
         };
         if (ids.Count > 500)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Select no more than 500 structure fuel items.")));
-        if (ids.Any(value => PositiveId(value) == 0))
+        if (ids.Any(value => WireRead.Positive(value) == 0))
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Invalid structure fuel item.")));
-        return ids.Select(PositiveId).Distinct().ToArray();
+        return ids.Select(WireRead.Positive).Distinct().ToArray();
     }
 
-    private static Exception Denied() => MachoErrors.ThrowUserError(
-        "CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+    private static Exception Denied() => MachoErrors.CorporationAccessDenied();
 }

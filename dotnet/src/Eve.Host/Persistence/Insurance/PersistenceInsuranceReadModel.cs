@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Eve.GameStore;
@@ -76,27 +77,18 @@ sealed class PersistenceInsuranceReadModel(NpgsqlDataSource source, PersistenceS
 
     private static InsuranceContractSnapshot? Contract(JsonObject row, long fallbackShipId)
     {
-        var shipId = Integer(row["shipID"]);
+        var shipId = StoredJson.Integer(row["shipID"]);
         if (shipId <= 0) shipId = fallbackShipId;
-        var ownerKind = Text(row["ownerKind"]).Equals("corporation", StringComparison.OrdinalIgnoreCase)
+        var ownerKind = StoredJson.Text(row["ownerKind"]).Equals("corporation", StringComparison.OrdinalIgnoreCase)
             ? InsuranceOwnerKind.Corporation
             : InsuranceOwnerKind.Character;
-        var ownerId = Integer(row["ownerID"]);
-        var typeId = Integer(row["typeID"]);
+        var ownerId = StoredJson.Integer(row["ownerID"]);
+        var typeId = StoredJson.Integer(row["typeID"]);
         if (shipId <= 0 || ownerId <= 0 || typeId <= 0)
             return null;
         return new InsuranceContractSnapshot(
-            Integer(row["contractID"]), shipId, typeId, ownerId, ownerKind,
-            Number(row["fraction"]), Integer(row["startDate"]), Integer(row["endDate"]),
-            Text(row["status"]) is { Length: > 0 } status ? status : "active");
+            StoredJson.Integer(row["contractID"]), shipId, typeId, ownerId, ownerKind,
+            StoredJson.Number(row["fraction"]), StoredJson.Integer(row["startDate"]), StoredJson.Integer(row["endDate"]),
+            StoredJson.Text(row["status"]) is { Length: > 0 } status ? status : "active");
     }
-
-    private static long Integer(JsonNode? value) =>
-        long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer) ? integer : 0;
-
-    private static double Number(JsonNode? value) =>
-        double.TryParse(value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) ? number : 0;
-
-    private static string Text(JsonNode? value) =>
-        value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : "";
 }

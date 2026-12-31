@@ -60,7 +60,7 @@ public sealed class PersistenceSovFwReadModel(
         {
             if (node is not JsonObject system)
                 continue;
-            var systemId = Positive(Integer(system["solarSystemID"]));
+            var systemId = Positive(StoredJson.Integer(system["solarSystemID"]));
             if (systemId <= 0 &&
                 !long.TryParse(key, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out systemId))
@@ -72,8 +72,8 @@ public sealed class PersistenceSovFwReadModel(
             SovIndexPoints? points = gained?.TryGetValue(systemId, out var found) == true ? found : null;
             records.Add(new(
                 systemId,
-                points?.Military ?? Positive(Integer(indices?["militaryPoints"])),
-                points?.Industrial ?? Positive(Integer(indices?["industrialPoints"])),
+                points?.Military ?? Positive(StoredJson.Integer(indices?["militaryPoints"])),
+                points?.Industrial ?? Positive(StoredJson.Integer(indices?["industrialPoints"])),
                 ReadStrategicClaimDays(system, nowFileTime)));
         }
         return records.OrderBy(record => record.SolarSystemId).ToArray();
@@ -94,7 +94,7 @@ public sealed class PersistenceSovFwReadModel(
             {
                 if (node is not JsonObject candidate)
                     continue;
-                var candidateId = Positive(Integer(candidate["solarSystemID"]));
+                var candidateId = Positive(StoredJson.Integer(candidate["solarSystemID"]));
                 if (candidateId <= 0 &&
                     !long.TryParse(key, System.Globalization.NumberStyles.Integer,
                         System.Globalization.CultureInfo.InvariantCulture, out candidateId))
@@ -115,9 +115,9 @@ public sealed class PersistenceSovFwReadModel(
         const long secondsPerDay = TimeSpan.TicksPerDay / TimeSpan.TicksPerSecond;
         return
         [
-            new(militaryAttributeId, points?.Military ?? Positive(Integer(indices?["militaryPoints"])),
+            new(militaryAttributeId, points?.Military ?? Positive(StoredJson.Integer(indices?["militaryPoints"])),
                 points is { } military ? developmentIndex!.Increasing(military.MilitaryGained) : Truthy(indices?["militaryIncreasing"])),
-            new(industrialAttributeId, points?.Industrial ?? Positive(Integer(indices?["industrialPoints"])),
+            new(industrialAttributeId, points?.Industrial ?? Positive(StoredJson.Integer(indices?["industrialPoints"])),
                 points is { } industrial ? developmentIndex!.Increasing(industrial.IndustrialGained) : Truthy(indices?["industrialIncreasing"])),
             new(sovereigntyAttributeId, checked(claimedForDays * secondsPerDay), false),
         ];
@@ -126,10 +126,10 @@ public sealed class PersistenceSovFwReadModel(
     private static long ReadStrategicClaimDays(JsonObject? system, long nowFileTime)
     {
         var indices = system?["devIndices"] as JsonObject;
-        var savedDays = Positive(Integer(indices?["claimedForDays"] ?? indices?["claimedFor"]));
-        var claimTime = Integer(system?["claimTime"]);
+        var savedDays = Positive(StoredJson.Integer(indices?["claimedForDays"] ?? indices?["claimedFor"]));
+        var claimTime = StoredJson.Integer(system?["claimTime"]);
         if (claimTime <= 0 || claimTime > nowFileTime ||
-            Integer(system?["allianceID"]) <= 0 || Integer(system?["infrastructureHubID"]) <= 0)
+            StoredJson.Integer(system?["allianceID"]) <= 0 || StoredJson.Integer(system?["infrastructureHubID"]) <= 0)
             return savedDays;
 
         var elapsedDays = (nowFileTime - claimTime) / TimeSpan.TicksPerDay;
@@ -179,7 +179,7 @@ public sealed class PersistenceSovFwReadModel(
         {
             if (node is not JsonObject system)
                 continue;
-            var systemId = Positive(Integer(system["solarSystemID"]));
+            var systemId = Positive(StoredJson.Integer(system["solarSystemID"]));
             if (systemId <= 0 && !long.TryParse(key, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out systemId))
                 continue;
@@ -211,12 +211,12 @@ public sealed class PersistenceSovFwReadModel(
             if (systemStructures.Length > 0)
                 structures[systemId] = systemStructures;
 
-            var warzoneId = Positive(Integer(system["warzoneID"] ?? system["warZoneID"]));
-            var occupierId = Positive(Integer(system["factionID"]));
+            var warzoneId = Positive(StoredJson.Integer(system["warzoneID"] ?? system["warZoneID"]));
+            var occupierId = Positive(StoredJson.Integer(system["factionID"]));
             if (occupierId <= 0)
-                occupierId = Positive(Integer(system["ownerFactionID"]));
+                occupierId = Positive(StoredJson.Integer(system["ownerFactionID"]));
             if (occupierId <= 0)
-                occupierId = Positive(Integer(system["occupierID"] ?? system["fwOccupierID"]));
+                occupierId = Positive(StoredJson.Integer(system["occupierID"] ?? system["fwOccupierID"]));
             if (warzoneId > 0 && occupierId > 0)
                 occupations.Add(new(warzoneId, systemId, occupierId));
         }
@@ -250,7 +250,7 @@ public sealed class PersistenceSovFwReadModel(
         {
             if (node is not JsonObject system)
                 continue;
-            var systemId = Positive(Integer(system["solarSystemID"]));
+            var systemId = Positive(StoredJson.Integer(system["solarSystemID"]));
             if (systemId <= 0 &&
                 !long.TryParse(key, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out systemId))
@@ -262,7 +262,7 @@ public sealed class PersistenceSovFwReadModel(
             var installed = (system["hubUpgradeConfiguration"] as JsonArray ?? [])
                 .OfType<JsonObject>()
                 .Select(upgrade => new SovUpgradeInstall(
-                    Positive(Integer(upgrade["typeID"])),
+                    Positive(StoredJson.Integer(upgrade["typeID"])),
                     upgrade["online"] is JsonValue flag && flag.TryGetValue(out bool isOnline) && isOnline))
                 .Where(install => install.TypeId > 0)
                 .ToList();
@@ -283,7 +283,7 @@ public sealed class PersistenceSovFwReadModel(
         long total = 0;
         foreach (var (key, node) in rows)
         {
-            if (node is not JsonObject row || Positive(Integer(row["solarSystemID"])) != solarSystemId || Positive(Integer(row["typeID"])) != SkyhookTypeId)
+            if (node is not JsonObject row || Positive(StoredJson.Integer(row["solarSystemID"])) != solarSystemId || Positive(StoredJson.Integer(row["typeID"])) != SkyhookTypeId)
                 continue;
             var active = row["productionActive"] is JsonValue flag && (flag.TryGetValue(out bool isActive) ? isActive : flag.TryGetValue(out long number) && number != 0);
             if (active && !(row["destroyed"] is JsonValue destroyedFlag && destroyedFlag.TryGetValue(out bool destroyed) && destroyed))
@@ -291,7 +291,7 @@ public sealed class PersistenceSovFwReadModel(
                 var skyhookId = NullablePositive(row["itemID"]) ?? NullablePositive(row["skyhookID"])
                     ?? (long.TryParse(key, out var id) ? id : 0);
                 var consumed = denWorkforce?.GetValueOrDefault(skyhookId) ?? 0;
-                total += Math.Max(0, Integer(row["workforce"]) - consumed);
+                total += Math.Max(0, StoredJson.Integer(row["workforce"]) - consumed);
             }
         }
         return total;
@@ -343,7 +343,7 @@ public sealed class PersistenceSovFwReadModel(
 
         static PyValue Id(JsonObject? row, string field, long fallback = 0)
         {
-            var value = Positive(Integer(row?[field]));
+            var value = Positive(StoredJson.Integer(row?[field]));
             if (value <= 0)
                 value = fallback;
             return value > 0 ? new PyInt(value) : PyNone.Instance;
@@ -351,7 +351,7 @@ public sealed class PersistenceSovFwReadModel(
 
         static PyValue CurrentRow(JsonObject? row, long systemId, long constellationId, long regionId)
         {
-            var allianceId = Positive(Integer(row?["allianceID"]));
+            var allianceId = Positive(StoredJson.Integer(row?["allianceID"]));
             return Py.Tuple(
                 Id(row, "locationID", systemId),
                 Id(row, "solarSystemID", systemId),
@@ -363,7 +363,7 @@ public sealed class PersistenceSovFwReadModel(
                 Id(row, "claimStructureID"),
                 Id(row, "infrastructureHubID"),
                 Id(row, "stationID"),
-                new PyLong(Math.Max(0, Integer(row?["claimTime"]))));
+                new PyLong(Math.Max(0, StoredJson.Integer(row?["claimTime"]))));
         }
 
         var state = await readTable("sovereignty", cancellationToken);
@@ -404,22 +404,22 @@ public sealed class PersistenceSovFwReadModel(
         {
             if (node is not JsonObject system || system["recentActivity"] is not JsonArray activityRows)
                 continue;
-            var storedSystemId = Positive(Integer(system["solarSystemID"]));
+            var storedSystemId = Positive(StoredJson.Integer(system["solarSystemID"]));
             if (storedSystemId <= 0 && long.TryParse(key, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out var parsedSystemId))
                 storedSystemId = Positive(parsedSystemId);
 
             foreach (var activity in activityRows.OfType<JsonObject>())
             {
-                var systemId = Positive(Integer(activity["solarSystemID"]));
+                var systemId = Positive(StoredJson.Integer(activity["solarSystemID"]));
                 if (systemId <= 0)
                     systemId = storedSystemId;
                 changes.Add((
                     systemId,
-                    Positive(Integer(activity["ownerID"])),
-                    Positive(Integer(activity["oldOwnerID"])),
-                    Positive(Integer(activity["stationID"])),
-                    Math.Max(0, Integer(activity["changeTime"]))));
+                    Positive(StoredJson.Integer(activity["ownerID"])),
+                    Positive(StoredJson.Integer(activity["oldOwnerID"])),
+                    Positive(StoredJson.Integer(activity["stationID"])),
+                    Math.Max(0, StoredJson.Integer(activity["changeTime"]))));
             }
         }
 
@@ -436,8 +436,8 @@ public sealed class PersistenceSovFwReadModel(
 
     private static Eve.Services.Core.SovStructureRecord? ReadStructure(JsonObject value, long systemId)
     {
-        var itemId = Positive(Integer(value["itemID"] ?? value["structureID"]));
-        var typeId = Positive(Integer(value["typeID"]));
+        var itemId = Positive(StoredJson.Integer(value["itemID"] ?? value["structureID"]));
+        var typeId = Positive(StoredJson.Integer(value["typeID"]));
         if (itemId <= 0 || typeId <= 0)
             return null;
         return new(
@@ -446,13 +446,13 @@ public sealed class PersistenceSovFwReadModel(
             NullablePositive(value["ownerID"]),
             NullablePositive(value["corporationID"] ?? value["ownerCorpID"]),
             NullablePositive(value["allianceID"]),
-            Positive(Integer(value["solarSystemID"])) is var storedSystem && storedSystem > 0 ? storedSystem : systemId,
+            Positive(StoredJson.Integer(value["solarSystemID"])) is var storedSystem && storedSystem > 0 ? storedSystem : systemId,
             NullableInt(value["campaignEventType"]),
             NullablePositive(value["campaignStartTimeFileTime"] ?? value["campaignStartTime"]),
             NumberMap(value["campaignScoresByTeam"] ?? value["campaignScores"]),
             NullablePositive(value["vulnerableStartTimeFileTime"] ?? value["vulnerableStartTime"]),
             NullablePositive(value["vulnerableEndTimeFileTime"] ?? value["vulnerableEndTime"]),
-            Number(value["defenseMultiplier"], 1),
+            StoredJson.Number(value["defenseMultiplier"], 1),
             Truthy(value["isCapital"]));
     }
 
@@ -466,7 +466,7 @@ public sealed class PersistenceSovFwReadModel(
             if (!long.TryParse(key, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out var id) || id <= 0)
                 continue;
-            var number = Number(node, double.NaN);
+            var number = StoredJson.Number(node, double.NaN);
             if (double.IsFinite(number))
                 parsed[id] = number;
         }
@@ -475,27 +475,17 @@ public sealed class PersistenceSovFwReadModel(
 
     private static long? NullablePositive(JsonNode? value)
     {
-        var number = Integer(value);
+        var number = StoredJson.Integer(value);
         return number > 0 ? number : null;
     }
 
     private static int? NullableInt(JsonNode? value)
     {
-        var number = Integer(value, int.MinValue);
+        var number = StoredJson.Integer(value, int.MinValue);
         return number == int.MinValue ? null : checked((int)number);
     }
 
     private static long Positive(long value) => value > 0 ? value : 0;
-
-    private static long Integer(JsonNode? value, long fallback = 0) =>
-        long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : fallback;
-
-    private static double Number(JsonNode? value, double fallback) =>
-        double.TryParse(value?.ToString(), System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture, out var number) && double.IsFinite(number)
-            ? number
-            : fallback;
 
     private static bool Truthy(JsonNode? value)
     {

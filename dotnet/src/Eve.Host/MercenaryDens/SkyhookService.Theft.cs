@@ -159,19 +159,19 @@ public sealed partial class SkyhookService
         if (hook.SolarSystemId != system || space.TrackShipLink(session, ship, system) is not { } present || !present()
             || space.ShipTypeIdOf(session) is not { } type || _sources.HasOmega is not { } omega || !omega(session)
             || _sources.LinkableHull is not { } eligible || !await eligible(type, token))
-            throw OrbitalWorld.Refuse("This ship cannot link to the silo.");
+            throw MachoErrors.Notice("This ship cannot link to the silo.");
         await UpdateWindowAsync(hook, token);
         if (await space.SurfaceDistanceToItemAsync(session, siloId, token) is not <= 30_000)
             throw MachoErrors.ThrowUserError("GenericTooFarAway");
         var friendly = await MayExtractAsync(character, hook, token);
         var now = _world.Now;
         if (Get(id) is not { Silo: { } silo } current || !CanRaid(current, now) || !present())
-            throw OrbitalWorld.Refuse("The silo is not vulnerable, has no surplus, or still has more than 10% shield.");
+            throw MachoErrors.Notice("The silo is not vulnerable, has no surplus, or still has more than 10% shield.");
         var link = new Link(session, character, ship, now, now + (friendly ? 300_000 : 600_000), silo.StartMs, () => present() && omega(session));
         lock (_links)
         {
             if (_links.Values.Any(active => active.Ship == ship) || !_links.TryAdd(id, link))
-                throw OrbitalWorld.Refuse("The ship or silo already has a link.");
+                throw MachoErrors.Notice("The ship or silo already has a link.");
             TellLink(siloId, link);
         }
         try

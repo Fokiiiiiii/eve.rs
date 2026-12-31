@@ -123,7 +123,7 @@ public sealed partial class RedeemService
         if (SubmitInGameReport is not { } submit)
             return await OverrideUserCallAsync(call, PyBool.False);
 
-        var target = Positive(call.Arg(0));
+        var target = WireRead.Positive(call.Arg(0));
         if (call.Session.CharacterId is not (> 0 and var reporter) || target <= 0)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("A character is required to submit a report.")));
         if (target == reporter)
@@ -141,7 +141,7 @@ public sealed partial class RedeemService
         if (SubmitInGameReport is not { } submit)
             return await OverrideUserCallAsync(call, PyBool.False);
 
-        var target = Positive(call.Arg(0));
+        var target = WireRead.Positive(call.Arg(0));
         if (call.Session.CharacterId is not (> 0 and var reporter))
             throw MachoErrors.ThrowUserError("INGAME_REPORT_REPORTER_REQUIRED");
         if (target <= 0)
@@ -196,7 +196,7 @@ public sealed partial class RedeemService
     public async ValueTask<PyValue> GetUserName(ServiceCall call)
     {
         if (await UserOverrideAsync(call).ConfigureAwait(false) is { } overridden) return overridden;
-        var userId = Positive(call.Arg(0));
+        var userId = WireRead.Positive(call.Arg(0));
         if (userId <= 0) userId = call.Session.UserId ?? 0;
         var userName = userId > 0 && readUserName is not null
             ? await readUserName(userId, call.Cancellation).ConfigureAwait(false)
@@ -220,13 +220,6 @@ public sealed partial class RedeemService
         userRpcHandler is null
             ? ValueTask.FromResult<PyValue?>(null)
             : userRpcHandler(call, call.Cancellation);
-
-    private static long Positive(PyValue value) => value switch
-    {
-        PyInt number when number.Value > 0 => number.Value,
-        PyLong number when number.Value > 0 => number.Value,
-        _ => 0,
-    };
 
     private static long PositiveInteger(PyValue value)
     {

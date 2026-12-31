@@ -107,7 +107,7 @@ public sealed partial class SpaceContainers
         var standingOwner = sentry.UseAllianceStandings && tower.AllianceId > 0 ? tower.AllianceId : tower.OwnerId;
         return Py.Row(["standing", "status", "statusDrop", "war", "standingOwnerID"],
             [NumberOrNone(sentry.Standing), NumberOrNone(sentry.SecurityStatus), PyValue.Of(sentry.StatusDrop),
-             PyValue.Of(sentry.War), WireId(standingOwner)]);
+             PyValue.Of(sentry.War), InventoryWire.Id(standingOwner)]);
     }
 
     private async Task<PyValue> SetSentrySettingsAsync(ServiceCall call)
@@ -116,8 +116,8 @@ public sealed partial class SpaceContainers
         var standing = OptionalFiniteNumber(call.Arg(1));
         var security = OptionalFiniteNumber(call.Arg(2));
         if (standing is < -10 or > 10 || security is < -10 or > 10 ||
-            !TryBoolean(call.Arg(3), out var statusDrop) || !TryBoolean(call.Arg(4), out var war) ||
-            !TryBoolean(call.Arg(5), out var useAlliance))
+            !WireRead.TryBoolean(call.Arg(3), out var statusDrop) || !WireRead.TryBoolean(call.Arg(4), out var war) ||
+            !WireRead.TryBoolean(call.Arg(5), out var useAlliance))
             throw SettingsInvalid();
         await UpdateTowerConfigurationAsync(call, id, (record, config) =>
         {
@@ -138,7 +138,7 @@ public sealed partial class SpaceContainers
 
     private async Task<PyValue> SetNotificationSettingsAsync(ServiceCall call)
     {
-        if (!TryBoolean(call.Arg(1), out var showCalendar) || !TryBoolean(call.Arg(2), out var sendFuel))
+        if (!WireRead.TryBoolean(call.Arg(1), out var showCalendar) || !WireRead.TryBoolean(call.Arg(2), out var sendFuel))
             throw SettingsInvalid();
         await UpdateTowerConfigurationAsync(call, ReadPositiveId(call.Arg(0)), async (tower, configuration, connection, transaction, ct) =>
         {
@@ -263,7 +263,7 @@ public sealed partial class SpaceContainers
         var structures = new[] { tower.DeployableId }
             .Concat(_deployed is null ? [] : (await _deployed.ByControlTowerAsync(tower.DeployableId, call.Cancellation).ConfigureAwait(false)).Select(module => module.DeployableId));
         var usage = structures.Select(id => savedUsage.GetValueOrDefault(id) ?? new TowerUsage(id)).ToArray();
-        var rows = usage.OrderBy(row => row.StructureId).Select(row => (PyValue)Py.List(WireId(row.StructureId),
+        var rows = usage.OrderBy(row => row.StructureId).Select(row => (PyValue)Py.List(InventoryWire.Id(row.StructureId),
             new PyInt(row.ViewPut), new PyInt(row.ViewPutTake), new PyInt(row.Use)));
         return Py.Tuple(deploy, Py.Rowset(["structureID", "viewput", "viewputtake", "use"], rows));
     }
@@ -312,7 +312,7 @@ public sealed partial class SpaceContainers
         await transaction.CommitAsync(call.Cancellation).ConfigureAwait(false);
         if (nearest is null) throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("No moon is available for this control tower.")));
         // The pinned SDE has moon positions, not the removed legacy abundance profiles. EveJS returns null when no verified profile is loaded.
-        return Py.Tuple(WireId(nearest.Moon.MoonId), PyNone.Instance);
+        return Py.Tuple(InventoryWire.Id(nearest.Moon.MoonId), PyNone.Instance);
     }
 
     private async Task<PyValue> GetSiloCapacityAsync(ServiceCall call)
@@ -457,7 +457,7 @@ public sealed partial class SpaceContainers
     {
         var towerId = ReadPositiveId(call.Arg(0));
         if (call.Arg(1) is not (PyList or PyTuple)) throw SettingsInvalid();
-        var requested = Sequence(call.Arg(1)).Select(row => Sequence(row)).ToArray();
+        var requested = WireRead.Items(call.Arg(1)).Select(row => WireRead.Items(row)).ToArray();
         if (requested.Length > 1_024) throw SettingsInvalid();
         if (requested.Any(row => row.Count != 3 || row.Any(value => !TryInteger(value, out var parsed) || parsed <= 0)))
             throw SettingsInvalid();
@@ -631,7 +631,7 @@ public sealed partial class SpaceContainers
         }
 
         foreach (var recipient in recipients)
-            recipient.SendNotification("OnMoonProcessChange", "clientID", WireId(tower.DeployableId), structures);
+            recipient.SendNotification("OnMoonProcessChange", "clientID", InventoryWire.Id(tower.DeployableId), structures);
     }
 
     private async Task<PyValue> RunMoonCycleAsync(ServiceCall call)
@@ -925,8 +925,8 @@ public sealed partial class SpaceContainers
         var (_, configuration) = await ReadTowerConfigurationAsync(call, ReadPositiveId(call.Arg(0)), true).ConfigureAwait(false);
         // RunProcessCycle in moonmining.py formats each record as six positional values.
         return new PyList((configuration.Production.LastTransfers ?? []).Select(transfer => (PyValue)Py.Tuple(
-            WireId(transfer.FromItemId), WireId(transfer.ToItemId), new PyInt(transfer.TypeId),
-            WireId(transfer.Quantity), WireId(transfer.SourceRemaining), WireId(transfer.DestinationQuantity))).ToArray());
+            InventoryWire.Id(transfer.FromItemId), InventoryWire.Id(transfer.ToItemId), new PyInt(transfer.TypeId),
+            InventoryWire.Id(transfer.Quantity), InventoryWire.Id(transfer.SourceRemaining), InventoryWire.Id(transfer.DestinationQuantity))).ToArray());
     }
 
     private async Task<(DeployedRecord Record, PosMgrTowerConfiguration Configuration)> ReadTowerConfigurationAsync(
@@ -1268,12 +1268,12 @@ public sealed partial class SpaceContainers
     {
         var result = new List<TowerUsage>();
         var rowset = ObjectFields(value);
-        var header = Sequence(Find(rowset, "header")).Select(JsSemantics.StringValue).ToArray();
-        foreach (var rawRow in Sequence(Find(rowset, "lines")))
+        var header = WireRead.Items(Find(rowset, "header")).Select(JsSemantics.StringValue).ToArray();
+        foreach (var rawRow in WireRead.Items(Find(rowset, "lines")))
         {
             var rowFields = ObjectFields(rawRow);
-            var values = Sequence(Find(rowFields, "line"));
-            if (values.Count == 0) values = Sequence(rawRow);
+            var values = WireRead.Items(Find(rowFields, "line"));
+            if (values.Count == 0) values = WireRead.Items(rawRow);
             PyValue? Column(string name, int fallback)
             {
                 var index = Array.IndexOf(header, name);
@@ -1291,10 +1291,10 @@ public sealed partial class SpaceContainers
         // Some client serializers send just the row list rather than a Rowset object.
         if (result.Count == 0 && value is PyList or PyTuple)
         {
-            foreach (var rawRow in Sequence(value))
+            foreach (var rawRow in WireRead.Items(value))
             {
-                var values = Sequence(Find(ObjectFields(rawRow), "line"));
-                if (values.Count == 0) values = Sequence(rawRow);
+                var values = WireRead.Items(Find(ObjectFields(rawRow), "line"));
+                if (values.Count == 0) values = WireRead.Items(rawRow);
                 if (values.Count != 4 || !TryInteger(values[0], out var id) || id <= 0 ||
                     !TryInteger(values[1], out var a) || !IsValidStarbasePermission(a) ||
                     !TryInteger(values[2], out var b) || !IsValidStarbasePermission(b) ||
@@ -1318,13 +1318,6 @@ public sealed partial class SpaceContainers
 
     private static PyValue? DictValue(PyDict fields, string name) => Find(fields, name);
 
-    private static IReadOnlyList<PyValue> Sequence(PyValue? value) => value switch
-    {
-        PyList list => list.Items,
-        PyTuple tuple => tuple.Items,
-        _ => [],
-    };
-
     private static bool TryInteger(PyValue? value, out long result)
     {
         switch (value)
@@ -1338,21 +1331,10 @@ public sealed partial class SpaceContainers
         }
     }
 
-    private static bool TryBoolean(PyValue? value, out bool result)
-    {
-        switch (value)
-        {
-            case PyBool boolean: result = boolean.Value; return true;
-            case PyInt integer when integer.Value is 0 or 1: result = integer.Value == 1; return true;
-            case PyLong integer when integer.Value is 0 or 1: result = integer.Value == 1; return true;
-            default: result = false; return false;
-        }
-    }
-
     private static bool? OptionalBoolean(PyValue? value) => value switch
     {
         PyNone => null,
-        _ when TryBoolean(value, out var parsed) => parsed,
+        _ when WireRead.TryBoolean(value, out var parsed) => parsed,
         _ => null,
     };
 
@@ -1368,7 +1350,6 @@ public sealed partial class SpaceContainers
 
     private static long ReadPositiveId(PyValue? value) => TryInteger(value, out var id) && id > 0 ? id : 0;
     private static PyValue NumberOrNone(double? value) => value is { } number ? new PyReal(number) : PyNone.Instance;
-    private static PyValue WireId(long value) => value <= int.MaxValue ? new PyInt((int)value) : new PyLong(value);
     private static bool IsValidStarbasePermission(long value) => value is >= 0 and <= 3;
     private static int ValidPermission(int value) => IsValidStarbasePermission(value) ? value : 0;
 

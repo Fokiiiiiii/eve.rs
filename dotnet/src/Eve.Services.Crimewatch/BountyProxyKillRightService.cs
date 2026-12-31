@@ -148,7 +148,7 @@ public sealed class BountyProxyKillRightService(
             throw Eve.Services.MachoErrors.ThrowUserError("NoValidKillRight");
 
         var price = call.Arg(1) is PyNone ? 0m : Money(call.Arg(1));
-        var restrictedTo = call.Arg(2) is PyNone ? null : Number(call.Arg(2));
+        var restrictedTo = call.Arg(2) is PyNone ? null : WireRead.Whole(call.Arg(2));
         if (price is null || call.Arg(2) is not PyNone && restrictedTo is null)
             throw Eve.Services.MachoErrors.ThrowUserError("NoValidKillRight");
         if (restrictedTo is <= 0)
@@ -193,7 +193,7 @@ public sealed class BountyProxyKillRightService(
             || ownerCharacterId <= 0 || killRightId <= 0)
             return PyNone.Instance;
 
-        var toId = Number(call.Arg(1)) ?? 0;
+        var toId = WireRead.Whole(call.Arg(1)) ?? 0;
         var right = (await store.KillRightsOfAsync(ownerCharacterId, call.Cancellation))
             .FirstOrDefault(candidate => candidate.KillRightId == killRightId);
         var now = NowUnixMs;
@@ -249,15 +249,7 @@ public sealed class BountyProxyKillRightService(
         _ => [],
     }).Select(Positive).Where(id => id > 0).Distinct().ToArray();
 
-    private static long Positive(PyValue value) => Number(value) is { } number ? Math.Max(0, number) : 0;
-
-    private static long? Number(PyValue value) => value switch
-    {
-        PyInt integer => integer.Value,
-        PyLong integer => integer.Value,
-        PyReal real when double.IsFinite(real.Value) && real.Value == Math.Truncate(real.Value) => (long)real.Value,
-        _ => null,
-    };
+    private static long Positive(PyValue value) => WireRead.Whole(value) is { } number ? Math.Max(0, number) : 0;
 
     private static decimal? Money(PyValue value)
     {

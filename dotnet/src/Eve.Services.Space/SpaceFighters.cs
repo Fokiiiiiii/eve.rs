@@ -228,12 +228,12 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     {
         var (session, characterId, shipId) = Pilot(call);
         await FighterOwnerAsync(session, characterId, call.Cancellation);
-        var tubeFlag = (int)IdOf(call.Arg(1));
+        var tubeFlag = (int)WireRead.IntegerOrZero(call.Arg(1));
         if (_launched.Values.Any(l => l.ShipId == shipId && l.TubeFlag == tubeFlag))
         {
             throw MachoErrors.ThrowUserError(StillOutText);
         }
-        var move = await _ships.LoadFighterToTubeAsync(characterId, shipId, IdOf(call.Arg(0)), tubeFlag, call.Cancellation, _structureHostOf?.Invoke(session));
+        var move = await _ships.LoadFighterToTubeAsync(characterId, shipId, WireRead.IntegerOrZero(call.Arg(0)), tubeFlag, call.Cancellation, _structureHostOf?.Invoke(session));
         if (!move.Accepted)
         {
             throw MachoErrors.ThrowUserError(MessageOf(move));
@@ -250,7 +250,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     {
         var (session, characterId, shipId) = Pilot(call);
         await FighterOwnerAsync(session, characterId, call.Cancellation);
-        var tubeFlag = (int)IdOf(call.Arg(0));
+        var tubeFlag = (int)WireRead.IntegerOrZero(call.Arg(0));
         var move = await _ships.UnloadTubeToBayAsync(characterId, shipId, tubeFlag, call.Cancellation, _structureHostOf?.Invoke(session));
         if (!move.Accepted)
         {
@@ -346,10 +346,10 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
 
     private async ValueTask<PyValue> ActivateAbilitySlotsAsync(ServiceCall call, ClientSession session, long characterId, FighterHost? host)
     {
-        var slot = (int)IdOf(call.Arg(1));
+        var slot = (int)WireRead.IntegerOrZero(call.Arg(1));
         // a point-targeted ability (a LaunchBomb) names a point, any other names a target (the client's ActivateAbilitySlotsAtPoint and OnTarget)
         var point = PointOf(call.Arg(2));
-        var target = point is null ? IdOf(call.Arg(2)) : 0;
+        var target = point is null ? WireRead.IntegerOrZero(call.Arg(2)) : 0;
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         var ids = IdsOf(call.Arg(0)).ToArray();
         if (ids.Length == 0)
@@ -371,7 +371,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
 
     private async ValueTask<PyValue> DeactivateAbilitySlotsAsync(ServiceCall call, ClientSession session, long characterId)
     {
-        var slot = (int)IdOf(call.Arg(1));
+        var slot = (int)WireRead.IntegerOrZero(call.Arg(1));
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var id in IdsOf(call.Arg(0)))
         {
@@ -751,8 +751,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         var (code, target, range) = command switch
         {
             "STOP" => (SimFighterOrders.Stop, 0L, 0.0),
-            "ORBIT" => (SimFighterOrders.Orbit, IdOf(call.Arg(2)), NumberOf(call.Arg(3), DefaultOrbitMeters)),
-            "FOLLOW" => (SimFighterOrders.Follow, IdOf(call.Arg(2)), NumberOf(call.Arg(3), DefaultOrbitMeters)),
+            "ORBIT" => (SimFighterOrders.Orbit, WireRead.IntegerOrZero(call.Arg(2)), NumberOf(call.Arg(3), DefaultOrbitMeters)),
+            "FOLLOW" => (SimFighterOrders.Follow, WireRead.IntegerOrZero(call.Arg(2)), NumberOf(call.Arg(3), DefaultOrbitMeters)),
             _ => throw MachoErrors.ThrowUserError($"{command} is not a movement order for fighters."),
         };
         var reply = await OrderAsync(session, code, target, range, inSpace, call.Cancellation);
@@ -818,7 +818,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
 
     private async ValueTask<PyValue> AbandonFighterAsync(ServiceCall call, ClientSession session, long characterId, long ownerId, long shipId)
     {
-        var id = IdOf(call.Arg(0));
+        var id = WireRead.IntegerOrZero(call.Arg(0));
         if (await SquadronInSpaceAsync(session, ownerId, id, call.Cancellation) is null)
         {
             throw MachoErrors.ThrowUserError(NotInSpaceText);
@@ -847,13 +847,13 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     {
         var (session, characterId, shipId) = Pilot(call);
         var ownerId = await FighterOwnerAsync(session, characterId, call.Cancellation);
-        var flag = (int)IdOf(call.Arg(1));
+        var flag = (int)WireRead.IntegerOrZero(call.Arg(1));
         if (flag is not (CharacterShips.CargoFlag or CharacterShips.FleetHangarFlag or CharacterShips.FighterBayFlag)
             && !FighterTubes.IsTube(flag))
         {
             return PyBool.False;
         }
-        var id = IdOf(call.Arg(0));
+        var id = WireRead.IntegerOrZero(call.Arg(0));
         if (_sim is null)
         {
             throw MachoErrors.ThrowUserError(NoSimulationText);
@@ -1690,21 +1690,10 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         new PyInt((int)FighterTubes.InventorySize(squadron.Singleton, squadron.Quantity)),
     ]);
 
-    private ItemRow RowOf(Item item)
-    {
-        var type = _statics.Type(item.TypeId);
-        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
-    }
+    private ItemRow RowOf(Item item) => ItemRows.Of(item, _statics);
 
     /// <summary>The ids a call names, as the drone orders read them (lists, tuples, sets), each once.</summary>
     private static IReadOnlyList<long> IdsOf(PyValue value) => SpaceDrones.IdsOf(value);
-
-    private static long IdOf(PyValue value) => value switch
-    {
-        PyInt integer => integer.Value,
-        PyLong integer => integer.Value,
-        _ => 0,
-    };
 
     private static double NumberOf(PyValue value, double fallback) => value switch
     {

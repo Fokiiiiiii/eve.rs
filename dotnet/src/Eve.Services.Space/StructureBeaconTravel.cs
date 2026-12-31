@@ -40,25 +40,25 @@ public sealed class StructureBeaconTravel
         if (call.Method is not ("CmdJumpToStructureBeacon" or "CmdBridgeToStructureBeacon" or "CmdGroupJumpToStructureBeacon"))
             return PyNone.Instance;
 
-        var structureId = Id(call.Arg(0));
-        var requestedSystem = Id(call.Arg(1));
+        var structureId = WireRead.Positive(call.Arg(0));
+        var requestedSystem = WireRead.Positive(call.Arg(1));
         if (structureId <= 0 || requestedSystem <= 0 ||
             await _beacon(structureId, call.Cancellation) is not { } beacon ||
             beacon.TypeId != PharoluxCynoBeaconType)
-            throw Notice("That cynosural beacon is no longer available.");
+            throw MachoErrors.Notice("That cynosural beacon is no longer available.");
         if (beacon.SolarSystemId != requestedSystem)
-            throw Notice("That cynosural beacon is not in the requested solar system.");
+            throw MachoErrors.Notice("That cynosural beacon is not in the requested solar system.");
         if (call.Session.CharacterId is not { } characterId ||
             (call.Session.GetInt("solarsystemid2") ?? call.Session.GetInt("solarsystemid")) is not { } here || here <= 0)
-            throw Notice("You must be in space to use a cynosural beacon.");
+            throw MachoErrors.Notice("You must be in space to use a cynosural beacon.");
         if (here == beacon.SolarSystemId)
-            throw Notice("You are already in that solar system.");
+            throw MachoErrors.Notice("You are already in that solar system.");
         if (!beacon.ServiceOnline)
-            throw Notice("That cynosural beacon service is offline.");
+            throw MachoErrors.Notice("That cynosural beacon service is offline.");
         if (await _jammed(beacon.SolarSystemId, call.Cancellation))
-            throw Notice("That solar system is cynosural jammed.");
+            throw MachoErrors.Notice("That solar system is cynosural jammed.");
         if (!await _hasService(characterId, structureId, Eve.Structures.StructureServiceIds.CynoBeacon, call.Cancellation))
-            throw Notice("You do not have access to use that cynosural beacon.");
+            throw MachoErrors.Notice("You do not have access to use that cynosural beacon.");
 
         return call.Method switch
         {
@@ -76,13 +76,4 @@ public sealed class StructureBeaconTravel
             _ => PyNone.Instance,
         };
     }
-
-    private static long Id(PyValue? value) => value switch
-    {
-        PyInt id when id.Value > 0 => id.Value,
-        PyLong id when id.Value > 0 => id.Value,
-        _ => 0,
-    };
-
-    private static Exception Notice(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
 }

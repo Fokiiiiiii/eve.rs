@@ -107,15 +107,15 @@ public sealed class PersistenceMailSendHostAdapter(
             {
                 foreach (var (key, row) in messages)
                 {
-                    if (row is not JsonObject sent || Number(sent["senderID"]) != request.SenderCharacterId ||
+                    if (row is not JsonObject sent || StoredJson.Integer(sent["senderID"]) != request.SenderCharacterId ||
                         Text(sent["contactCostRequestID"]) != requestId)
                         continue;
 
                     await FlushUntilVisibleAsync("mail", persisted =>
                         (persisted["messages"] as JsonObject)?[key] is JsonObject saved &&
-                        Number(saved["senderID"]) == request.SenderCharacterId &&
+                        StoredJson.Integer(saved["senderID"]) == request.SenderCharacterId &&
                         Text(saved["contactCostRequestID"]) == requestId, cancellationToken);
-                    return Number(sent["messageID"]);
+                    return StoredJson.Integer(sent["messageID"]);
                 }
             }
 
@@ -200,7 +200,7 @@ public sealed class PersistenceMailSendHostAdapter(
                     senderStatuses[Key(sourceId)] is not JsonObject sourceStatus)
                     continue;
                 var updated = (JsonObject)sourceStatus.DeepClone();
-                updated["statusMask"] = Number(sourceStatus["statusMask"]) | flag;
+                updated["statusMask"] = StoredJson.Integer(sourceStatus["statusMask"]) | flag;
                 statuses[(request.SenderCharacterId, sourceId)] = updated;
             }
 
@@ -231,7 +231,7 @@ public sealed class PersistenceMailSendHostAdapter(
                 {
                     var persistedMessages = persisted["messages"] as JsonObject;
                     if (persistedMessages?[messageKey] is not JsonObject savedMessage ||
-                        Number(savedMessage["senderID"]) != mailSenderId ||
+                        StoredJson.Integer(savedMessage["senderID"]) != mailSenderId ||
                         !string.Equals(Text(savedMessage["title"]), request.Title, StringComparison.Ordinal) ||
                         !string.Equals(Text(savedMessage["body"]), request.Body, StringComparison.Ordinal))
                         return false;
@@ -243,8 +243,8 @@ public sealed class PersistenceMailSendHostAdapter(
                             ? rows[Key(statusMessageId)] as JsonObject
                             : null;
                         if (actual is null ||
-                            Number(actual["statusMask"]) != Number(expected["statusMask"]) ||
-                            Number(actual["labelMask"]) != Number(expected["labelMask"]))
+                            StoredJson.Integer(actual["statusMask"]) != StoredJson.Integer(expected["statusMask"]) ||
+                            StoredJson.Integer(actual["labelMask"]) != StoredJson.Integer(expected["labelMask"]))
                             return false;
                     }
                     return true;
@@ -256,13 +256,13 @@ public sealed class PersistenceMailSendHostAdapter(
                     sendMailSentNotification?.Invoke(recipientId,
                         Eve.Services.Core.MailSentNotification.Build(
                             request, messageId, sentFiletime,
-                            isAutomatedMail ? MailStatusMasks.Automated : Number(recipientStatus["statusMask"])), session);
+                            isAutomatedMail ? MailStatusMasks.Automated : StoredJson.Integer(recipientStatus["statusMask"])), session);
             if (request.SaveSenderCopy && request.SenderCharacterId > 0 &&
                 !recipients.CharacterIds.Contains(request.SenderCharacterId) &&
                 statuses.TryGetValue((request.SenderCharacterId, messageId), out var senderStatus))
                 sendMailSentNotification?.Invoke(request.SenderCharacterId,
                     Eve.Services.Core.MailSentNotification.Build(
-                        request, messageId, sentFiletime, Number(senderStatus["statusMask"])), session);
+                        request, messageId, sentFiletime, StoredJson.Integer(senderStatus["statusMask"])), session);
 
             return messageId;
         }
@@ -362,9 +362,9 @@ public sealed class PersistenceMailSendHostAdapter(
             if (prior.Value is JsonObject existing)
             {
                 message = (JsonObject)existing.DeepClone();
-                messageId = Number(message["messageID"]);
-                sentFiletime = Number(message["sentDate"]);
-                if (messageId <= 0 || Number(message["senderID"]) != corporationId ||
+                messageId = StoredJson.Integer(message["messageID"]);
+                sentFiletime = StoredJson.Integer(message["sentDate"]);
+                if (messageId <= 0 || StoredJson.Integer(message["senderID"]) != corporationId ||
                     !string.Equals(Text(message["title"]), title, StringComparison.Ordinal) ||
                     !string.Equals(Text(message["body"]), body, StringComparison.Ordinal) ||
                     !LongArraysEqual(message["toCharacterIDs"] as JsonArray, recipients))
@@ -413,10 +413,10 @@ public sealed class PersistenceMailSendHostAdapter(
                     });
                     delivered.Add(recipientId);
                 }
-                else if ((Number(status["labelMask"]) & (1 | 4)) != (1 | 4))
+                else if ((StoredJson.Integer(status["labelMask"]) & (1 | 4)) != (1 | 4))
                 {
                     var updated = (JsonObject)status.DeepClone();
-                    updated["labelMask"] = Number(status["labelMask"]) | 1 | 4;
+                    updated["labelMask"] = StoredJson.Integer(status["labelMask"]) | 1 | 4;
                     RequireWrite("mail", $"/mailboxes/{Key(recipientId)}/statuses/{statusKey}", updated);
                 }
             }
@@ -426,7 +426,7 @@ public sealed class PersistenceMailSendHostAdapter(
                 var savedMessage = (persisted["messages"] as JsonObject)?[Key(messageId)] as JsonObject;
                 if (savedMessage is null ||
                     !string.Equals(Text(savedMessage["biomassOperationKey"]), operationKey, StringComparison.Ordinal) ||
-                    Number(savedMessage["senderID"]) != corporationId ||
+                    StoredJson.Integer(savedMessage["senderID"]) != corporationId ||
                     !string.Equals(Text(savedMessage["title"]), title, StringComparison.Ordinal) ||
                     !LongArraysEqual(savedMessage["toCharacterIDs"] as JsonArray, recipients))
                     return false;
@@ -434,7 +434,7 @@ public sealed class PersistenceMailSendHostAdapter(
                 return recipients.All(recipientId =>
                     (savedMailboxes?[Key(recipientId)] as JsonObject)?["statuses"] is JsonObject statuses &&
                     statuses[Key(messageId)] is JsonObject savedStatus &&
-                    (Number(savedStatus["labelMask"]) & (1 | 4)) == (1 | 4));
+                    (StoredJson.Integer(savedStatus["labelMask"]) & (1 | 4)) == (1 | 4));
             }, cancellationToken);
 
             var payload = MailSentNotification.Build(
@@ -477,9 +477,9 @@ public sealed class PersistenceMailSendHostAdapter(
             {
                 foreach (var (statusKey, _) in mailboxStatuses)
                     if (messages[statusKey] is JsonObject existing &&
-                        Number(existing["welcomeMailForCharacterID"]) == recipientCharacterId &&
-                        Number(existing["senderID"]) == senderId)
-                        return Number(existing["messageID"]);
+                        StoredJson.Integer(existing["welcomeMailForCharacterID"]) == recipientCharacterId &&
+                        StoredJson.Integer(existing["senderID"]) == senderId)
+                        return StoredJson.Integer(existing["messageID"]);
             }
 
             var messageId = ReserveMailId(mailState);
@@ -518,14 +518,14 @@ public sealed class PersistenceMailSendHostAdapter(
             await FlushUntilVisibleAsync("mail", persisted =>
                 persisted["messages"] is JsonObject persistedMessages &&
                 persistedMessages[messageKey] is JsonObject savedMessage &&
-                Number(savedMessage["senderID"]) == senderId &&
-                Number(savedMessage["welcomeMailForCharacterID"]) == recipientCharacterId &&
+                StoredJson.Integer(savedMessage["senderID"]) == senderId &&
+                StoredJson.Integer(savedMessage["welcomeMailForCharacterID"]) == recipientCharacterId &&
                 persisted["mailboxes"] is JsonObject persistedMailboxes &&
                 persistedMailboxes[Key(recipientCharacterId)] is JsonObject mailbox &&
                 mailbox["statuses"] is JsonObject savedStatuses &&
                 savedStatuses[messageKey] is JsonObject savedStatus &&
-                Number(savedStatus["statusMask"]) == 0 &&
-                Number(savedStatus["labelMask"]) == 1, cancellationToken);
+                StoredJson.Integer(savedStatus["statusMask"]) == 0 &&
+                StoredJson.Integer(savedStatus["labelMask"]) == 1, cancellationToken);
 
             sendServerMail?.Invoke(recipientCharacterId, MailSentNotification.Build(
                 new MailSendRequest(senderId, [recipientCharacterId], null, null, title, body, null, null, SaveSenderCopy: false),
@@ -656,9 +656,9 @@ public sealed class PersistenceMailSendHostAdapter(
             {
                 var saved = (persisted["boxes"] as JsonObject)?[recipientKey] is JsonObject box &&
                     box["byID"] is JsonObject rows ? rows[Key(notificationId)] as JsonObject : null;
-                return saved is not null && Number(saved["typeID"]) == typeId &&
-                    Number(saved["senderID"]) == senderId && Number(saved["receiverID"]) == recipientId &&
-                    Number(saved["groupID"]) == groupId;
+                return saved is not null && StoredJson.Integer(saved["typeID"]) == typeId &&
+                    StoredJson.Integer(saved["senderID"]) == senderId && StoredJson.Integer(saved["receiverID"]) == recipientId &&
+                    StoredJson.Integer(saved["groupID"]) == groupId;
             }, cancellationToken);
             sendNotification(recipientId,
             [
@@ -717,7 +717,7 @@ public sealed class PersistenceMailSendHostAdapter(
 
     private static long NextMailId(JsonObject mail) => NextStoredMailId(mail) is > 0 and var id ? id : NextExistingMailId(mail);
 
-    private static long NextStoredMailId(JsonObject mail) => Number((mail["_meta"] as JsonObject)?["nextMessageID"]);
+    private static long NextStoredMailId(JsonObject mail) => StoredJson.Integer((mail["_meta"] as JsonObject)?["nextMessageID"]);
 
     private static long NextExistingMailId(JsonObject mail)
     {
@@ -739,13 +739,9 @@ public sealed class PersistenceMailSendHostAdapter(
         return maximum;
     }
 
-    private static long Number(JsonNode? value) =>
-        long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out var result) ? result : 0;
-
     private static bool LongArraysEqual(JsonArray? values, IReadOnlyList<long> expected) =>
         values is not null && values.Count == expected.Count &&
-        values.Select(Number).SequenceEqual(expected);
+        values.Select(id => StoredJson.Integer(id)).SequenceEqual(expected);
 
     private static string Text(JsonNode? value) => value?.ToString() ?? "";
 

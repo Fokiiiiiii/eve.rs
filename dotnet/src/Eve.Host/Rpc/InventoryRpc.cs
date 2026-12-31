@@ -209,8 +209,7 @@ internal sealed partial class CharacterServicesComposition
                 || !await HostInventoryServiceFactory.HangarAccessOf(corporations)(characterId, ownerId, stationId, divisionFlag,
                     CorporationHangarOperation.Take, cancellationToken))
             {
-                throw MachoErrors.ThrowUserError("CrpAccessDenied",
-                    ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+                throw MachoErrors.CorporationAccessDenied();
             }
         }
 
@@ -258,12 +257,7 @@ internal sealed partial class CharacterServicesComposition
 
             await dogma.EnsureTypesAsync(
                 [shipPreparation.Ship.TypeId, .. shipPreparation.FittedModules.Select(change => change.After.TypeId)], cancellationToken);
-            ItemRow RowOf(Eve.Inventory.Item item)
-            {
-                var type = dogma.Type(item.TypeId);
-                return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                    item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
-            }
+            ItemRow RowOf(Eve.Inventory.Item item) => ItemRows.Of(item, dogma);
 
             if (shipPreparation.Created)
             {
@@ -351,8 +345,7 @@ internal sealed partial class CharacterServicesComposition
             if (corporationId <= 0 || destinationOwnerId != corporationId
                 || !await CanDepositIntoCorporationContainerAsync(characterId, corporationId, stationId, container, cancellationToken))
             {
-                throw MachoErrors.ThrowUserError("CrpAccessDenied",
-                    ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+                throw MachoErrors.CorporationAccessDenied();
             }
         }
 

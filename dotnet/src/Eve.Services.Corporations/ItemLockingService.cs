@@ -14,8 +14,8 @@ public sealed partial class ItemLockingService(CorporationStore corporations)
     [Method("GetItemsByLocation")]
     public async ValueTask<PyValue> GetItemsByLocation(ServiceCall call)
     {
-        var corporationId = SessionCorporationId(call.Session);
-        var locationId = Integral(call.Arg(0));
+        var corporationId = call.Session.CorporationId;
+        var locationId = WireRead.Integer(call.Arg(0));
         if (corporationId <= 0 || locationId is not > 0 || await IsNpcAsync(call, corporationId)) return new PyDict([]);
         if (!await MayReadLocksAsync(call, corporationId)) return new PyDict([]);
         var items = await corporations.LockedItemsAsync(corporationId, locationId, call.Cancellation);
@@ -29,7 +29,7 @@ public sealed partial class ItemLockingService(CorporationStore corporations)
     [Method("GetLockedItemLocations")]
     public async ValueTask<PyValue> GetLockedItemLocations(ServiceCall call)
     {
-        var corporationId = SessionCorporationId(call.Session);
+        var corporationId = call.Session.CorporationId;
         if (corporationId <= 0 || await IsNpcAsync(call, corporationId)) return InventoryWire.EmptySet();
         if (!await MayReadLocksAsync(call, corporationId)) return InventoryWire.EmptySet();
         var locations = await corporations.LockedItemLocationsAsync(corporationId, call.Cancellation);
@@ -81,17 +81,4 @@ public sealed partial class ItemLockingService(CorporationStore corporations)
         return (roles & (Eve.Corporations.CorporationRoles.Accountant |
                          Eve.Corporations.CorporationRoles.JuniorAccountant)) != 0;
     }
-
-    private static long SessionCorporationId(ClientSession session)
-    {
-        var id = session.GetInt("corporationID") ?? 0;
-        return id > 0 ? id : session.GetInt("corpid") ?? 0;
-    }
-
-    private static long? Integral(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
 }

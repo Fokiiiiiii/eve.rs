@@ -1,3 +1,4 @@
+using Eve.Services.Ships;
 using System.Net;
 using System.Net.Sockets;
 using Eve.Characters;
@@ -267,8 +268,7 @@ internal sealed partial class CharacterServicesComposition
             .. spaceSessions is null
                 ? new IService[] { new ShipFittingInfoOnlyService(new ShipService(null!, now, getShipFittingInfo: ShipFittingInfoOf)) }
                 : new IService[] { new ShipService(spaceSessions, now, spaceContainers, spaceDrones, getShipFittingInfo: ShipFittingInfoOf, ships: ships,
-                rowOf: item => new Eve.Services.ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity,
-                    dogma.Type(item.TypeId)?.GroupId ?? 0, dogma.Type(item.TypeId)?.CategoryId ?? 0),
+                rowOf: item => ItemRows.Of(item, dogma.Type(item.TypeId)),
                 shipConfigurations: new PgShipConfigurationStore(source,
                     string.IsNullOrEmpty(Environment.GetEnvironmentVariable("EVE_SPACE_SCHEMA")) ? PgSpaceItemStore.DefaultSchema : Environment.GetEnvironmentVariable("EVE_SPACE_SCHEMA")!),
                 shipDirts: new PgShipDirtStore(source,

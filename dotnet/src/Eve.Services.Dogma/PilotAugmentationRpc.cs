@@ -70,7 +70,7 @@ public sealed class PilotAugmentationRpc(
         session.SendNotification("OnJumpCloneCacheInvalidated", "clientID");
     }
 
-    private ItemRow RowOf(Eve.Inventory.Item item) => DogmaInfo.RowOf(item, statics.Type(item.TypeId));
+    private ItemRow RowOf(Eve.Inventory.Item item) => ItemRows.Of(item, statics.Type(item.TypeId));
 
     private static void Refuse(string? error)
     {

@@ -37,8 +37,7 @@ public sealed class EssCommands(ShipTypeNames names, DogmaStatic statics, Charac
         {
             var type = statics.Type(change.After.TypeId);
             ShipNotifications.SendItemChange(session, change,
-                item => new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity,
-                    type?.GroupId ?? 0, type?.CategoryId ?? 0));
+                item => ItemRows.Of(item, type));
         }
         return $"{hull.Value.Name} ({hull.Value.TypeId}), the first published hull in SDE type list 231, was added to your station hangar. Board it and use the normal ESS link interaction in range.";
     }

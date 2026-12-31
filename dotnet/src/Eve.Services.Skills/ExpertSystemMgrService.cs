@@ -1,3 +1,4 @@
+using Eve.Services.Ships;
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
@@ -20,13 +21,6 @@ public sealed partial class ExpertSystemMgrService(
 
     private const long JunkLocation = 6;
 
-    private static long? IdOf(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
-
     /// <summary><c>GetMyExpertSystems()</c>: the installed expert systems still in time, by type: the times they were installed and lapse (file times).</summary>
     [Method("GetMyExpertSystems")]
     public async ValueTask<PyValue> GetMyExpertSystems(ServiceCall call)
@@ -48,7 +42,7 @@ public sealed partial class ExpertSystemMgrService(
     [Method("ConsumeExpertSystem")]
     public async ValueTask<PyValue> ConsumeExpertSystem(ServiceCall call)
     {
-        if (call.Session.CharacterId is not { } characterId || IdOf(call.Arg(0)) is not { } itemId)
+        if (call.Session.CharacterId is not { } characterId || WireRead.Integer(call.Arg(0)) is not { } itemId)
         {
             return PyNone.Instance;
         }
@@ -60,7 +54,7 @@ public sealed partial class ExpertSystemMgrService(
     [Method("RemoveMyExpertSystem")]
     public async ValueTask<PyValue> RemoveMyExpertSystem(ServiceCall call)
     {
-        if (call.Session.CharacterId is { } characterId && IdOf(call.Arg(0)) is { } typeId)
+        if (call.Session.CharacterId is { } characterId && WireRead.Integer(call.Arg(0)) is { } typeId)
         {
             await RemoveAsync(call.Session, characterId, (int)typeId, call.Cancellation);
         }
@@ -76,15 +70,15 @@ public sealed partial class ExpertSystemMgrService(
         var item = await items.GetAsync(itemId, cancellationToken);
         if (item is null || item.OwnerId != characterId)
         {
-            throw Refusal("Expert System item was not found in your inventory.");
+            throw MachoErrors.Notice("Expert System item was not found in your inventory.");
         }
         await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         if (expertSystems.Catalog.Get(item.TypeId) is not { } type)
         {
-            throw Refusal("That item is not an Expert System.");
+            throw MachoErrors.Notice("That item is not an Expert System.");
         }
         if (!expertSystemsEnabled)
-            throw Refusal("Expert Systems are disabled in server config.");
+            throw MachoErrors.Notice("Expert Systems are disabled in server config.");
 
         var nowMs = expertSystems.NowMs;
         var trainedBefore = await skills.ForCharacterAsync(characterId, cancellationToken);
@@ -100,7 +94,7 @@ public sealed partial class ExpertSystemMgrService(
             grantsBefore = ExpertSystemRules.GrantsOf(expertSystems.Catalog, entries, nowMs);
             if (ExpertSystemRules.RefusalOf(expertSystems.Catalog, type, entries, nowMs) is { } refusal)
             {
-                throw Refusal(refusal);
+                throw MachoErrors.Notice(refusal);
             }
             added = !entries.Any(entry => entry.TypeId == type.TypeId && entry.ExpiresAtMs > nowMs);
             installed = ExpertSystemRules.InstalledEntry(type, entries, characterId, nowMs, itemId);
@@ -110,7 +104,7 @@ public sealed partial class ExpertSystemMgrService(
             if (locked is null || locked.OwnerId != characterId ||
                 await items.IsInCustodyAsync(connection, transaction, locked, cancellationToken))
             {
-                throw Refusal("Expert System item was not found in your inventory.");
+                throw MachoErrors.Notice("Expert System item was not found in your inventory.");
             }
             removedItem = locked.Singleton || locked.Quantity <= 1;
             if (removedItem)
@@ -227,8 +221,6 @@ public sealed partial class ExpertSystemMgrService(
                 new PyInt(entry.TypeId),
                 new PyList([new PyLong(Py.FileTimeFromUnixMs(entry.InstalledAtMs)), new PyLong(Py.FileTimeFromUnixMs(entry.ExpiresAtMs))])))]);
 
-    private static Exception Refusal(string message) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
-
     /// <summary>What the client is told of an item that changed: its row, and what differs from before (the place and the flag it left, the size it was).</summary>
     private void TellItemChange(ClientSession session, Item before, Item after)
     {
@@ -249,11 +241,7 @@ public sealed partial class ExpertSystemMgrService(
     }
 
     /// <summary>An item as the client's inventory rows show it.</summary>
-    private ItemRow RowOf(Item item)
-    {
-        var type = statics.Type(item.TypeId);
-        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
-    }
+    private ItemRow RowOf(Item item) => ItemRows.Of(item, statics);
 
     /// <summary>The character's expert system changes happen one after the other.</summary>
     private static async Task LockCharacterAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken)

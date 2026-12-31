@@ -113,7 +113,7 @@ public sealed class MercenaryDenService
         if (_world.Space.SecurityOfSystem(system) is not <= 0)
             throw MachoErrors.ThrowUserError("CantDeploySecurityLevelRestrictionTooHigh", ("typeID", new PyInt(typeId)), ("maxSecurityLevel", new PyReal(0)));
         if (await _world.Characters.GetAsync(character, cancellationToken) is not { } pilot || await _world.Space.PositionOfAsync(session, ship, cancellationToken) is not { } at)
-            throw OrbitalWorld.Refuse("Space is not available right now. Try again in a moment.");
+            throw MachoErrors.Notice("Space is not available right now. Try again in a moment.");
         var here = new[] { at.X, at.Y, at.Z };
 
         await _deploying.WaitAsync(cancellationToken);

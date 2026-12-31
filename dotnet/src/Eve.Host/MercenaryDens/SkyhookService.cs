@@ -115,21 +115,21 @@ public sealed partial class SkyhookService
         var (character, ship, system) = _world.Pilot(session);
         if (await _world.Characters.GetAsync(character, cancellationToken) is not { } pilot || await _world.Corporations.GetAsync(pilot.CorporationId, cancellationToken) is not { IsNpc: false } corporation
             || (corporation.CeoId != character && !await _world.Corporations.HasRoleAsync(character, corporation.Id, CorporationRoles.StationManager, cancellationToken)))
-            throw OrbitalWorld.Refuse("Only the CEO or a Station Manager of a player corporation can deploy an Orbital Skyhook.");
+            throw MachoErrors.Notice("Only the CEO or a Station Manager of a player corporation can deploy an Orbital Skyhook.");
         if (await _world.Space.PositionOfAsync(session, ship, cancellationToken) is not { } at)
-            throw OrbitalWorld.Refuse("Space is not available right now. Try again in a moment.");
+            throw MachoErrors.Notice("Space is not available right now. Try again in a moment.");
         var here = new[] { at.X, at.Y, at.Z };
         if ((await _sources.PlanetsOf(system, cancellationToken)).MinBy(body => OrbitalWorld.Distance(here, [body.X, body.Y, body.Z]) - body.Radius) is not { } planet)
-            throw OrbitalWorld.Refuse("There is no planet here to deploy an Orbital Skyhook at.");
+            throw MachoErrors.Notice("There is no planet here to deploy an Orbital Skyhook at.");
 
         await _sources.DeploymentGate.WaitAsync(cancellationToken);
         try
         {
             if (_store.All.Any(hook => hook.PlanetId == planet.PlanetId) || await _sources.IsPlanetTaken(planet.PlanetId, cancellationToken))
-                throw OrbitalWorld.Refuse("This planet already has an Orbital Skyhook.");
+                throw MachoErrors.Notice("This planet already has an Orbital Skyhook.");
             if (await _sources.OfficeOwnerOf(planet.PlanetId, cancellationToken) is { } owner && owner != corporation.Id
                 && await _world.Corporations.GetAsync(owner, cancellationToken) is { IsNpc: false })
-                throw OrbitalWorld.Refuse("Another corporation has a customs office at this planet.");
+                throw MachoErrors.Notice("Another corporation has a customs office at this planet.");
             var now = _world.Now;
             var type = await _world.TypeAsync(SkyhookRules.TypeId, cancellationToken);
             var workforce = await _sources.WorkforceOf(planet.PlanetId, cancellationToken);

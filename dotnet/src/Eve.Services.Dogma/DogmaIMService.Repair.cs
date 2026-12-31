@@ -15,7 +15,7 @@ public sealed partial class DogmaIMService
     [Method("InitiateModuleRepair")]
     public async ValueTask<PyValue> InitiateModuleRepair(ServiceCall call)
     {
-        var start = await StartRepairAsync(call, [IdOf(call.Arg(0)) ?? 0]);
+        var start = await StartRepairAsync(call, [WireRead.Integer(call.Arg(0)) ?? 0]);
         if (start is null)
         {
             return PyBool.False;
@@ -48,7 +48,7 @@ public sealed partial class DogmaIMService
     public async ValueTask<PyValue> StopModuleRepair(ServiceCall call)
     {
         if (BoundContextOf(call) is null || call.Session.CharacterId is not { } character || modules is null
-            || IdOf(call.Arg(0)) is not { } moduleId)
+            || WireRead.Integer(call.Arg(0)) is not { } moduleId)
         {
             return PyBool.False;
         }

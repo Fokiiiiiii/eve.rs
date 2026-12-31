@@ -16,7 +16,7 @@ internal static class StargateLockGateway
                     return Task.FromResult(new GatewayAnswer(400, "no active character", response, []));
                 var payload = new ProtoWriter();
                 foreach (var system in EmanationLocks.RestrictedSystems)
-                    payload.Message(1, Identifier(system));
+                    payload.Message(1, ProtoWriter.Identifier(system));
                 return Task.FromResult(new GatewayAnswer(200, "", response, payload.ToArray()));
             },
             [Prefix + "GetRequest"] = (request, _) =>
@@ -27,7 +27,7 @@ internal static class StargateLockGateway
                 if (activeLock(character) is not { } active)
                     return Task.FromResult(new GatewayAnswer(404, "no active gate lock", response, []));
                 var payload = new ProtoWriter();
-                payload.Message(1, Identifier(active.GateId));
+                payload.Message(1, ProtoWriter.Identifier(active.GateId));
                 payload.Message(2, Expiry(active));
                 return Task.FromResult(new GatewayAnswer(200, "", response, payload.ToArray()));
             },
@@ -36,18 +36,11 @@ internal static class StargateLockGateway
     public static void Publish(NoticeHub notices, long character, EmanationLocks.Lock gateLock, bool activated)
     {
         var payload = new ProtoWriter();
-        payload.Message(1, Identifier(gateLock.SolarSystemId));
-        payload.Message(2, Identifier(gateLock.GateId));
+        payload.Message(1, ProtoWriter.Identifier(gateLock.SolarSystemId));
+        payload.Message(2, ProtoWriter.Identifier(gateLock.GateId));
         if (activated)
             payload.Message(3, Expiry(gateLock));
         notices.Publish(Prefix + (activated ? "ActivatedNotice" : "DeactivatedNotice"), payload.ToArray(), character: character);
-    }
-
-    private static byte[] Identifier(long id)
-    {
-        var payload = new ProtoWriter();
-        payload.Uint(1, (ulong)id);
-        return payload.ToArray();
     }
 
     private static byte[] Expiry(EmanationLocks.Lock gateLock)

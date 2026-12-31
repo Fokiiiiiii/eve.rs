@@ -260,9 +260,7 @@ public sealed partial class AccountService(PgWalletStore wallets, Eve.Corporatio
                 }
                 catch (Eve.Corporations.CorporationError) { }
             }
-            throw MachoErrors.ThrowUserError(
-                "CrpAccessDenied",
-                ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/NoAccessToWalletDivision"))));
+            throw MachoErrors.CorporationAccessDenied("UI/Corporations/AccessRestrictions/NoAccessToWalletDivision");
         }
         if (call.Session.CharacterId is not { } id)
             return PyNone.Instance;
@@ -340,8 +338,7 @@ public sealed partial class AccountService(PgWalletStore wallets, Eve.Corporatio
         }
         catch (Eve.Corporations.CorporationError)
         {
-            throw MachoErrors.ThrowUserError("CrpAccessDenied",
-                ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/NoAccessToWalletDivision"))));
+            throw MachoErrors.CorporationAccessDenied("UI/Corporations/AccessRestrictions/NoAccessToWalletDivision");
         }
 
         var recipientCorporation = await corporationStore.GetAsync(recipientId, call.Cancellation);
@@ -362,8 +359,7 @@ public sealed partial class AccountService(PgWalletStore wallets, Eve.Corporatio
         }
         catch (Eve.Corporations.CorporationError)
         {
-            throw MachoErrors.ThrowUserError("CrpAccessDenied",
-                ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/NoAccessToWalletDivision"))));
+            throw MachoErrors.CorporationAccessDenied("UI/Corporations/AccessRestrictions/NoAccessToWalletDivision");
         }
         catch (InsufficientFundsException error)
         {
@@ -410,9 +406,7 @@ public sealed partial class AccountService(PgWalletStore wallets, Eve.Corporatio
             : 0m;
     }
 
-    private static Exception CorporationWalletAccessDenied() => MachoErrors.ThrowUserError(
-        "CrpAccessDenied",
-        ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/NoAccessToWalletDivision"))));
+    private static Exception CorporationWalletAccessDenied() => MachoErrors.CorporationAccessDenied("UI/Corporations/AccessRestrictions/NoAccessToWalletDivision");
 
     private static int WalletKey(PyValue value)
     {

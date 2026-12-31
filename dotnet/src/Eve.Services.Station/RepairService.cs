@@ -49,13 +49,13 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)
     {
         var parameters = call.Arg(0) switch { PyTuple t when t.Items.Count > 0 => t.Items[0], PyList l when l.Items.Count > 0 => l.Items[0], var other => other };
-        if (IdOf(parameters) is not { } facilityId || call.Session.DockedLocationId != facilityId)
-            throw Notify("The repair shop is available in the station or cored Upwell structure you are docked in.");
+        if (WireRead.Integer(parameters) is not { } facilityId || call.Session.DockedLocationId != facilityId)
+            throw MachoErrors.Notice("The repair shop is available in the station or cored Upwell structure you are docked in.");
         var station = stations.Get(facilityId);
         var structure = station is null && structures is not null ? await structures.GetAsync(facilityId, call.Cancellation).ConfigureAwait(false) : null;
         var isStructure = structure is not null && structure.Snapshot.CoreInstalled && structure.Snapshot.DestroyedMs == 0;
         if (!isStructure && station is null)
-            throw Notify("The repair shop is available in the station or cored Upwell structure you are docked in.");
+            throw MachoErrors.Notice("The repair shop is available in the station or cored Upwell structure you are docked in.");
         var oid = $"N={MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
         _bound[oid] = new RepairFacility(facilityId, isStructure, structure?.OwnerCorporationId ?? station!.OwnerId);
         var bound = new PySubStruct(new PySubStream(Py.Tuple(new PyStr(oid), new PyLong(Py.FileTimeFromUnixMs(nowUnixMs())))));
@@ -67,7 +67,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
                 result = await ((IService)this).CallAsync(new ServiceCall
                 {
                     Method = method,
-                    Args = [.. ArgsOf(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
+                    Args = [.. WireRead.Members(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
                     Kwargs = nested.Items.Count > 2 ? nested.Items[2] : PyNone.Instance,
                     Session = call.Session,
                     CallId = call.CallId,
@@ -122,7 +122,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
     {
         var facility = await BoundRepairFacilityAsync(call).ConfigureAwait(false);
         if (facility.IsStructure != isStructure)
-            throw Notify(isStructure ? "Repair is not available in this structure." : "Repair is not available in this station.");
+            throw MachoErrors.Notice(isStructure ? "Repair is not available in this structure." : "Repair is not available in this station.");
         var facilityId = facility.Id;
         var character = CharacterOf(call.Session);
         var payment = isStructure ? null : NumberOrNull(call.Arg(1));
@@ -167,7 +167,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         }
         catch (InvalidOperationException error) when (error.Message == "MODULE_PARTIAL_REPAIR")
         {
-            throw Notify("A fitted module is repaired in full, not in part.");
+            throw MachoErrors.Notice("A fitted module is repaired in full, not in part.");
         }
 
         var charged = RepairRules.Charge(steps);
@@ -237,19 +237,19 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
     private async Task<RepairFacility> BoundRepairFacilityAsync(ServiceCall call)
     {
         if (call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var facility) || call.Session.DockedLocationId != facility.Id)
-            throw Notify("The repair shop is not available from here.");
+            throw MachoErrors.Notice("The repair shop is not available from here.");
         if (facility.IsStructure)
         {
             var structure = structures is null ? null : await structures.GetAsync(facility.Id, call.Cancellation).ConfigureAwait(false);
             if (structure is null || !structure.Snapshot.CoreInstalled || structure.Snapshot.DestroyedMs != 0)
-                throw Notify("The repair shop is not available in this structure.");
+                throw MachoErrors.Notice("The repair shop is not available in this structure.");
             if (structureRepairAccess is null ||
                 !await structureRepairAccess(CharacterOf(call.Session), facility.Id, call.Cancellation).ConfigureAwait(false))
                 throw MachoErrors.ThrowUserError("StructureGenericSettingDenied", ("structureName", new PyStr(structure.Name)));
         }
         else if (stations.Get(facility.Id) is null)
         {
-            throw Notify("The repair shop is not available from here.");
+            throw MachoErrors.Notice("The repair shop is not available from here.");
         }
         return facility;
     }
@@ -354,18 +354,11 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
     private async Task NotifyItemAsync(ClientSession session, Item item, CancellationToken cancellationToken)
     {
         var type = await types.GetAsync(item.TypeId, cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"type {item.TypeId} is not in the static data");
-        var row = new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type.GroupId, type.CategoryId);
+        var row = ItemRows.Of(item, type);
         session.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(row), new PyDict([]), PyNone.Instance);
     }
 
     private static long CharacterOf(ClientSession session) => session.CharacterId ?? session.GetInt("charID") ?? session.GetInt("characterID") ?? 0;
-
-    private static long? IdOf(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
 
     private static double? NumberOrNull(PyValue value) => value switch
     {
@@ -387,25 +380,13 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
 
         var ids = new List<long>();
         var seen = new HashSet<long>();
-        foreach (var item in ArgsOf(value))
+        foreach (var item in WireRead.Members(value))
         {
-            if (IdOf(item) is not { } id || id <= 0)
+            if (WireRead.Integer(item) is not { } id || id <= 0)
                 throw MachoErrors.ThrowUserError("REPAIR_ITEM_ID_INVALID");
             if (seen.Add(id))
                 ids.Add(id);
         }
         return ids;
     }
-
-    private static IEnumerable<PyValue> ArgsOf(PyValue value) => value switch
-    {
-        PyList list => list.Items,
-        PyTuple tuple => tuple.Items,
-        PyObjectEx { Header: PyTuple { Items.Count: 2 } header } ex when header.Items[0] is PyToken { Value: "__builtin__.set" } && header.Items[1] is PyTuple { Items.Count: 1 } payload
-            => (payload.Items[0] is PyList first ? first.Items : []).Concat(ex.List),
-        _ => [],
-    };
-
-    private static MachoWrappedException Notify(string message) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
 }

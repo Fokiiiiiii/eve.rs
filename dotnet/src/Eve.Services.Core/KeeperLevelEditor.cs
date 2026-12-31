@@ -70,17 +70,17 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler, ICapture
     private async ValueTask<PyValue> SelectRoomAsync(ServiceCall call, bool play)
     {
         var editor = RequireEditor(call);
-        var dungeonId = Positive(call.Arg(0));
+        var dungeonId = WireRead.Positive(call.Arg(0));
         var requested = call.Kwarg("roomID") ?? call.Arg(1);
         var godmode = (call.Kwarg("godmode") ?? call.Arg(2)) switch
         {
             PyBool flag => flag.Value,
             PyInt { Value: 1 } or PyLong { Value: 1 } => true,
             PyNone or PyInt { Value: 0 } or PyLong { Value: 0 } => false,
-            _ => throw EditorError("Expected godmode to be a boolean."),
+            _ => throw MachoErrors.Notice("Expected godmode to be a boolean."),
         };
         if (play && (callbacks?.PlayEditorAsync is null || callbacks.StopEditorAsync is null))
-            throw EditorError("Dungeon play requires the space simulation.");
+            throw MachoErrors.Notice("Dungeon play requires the space simulation.");
         await editor.Gate.WaitAsync(call.Cancellation);
         try
         {
@@ -88,8 +88,8 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler, ICapture
             var revision = play && dungeonId == editor.DungeonId ? editor.Revision : null;
             var rooms = revision is not null ? editor.Rooms : catalog.RoomsByDungeonId.GetValueOrDefault(dungeonId);
             if (rooms is null || (requested is PyNone ? rooms.FirstOrDefault() :
-                rooms.FirstOrDefault(candidate => candidate.Id == Positive(requested))) is not { } room)
-                throw EditorError("No room belongs to that dungeon selection.");
+                rooms.FirstOrDefault(candidate => candidate.Id == WireRead.Positive(requested))) is not { } room)
+                throw MachoErrors.Notice("No room belongs to that dungeon selection.");
             RequireEditor(call);
             await StopAsync(editor, call.Cancellation, recover: play);
             if (play)
@@ -111,9 +111,9 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler, ICapture
     public PyValue GotoRoom(ServiceCall call)
     {
         var editor = RequireEditor(call);
-        var roomId = Positive(call.Arg(0));
+        var roomId = WireRead.Positive(call.Arg(0));
         editor.Room = editor.Rooms.FirstOrDefault(room => room.Id == roomId)
-            ?? throw EditorError("That room does not belong to this dungeon.");
+            ?? throw MachoErrors.Notice("That room does not belong to this dungeon.");
         editor.Selection = [];
         return PyNone.Instance;
     }
@@ -128,9 +128,9 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler, ICapture
             PyTuple tuple => tuple.Items,
             _ => null,
         };
-        if (ids is null || ids.Any(id => editor.Room?.ObjectIds?.Contains(Positive(id)) != true))
-            throw EditorError("Selection must contain installed objects from the current room.");
-        editor.Selection = ids.Select(Positive).Distinct().ToArray();
+        if (ids is null || ids.Any(id => editor.Room?.ObjectIds?.Contains(WireRead.Positive(id)) != true))
+            throw MachoErrors.Notice("Selection must contain installed objects from the current room.");
+        editor.Selection = ids.Select(WireRead.Positive).Distinct().ToArray();
         return PyNone.Instance;
     }
 
@@ -190,23 +190,23 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler, ICapture
             RequireEditor(call);
             var id = editor.DungeonId;
             if (id <= 0 || callbacks?.LoadDesignAsync is not { } load)
-                throw EditorError("Select a dungeon with revision storage first.");
-            long? revision = Positive(call.Arg(0));
+                throw MachoErrors.Notice("Select a dungeon with revision storage first.");
+            long? revision = WireRead.Positive(call.Arg(0));
             if (call.Method == "SaveRoom")
             {
                 if (callbacks.SaveDesignAsync is not { } save || call.Arg(0) is not PyStr { Value: var json })
-                    throw EditorError("SaveRoom requires a dungeon design as JSON.");
+                    throw MachoErrors.Notice("SaveRoom requires a dungeon design as JSON.");
                 revision = await save(id, json, editor.CharacterId, call.Cancellation);
             }
             else if (call.Method == "RestoreShipped" || call.Method == "LoadRevision" && call.Arg(0) is PyNone)
                 revision = null;
             else if (revision <= 0)
-                throw EditorError("Expected a positive revision number.");
+                throw MachoErrors.Notice("Expected a positive revision number.");
 
             if (call.Method is "PublishRevision" or "RestoreShipped")
             {
                 if (callbacks.PublishDesignAsync is not { } publish)
-                    throw EditorError("Publishing is unavailable.");
+                    throw MachoErrors.Notice("Publishing is unavailable.");
                 await publish(id, revision, call.Cancellation);
             }
 
@@ -225,7 +225,7 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler, ICapture
         }
         catch (Exception error) when (error is InvalidDataException or System.Text.Json.JsonException)
         {
-            throw EditorError(error.Message);
+            throw MachoErrors.Notice(error.Message);
         }
         finally { editor.Gate.Release(); }
     }
@@ -246,9 +246,6 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler, ICapture
             call.Session.CharacterId == editor.CharacterId && call.Session.UserId == editor.UserId &&
             GameMasterRoles.Has(call.Session, GameMasterRoles.Content))
             return editor;
-        throw EditorError("This dungeon editor binding is unavailable to this session.");
+        throw MachoErrors.Notice("This dungeon editor binding is unavailable to this session.");
     }
-
-    private static MachoWrappedException EditorError(string message) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
 }

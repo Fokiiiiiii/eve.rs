@@ -47,7 +47,7 @@ public sealed class StructureMoonAuthority
         "StartNewExtraction" => StartAsync(call),
         "FractureChunkWithStructure" => FractureAsync(call),
         "CancelExtraction" => CancelAsync(call),
-        _ => throw Refusal("Moon extraction is not available on this server."),
+        _ => throw MachoErrors.Notice("Moon extraction is not available on this server."),
     };
 
     /// <summary>Read calls are limited to the corporation's Station Manager or a pilot with moon service access at the controlled structure.</summary>
@@ -60,7 +60,7 @@ public sealed class StructureMoonAuthority
             if (corporationId == 0)
                 corporationId = sessionCorporationId;
             if (corporationId != sessionCorporationId || !HasStationManagerRole(call.Session))
-                throw Refusal("Station Manager role is required.");
+                throw MachoErrors.Notice("Station Manager role is required.");
             return;
         }
 
@@ -120,7 +120,7 @@ public sealed class StructureMoonAuthority
             case MoonExtractions.StartOutcome.DrillOffline:
                 throw DrillRequired();
             case MoonExtractions.StartOutcome.NoMoonResources:
-                throw Refusal("This structure has no moon to mine.");
+                throw MachoErrors.Notice("This structure has no moon to mine.");
         }
         await transaction.CommitAsync();
 
@@ -137,7 +137,7 @@ public sealed class StructureMoonAuthority
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation);
         await GateAsync(call, connection, transaction, structureId);
         if (await _moons.FractureAsync(connection, transaction, structureId, call.Cancellation, actorCharacterId: call.Session.CharacterId ?? 0) == MoonExtractions.FractureOutcome.NotReady)
-            throw Refusal("The moon chunk is not ready to fracture.");
+            throw MachoErrors.Notice("The moon chunk is not ready to fracture.");
         await transaction.CommitAsync();
         return PyNone.Instance;
     }
@@ -150,7 +150,7 @@ public sealed class StructureMoonAuthority
         var structure = await GateAsync(call, connection, transaction, structureId);
         var roles = call.Session.GetInt("corprole") ?? 0;
         if (call.Session.GetInt("corpid") != structure.OwnerCorporationId || (roles & (StationManagerRole | Eve.Corporations.CorporationRoles.Director)) == 0)
-            throw Refusal("Station Manager role is required.");
+            throw MachoErrors.Notice("Station Manager role is required.");
         await _moons.CancelAsync(connection, transaction, structureId, call.Cancellation, actorCharacterId: call.Session.CharacterId ?? 0);
         await transaction.CommitAsync();
         return PyNone.Instance;
@@ -163,10 +163,10 @@ public sealed class StructureMoonAuthority
         if (record is null || record.Snapshot.DestroyedMs > 0)
             throw StructureDefenseDenied();
         if (_rules.IsPochven(record.SolarSystemId))
-            throw Refusal("Moon mining is not available in Pochven.");
+            throw MachoErrors.Notice("Moon mining is not available in Pochven.");
         // EVE.js isControllingStructureSession: the session is docked in this structure and its ship is the structure (else a named notice)
         if (call.Session.GetInt("structureid") != structureId || call.Session.GetInt("shipid") != structureId)
-            throw Refusal("You must be controlling this structure.");
+            throw MachoErrors.Notice("You must be controlling this structure.");
         if (call.Session.CharacterId is not { } characterId || call.Session.SessionId <= 0)
             throw StructureDefenseDenied();
 
@@ -193,13 +193,10 @@ public sealed class StructureMoonAuthority
     private static Exception StructureDefenseDenied(string structureName = "this structure") =>
         MachoErrors.ThrowUserError("StructureDefenseDenied", ("structureName", new PyStr(structureName)));
 
-    private static Exception DrillRequired() => Refusal("An online Standup Moon Drill is required.");
+    private static Exception DrillRequired() => MachoErrors.Notice("An online Standup Moon Drill is required.");
 
     private static bool HasStationManagerRole(ClientSession session) =>
         (PositiveId(session.Get("corprole")) & StationManagerRole) != 0;
-
-    /// <summary>The refusal the client shows: a named notice (the client reports success on any reply).</summary>
-    public static Exception Refusal(string message) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
 
     private static long PositiveId(PyValue? value)
     {

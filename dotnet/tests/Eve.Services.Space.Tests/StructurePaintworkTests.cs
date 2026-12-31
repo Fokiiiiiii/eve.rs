@@ -139,6 +139,6 @@ public sealed class StructurePaintworkTests
         async Task<GatewayAnswer> Ask(string name, ProtoWriter payload, byte[]? correlation = null) =>
             await handlers[name + "Request"](new GatewayRequest(correlation ?? Guid.NewGuid().ToByteArray(bigEndian: true),
                 name + "Request", payload.ToArray(), character), CancellationToken.None);
-        static byte[] Id(long id) => SkillPlanWire.EncodeTypeId(id);
+        static byte[] Id(long id) => ProtoWriter.Identifier(id);
     }
 }

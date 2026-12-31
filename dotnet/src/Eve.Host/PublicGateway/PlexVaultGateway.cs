@@ -14,7 +14,7 @@ internal static class PlexVaultGateway
             {
                 var payload = new ProtoWriter();
                 foreach (var id in await wallets.ReadPlexLogIdsAsync(account, token))
-                    payload.Message(1, Identifier(id));
+                    payload.Message(1, ProtoWriter.Identifier(id));
                 return (200u, payload.ToArray());
             }),
             [TransactionApi + "GetLogRequest"] = ForAccount("GetLogResponse", async (account, request, token) =>
@@ -74,16 +74,9 @@ internal static class PlexVaultGateway
     internal static byte[] EncodeBalanceChanged(PlexVaultEntry entry)
     {
         var notice = new ProtoWriter();
-        notice.Message(1, Identifier(entry.Id));
+        notice.Message(1, ProtoWriter.Identifier(entry.Id));
         notice.Message(2, Attributes(entry));
         return notice.ToArray();
-    }
-
-    private static byte[] Identifier(long id)
-    {
-        var payload = new ProtoWriter();
-        payload.Uint(1, (ulong)id);
-        return payload.ToArray();
     }
 
     private static byte[] Attributes(PlexVaultEntry entry)

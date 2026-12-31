@@ -54,7 +54,7 @@ public sealed class PilotImplants(
 
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockPilotAsync(connection, transaction, characterId, cancellationToken);
+        await CharacterShips.LockAsync(connection, transaction, characterId, cancellationToken);
         if (await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken) is not { } locked || locked.OwnerId != characterId || locked.TypeId != item.TypeId)
         {
             return new Outcome("ITEM_NOT_OWNED", Training: rebased);
@@ -97,7 +97,7 @@ public sealed class PilotImplants(
 
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockPilotAsync(connection, transaction, characterId, cancellationToken);
+        await CharacterShips.LockAsync(connection, transaction, characterId, cancellationToken);
         if (await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken) is not { } locked || !IsWornBy(locked, characterId))
         {
             return new Outcome("IMPLANT_NOT_FOUND", Training: rebased);
@@ -201,12 +201,5 @@ public sealed class PilotImplants(
                 return false;
             item = parent;
         }
-    }
-
-    /// <summary>The implant changes of a pilot happen one after the other (the same lock as the ship's changes).</summary>
-    private static async Task LockPilotAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken)
-    {
-        await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction) { Parameters = { new() { Value = characterId } } };
-        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 }

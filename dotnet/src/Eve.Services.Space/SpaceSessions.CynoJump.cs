@@ -40,7 +40,7 @@ public sealed partial class SpaceSessions
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
             throw JumpRefused("NOT_IN_SPACE");
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDriveJumping, cancellationToken))
-            throw Notify("You cannot jump at this time.");
+            throw MachoErrors.Notice("You cannot jump at this time.");
         var policy = await MovementPolicyAsync(pilot, PolicyAction.GateJump, cancellationToken);
         if (!policy.Allowed)
             throw MovementRefused(policy, "jump");
@@ -123,12 +123,12 @@ public sealed partial class SpaceSessions
     {
         "TOO_FAR_FROM_STRUCTURE" when !shipcaster =>
             MachoErrors.ThrowUserError("NotCloseEnoughToJump", ("maxdist", new PyInt(StructureJumpRangeMeters))),
-        "TOO_FAR_FROM_STRUCTURE" => Notify("You are too far away from the jump bridge."),
-        "WARP_DISRUPTED_BY_BUBBLE" => Notify("You cannot use an Ansiblex while inside a warp disruption field."),
-        "JUMP_DISRUPTED" => Notify("You cannot use an Ansiblex while warp disrupted."),
-        "IN_WARP" => Notify("You cannot use an Ansiblex while in warp."),
-        "STRUCTURE_NOT_FOUND" => Notify("That jump bridge is no longer available."),
-        "WRONG_SOLAR_SYSTEM" => Notify("You are not in the same solar system as that jump bridge."),
+        "TOO_FAR_FROM_STRUCTURE" => MachoErrors.Notice("You are too far away from the jump bridge."),
+        "WARP_DISRUPTED_BY_BUBBLE" => MachoErrors.Notice("You cannot use an Ansiblex while inside a warp disruption field."),
+        "JUMP_DISRUPTED" => MachoErrors.Notice("You cannot use an Ansiblex while warp disrupted."),
+        "IN_WARP" => MachoErrors.Notice("You cannot use an Ansiblex while in warp."),
+        "STRUCTURE_NOT_FOUND" => MachoErrors.Notice("That jump bridge is no longer available."),
+        "WRONG_SOLAR_SYSTEM" => MachoErrors.Notice("You are not in the same solar system as that jump bridge."),
         _ => CynoDestinationRefusal(reason),
     };
 
@@ -156,7 +156,7 @@ public sealed partial class SpaceSessions
         }
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDriveJumping, cancellationToken))
         {
-            throw Notify("You cannot jump at this time.");
+            throw MachoErrors.Notice("You cannot jump at this time.");
         }
         CommandReply reply;
         try
@@ -195,7 +195,7 @@ public sealed partial class SpaceSessions
         }
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDriveJumping, cancellationToken))
         {
-            throw Notify("You cannot jump at this time.");
+            throw MachoErrors.Notice("You cannot jump at this time.");
         }
         var policy = await MovementPolicyAsync(pilot, PolicyAction.GateJump, cancellationToken);
         if (!policy.Allowed)
@@ -262,7 +262,7 @@ public sealed partial class SpaceSessions
         if (shipId > 0 && shipId != pilot.ShipId)
             throw JumpRefused("SHIP_ID_MISMATCH");
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDriveJumping, cancellationToken))
-            throw Notify("You cannot jump at this time.");
+            throw MachoErrors.Notice("You cannot jump at this time.");
 
         var group = _pilots.Values.Where(p => ReferenceEquals(p, pilot) || passengers.Contains(p.ShipId)).ToArray();
         foreach (var jumper in group) RequirePublicMoveSettled(jumper.Session);
@@ -364,8 +364,8 @@ public sealed partial class SpaceSessions
             if (result.Moved is not { } moved)
                 throw result.Refusal switch
                 {
-                    "JUMP_COOLDOWN" => Notify("Your jump drive is still cooling down."),
-                    "NOT_ENOUGH_FUEL" => Notify("Your ship does not have enough jump fuel."),
+                    "JUMP_COOLDOWN" => MachoErrors.Notice("Your jump drive is still cooling down."),
+                    "NOT_ENOUGH_FUEL" => MachoErrors.Notice("Your ship does not have enough jump fuel."),
                     _ => JumpRefused(result.Refusal),
                 };
 
@@ -398,13 +398,13 @@ public sealed partial class SpaceSessions
 
     private static MachoWrappedException BridgeRefusal(string? reason) => reason switch
     {
-        "NOT_ENOUGH_CAPACITOR" => Notify("Your ship does not have enough capacitor to open the jump bridge."),
-        "WARP_DISRUPTED_BY_BUBBLE" => Notify("Your ship cannot use a jump bridge inside a warp bubble."),
-        "BRIDGE_NOT_FOUND" => Notify("That fleet bridge is no longer available."),
-        "OUT_OF_BRIDGE_RANGE" => Notify("You are too far from the jump bridge."),
-        "ACTIVE_INDUSTRIAL_CORE" => Notify("Your ship cannot perform a conduit jump while an Industrial Core is active."),
-        "OUT_OF_CONDUIT_RANGE" => Notify("A ship in the group is too far from the conduit."),
-        "PASSENGER_NOT_IN_SPACE" => Notify("A ship in the group is not in space."),
+        "NOT_ENOUGH_CAPACITOR" => MachoErrors.Notice("Your ship does not have enough capacitor to open the jump bridge."),
+        "WARP_DISRUPTED_BY_BUBBLE" => MachoErrors.Notice("Your ship cannot use a jump bridge inside a warp bubble."),
+        "BRIDGE_NOT_FOUND" => MachoErrors.Notice("That fleet bridge is no longer available."),
+        "OUT_OF_BRIDGE_RANGE" => MachoErrors.Notice("You are too far from the jump bridge."),
+        "ACTIVE_INDUSTRIAL_CORE" => MachoErrors.Notice("Your ship cannot perform a conduit jump while an Industrial Core is active."),
+        "OUT_OF_CONDUIT_RANGE" => MachoErrors.Notice("A ship in the group is too far from the conduit."),
+        "PASSENGER_NOT_IN_SPACE" => MachoErrors.Notice("A ship in the group is not in space."),
         _ => CynoDestinationRefusal(reason),
     };
 
@@ -444,7 +444,7 @@ public sealed partial class SpaceSessions
         }
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDriveJumping, cancellationToken))
         {
-            throw Notify("You cannot jump at this time.");
+            throw MachoErrors.Notice("You cannot jump at this time.");
         }
         var policy = await MovementPolicyAsync(pilot, PolicyAction.GateJump, cancellationToken);
         if (!policy.Allowed)
@@ -482,7 +482,7 @@ public sealed partial class SpaceSessions
 
             if (reply.Reason == "NOT_ENOUGH_CAPACITOR")
             {
-                throw Notify("Your ship does not have enough capacitor to activate its jump drive.");
+                throw MachoErrors.Notice("Your ship does not have enough capacitor to activate its jump drive.");
             }
             throw CynoDestinationRefusal(reply.Reason);
         }

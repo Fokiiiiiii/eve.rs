@@ -187,8 +187,7 @@ public sealed class MutualWarInviteRuntimeState(
         var characterId = call.Session.CharacterId ?? 0;
         if (characterId <= 0 || ownerId <= 0 ||
             !await canManageWarAsync(characterId, ownerId, cancellationToken))
-            throw MachoErrors.ThrowUserError("CrpAccessDenied",
-                ("reason", new PyStr("UI/Corporations/AccessRestrictions/NotDirector")));
+            throw MachoErrors.CorporationAccessDenied("UI/Corporations/AccessRestrictions/NotDirector");
     }
 
     private static async Task LockPairAsync(

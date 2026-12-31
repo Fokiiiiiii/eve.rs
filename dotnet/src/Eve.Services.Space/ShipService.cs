@@ -37,7 +37,7 @@ public sealed partial class ShipService(
     [Method("GetDirtTimestamp")]
     public async ValueTask<PyValue> GetDirtTimestamp(ServiceCall call)
     {
-        if (shipDirts is not null && IdOf(call.Arg(0)) is { } shipId && shipId > 0
+        if (shipDirts is not null && WireRead.Integer(call.Arg(0)) is { } shipId && shipId > 0
             && await shipDirts.GetAsync(shipId, call.Cancellation) is { } stored)
             return new PyLong(stored);
         return new PyLong(CurrentFileTime());
@@ -51,7 +51,7 @@ public sealed partial class ShipService(
     {
         if (shipDirts is null)
             throw new InvalidOperationException("The ship dirt provider is missing.");
-        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0
+        if (!_binding.Owns(call) || WireRead.Integer(call.Arg(0)) is not { } shipId || shipId <= 0
             || call.Session.CharacterId is not { } characterId || characterId <= 0 || ships is null
             || await ships.ShipTypeOfAsync(characterId, shipId, call.Cancellation) is null)
             return new PyLong(0);
@@ -67,7 +67,7 @@ public sealed partial class ShipService(
     {
         if (shipConfigurations is null)
             throw ConfigurationUnavailable();
-        var shipId = IdOf(call.Arg(0)) ?? call.Session.GetInt("shipid");
+        var shipId = WireRead.Integer(call.Arg(0)) ?? call.Session.GetInt("shipid");
         if (shipId is not > 0)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("No active ship is available.")));
 
@@ -156,7 +156,7 @@ public sealed partial class ShipService(
         // The old hangar can finish loading after a move has changed the session location.
         var readsActiveShipDirt = place is > 0 && method == "GetDirtTimestamp"
             && nested is { Items: [_, PyTuple { Items: [var ship] }, ..] }
-            && IdOf(ship) is > 0 && IdOf(ship) == call.Session.GetInt("shipid");
+            && WireRead.Integer(ship) is > 0 && WireRead.Integer(ship) == call.Session.GetInt("shipid");
         if (!atRequestedPlace && !readsActiveShipDirt)
         {
             if (method is "Board" or "ActivateShip" or "BoardStoredShip" or "LeaveShip" or "Eject")
@@ -176,13 +176,6 @@ public sealed partial class ShipService(
             throw;
         }
     }
-
-    private static long? IdOf(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
 
     /// <summary>
     /// <c>AssembleShip(itemIDs, name=, subSystems=)</c>: packaged ships in the hangar or the active ship's cargo become
@@ -230,7 +223,7 @@ public sealed partial class ShipService(
     [Method("GetShipFittingInfo")]
     public async ValueTask<PyValue> GetShipFittingInfo(ServiceCall call)
     {
-        var fittingId = Math.Max(0, IdOf(call.Arg(0)) ?? 0);
+        var fittingId = Math.Max(0, WireRead.Integer(call.Arg(0)) ?? 0);
         var fitting = fittingId > 0 && getShipFittingInfo is not null
             ? await getShipFittingInfo(fittingId, call.Cancellation)
             : null;
@@ -257,7 +250,7 @@ public sealed partial class ShipService(
         {
             return None;
         }
-        var asked = (call.Arg(0) switch { PyTuple t => t.Items, PyList l => l.Items, _ => [] }).Select(IdOf).OfType<long>().ToList();
+        var asked = (call.Arg(0) switch { PyTuple t => t.Items, PyList l => l.Items, _ => [] }).Select(WireRead.Integer).OfType<long>().ToList();
         var (toCan, launched) = await containers.JettisonItemsAsync(call.Session, asked, call.Cancellation);
         return Py.Tuple(new PyTuple([.. toCan.Select(InventoryWire.Id)]), new PyTuple([.. launched.Select(InventoryWire.Id)]));
     }
@@ -275,8 +268,8 @@ public sealed partial class ShipService(
         }
         var asked = (call.Arg(0) switch { PyTuple t => t.Items, PyList l => l.Items, _ => [] })
             .Select(entry => entry switch { PyTuple t => t.Items, PyList l => l.Items, var other => [other] })
-            .Where(parts => parts.Count > 0 && IdOf(parts[0]) is > 0)
-            .Select(parts => new DroneRequest(IdOf(parts[0])!.Value, parts.Count > 1 && IdOf(parts[1]) is { } quantity ? (int)Math.Clamp(quantity, 1, int.MaxValue) : 1))
+            .Where(parts => parts.Count > 0 && WireRead.Integer(parts[0]) is > 0)
+            .Select(parts => new DroneRequest(WireRead.Integer(parts[0])!.Value, parts.Count > 1 && WireRead.Integer(parts[1]) is { } quantity ? (int)Math.Clamp(quantity, 1, int.MaxValue) : 1))
             .ToList();
         return await drones.LaunchAsync(call.Session, asked, call.Cancellation);
     }
@@ -305,8 +298,8 @@ public sealed partial class ShipService(
     [Method("LaunchFromContainer")]
     public async ValueTask<PyValue> LaunchFromContainer(ServiceCall call)
     {
-        if (containers is null || !_binding.Owns(call) || IdOf(call.Arg(0)) is not { } sourceId ||
-            IdOf(call.Arg(1)) is not { } itemId || sourceId <= 0 || itemId <= 0)
+        if (containers is null || !_binding.Owns(call) || WireRead.Integer(call.Arg(0)) is not { } sourceId ||
+            WireRead.Integer(call.Arg(1)) is not { } itemId || sourceId <= 0 || itemId <= 0)
             return None;
         await containers.LaunchFromContainerAsync(call.Session, sourceId, itemId, call.Cancellation);
         return None;
@@ -321,7 +314,7 @@ public sealed partial class ShipService(
     [Method("Scoop")]
     public async ValueTask<PyValue> Scoop(ServiceCall call)
     {
-        if (containers is null || !_binding.Owns(call) || IdOf(call.Arg(0)) is not { } itemId || itemId <= 0)
+        if (containers is null || !_binding.Owns(call) || WireRead.Integer(call.Arg(0)) is not { } itemId || itemId <= 0)
         {
             return None;
         }
@@ -350,7 +343,7 @@ public sealed partial class ShipService(
         if (containers is null || !_binding.Owns(call) || rowOf is null)
             return None;
         // An item id that is not a positive number is refused with the scoop notice, not answered with a silent success.
-        if (IdOf(call.Arg(0)) is not { } itemId || itemId <= 0)
+        if (WireRead.Integer(call.Arg(0)) is not { } itemId || itemId <= 0)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Unable to scoop this item.")));
         await containers.ScoopToHoldAsync(call.Session, itemId, destinationFlag, password, call.Cancellation);
         return None;
@@ -376,7 +369,7 @@ public sealed partial class ShipService(
     [Method("ScoopToSMA")]
     public async ValueTask<PyValue> ScoopToSMA(ServiceCall call)
     {
-        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0 || rowOf is null || call.Session.CharacterId is null)
+        if (!_binding.Owns(call) || WireRead.Integer(call.Arg(0)) is not { } shipId || shipId <= 0 || rowOf is null || call.Session.CharacterId is null)
             return None;
         var changed = containers is SpaceContainers spaceContainers
             ? await spaceContainers.ScoopToMaintenanceBayAsync(call.Session, shipId, call.Cancellation)
@@ -393,7 +386,7 @@ public sealed partial class ShipService(
     {
         if (!_binding.Owns(call))
             return None;
-        if (IdOf(call.Arg(0)) is not { } shipId || shipId <= 0)
+        if (WireRead.Integer(call.Arg(0)) is not { } shipId || shipId <= 0)
             throw MachoErrors.ThrowUserError("ShipNotInHangar");
         return await space.UndockAsync(call.Session, call.BoundObjectId, call.Cancellation, call.Arg(1).Equals(PyBool.True), shipId);
     }
@@ -402,7 +395,7 @@ public sealed partial class ShipService(
     [Method("Board")]
     public async ValueTask<PyValue> Board(ServiceCall call)
     {
-        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0)
+        if (!_binding.Owns(call) || WireRead.Integer(call.Arg(0)) is not { } shipId || shipId <= 0)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         var currentShipId = call.Session.GetInt("shipid");
         if (currentShipId is not > 0)
@@ -414,7 +407,7 @@ public sealed partial class ShipService(
     [Method("ActivateShip")]
     public ValueTask<PyValue> ActivateShip(ServiceCall call)
     {
-        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0)
+        if (!_binding.Owns(call) || WireRead.Integer(call.Arg(0)) is not { } shipId || shipId <= 0)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         if (space.IsInSpace(call.Session) || (call.Session.GetInt("stationid") ?? call.Session.GetInt("structureid")) is not > 0)
             throw MachoErrors.ThrowUserError("ShipNotInHangar");
@@ -426,7 +419,7 @@ public sealed partial class ShipService(
 
     [Method("StoreVessel")]
     public ValueTask<PyValue> StoreVessel(ServiceCall call) =>
-        _binding.Owns(call) && IdOf(call.Arg(0)) is { } destination && destination > 0 && containers is SpaceContainers spaceContainers
+        _binding.Owns(call) && WireRead.Integer(call.Arg(0)) is { } destination && destination > 0 && containers is SpaceContainers spaceContainers
             ? spaceContainers.StoreVesselAsync(call.Session, destination, call.Cancellation)
             : ValueTask.FromResult(None);
 
@@ -434,8 +427,8 @@ public sealed partial class ShipService(
     [Method("BoardStoredShip")]
     public async ValueTask<PyValue> BoardStoredShip(ServiceCall call)
     {
-        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } sourceId || sourceId <= 0
-            || IdOf(call.Arg(1)) is not { } shipId || shipId <= 0)
+        if (!_binding.Owns(call) || WireRead.Integer(call.Arg(0)) is not { } sourceId || sourceId <= 0
+            || WireRead.Integer(call.Arg(1)) is not { } shipId || shipId <= 0)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         if (!space.IsInSpace(call.Session))
             return call.Session.GetInt("shipid") is { } currentShipId
@@ -450,7 +443,7 @@ public sealed partial class ShipService(
     [Method("LeaveShip")]
     public async ValueTask<PyValue> LeaveShip(ServiceCall call)
     {
-        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0)
+        if (!_binding.Owns(call) || WireRead.Integer(call.Arg(0)) is not { } shipId || shipId <= 0)
             return None;
         return await space.LeaveShipAsync(call.Session, shipId, call.Cancellation);
     }
@@ -459,14 +452,14 @@ public sealed partial class ShipService(
     [Method("SelfDestruct")]
     public ValueTask<PyValue> SelfDestruct(ServiceCall call) =>
         _binding.Owns(call)
-            ? space.StartSelfDestructAsync(call.Session, IdOf(call.Arg(0)), call.Cancellation)
+            ? space.StartSelfDestructAsync(call.Session, WireRead.Integer(call.Arg(0)), call.Cancellation)
             : ValueTask.FromResult<PyValue>(None);
 
     /// <summary><c>AbortSelfDestruct(shipID)</c> cancels a pending ship self-destruct countdown.</summary>
     [Method("AbortSelfDestruct")]
     public ValueTask<PyValue> AbortSelfDestruct(ServiceCall call) =>
         _binding.Owns(call)
-            ? space.AbortSelfDestructAsync(call.Session, IdOf(call.Arg(0)), call.Cancellation)
+            ? space.AbortSelfDestructAsync(call.Session, WireRead.Integer(call.Arg(0)), call.Cancellation)
             : ValueTask.FromResult<PyValue>(None);
 
     /// <summary><c>SafeLogoff()</c> starts the space logoff countdown when all server-side conditions allow it.</summary>

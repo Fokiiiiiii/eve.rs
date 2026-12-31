@@ -121,7 +121,7 @@ public sealed partial class InfoGatheringMgrService(
         var totalRows = 0;
         foreach (var (eventType, rowsValue) in events.Entries)
         {
-            if (PositiveId(eventType) <= 0 || rowsValue is not PyList rows || rows.Items.Count > MaximumRowsPerType)
+            if (WireRead.Positive(eventType) <= 0 || rowsValue is not PyList rows || rows.Items.Count > MaximumRowsPerType)
                 throw MachoErrors.ThrowUserError("INFO_GATHERING_EVENTS_INVALID");
             totalRows = checked(totalRows + rows.Items.Count);
             if (totalRows > MaximumTotalRows)
@@ -134,13 +134,6 @@ public sealed partial class InfoGatheringMgrService(
             }
         }
     }
-
-    private static long PositiveId(PyValue value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
 
     private static bool IsBoundedScalar(PyValue value) => value switch
     {

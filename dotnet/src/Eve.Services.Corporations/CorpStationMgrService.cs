@@ -44,9 +44,9 @@ public sealed partial class CorpStationMgrService(
     {
         var parameters = call.Arg(0) switch { PyTuple t when t.Items.Count > 0 => t.Items[0], PyList l when l.Items.Count > 0 => l.Items[0], var other => other };
         var currentStationId = call.Session.GetInt("stationid") ?? 0;
-        if (Integral(parameters) is not { } stationId || stationId <= 0 || stationId != currentStationId ||
+        if (WireRead.Integer(parameters) is not { } stationId || stationId <= 0 || stationId != currentStationId ||
             readStation(stationId) is null)
-            throw Notify("Corporation services are available only in the current NPC station.");
+            throw MachoErrors.Notice("Corporation services are available only in the current NPC station.");
         var oid = $"N={MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
         _bound[oid] = new BoundStation(stationId, call.Session);
         var bound = new PySubStruct(new PySubStream(Py.Tuple(new PyStr(oid), new PyLong(Py.FileTimeFromUnixMs(now())))));
@@ -76,17 +76,17 @@ public sealed partial class CorpStationMgrService(
     {
         var place = BoundPlace(call);
         var rules = await readStandingRules(place.OwnerId, call.Cancellation);
-        if (Integral(call.Arg(0)) is not { } serviceId || !rules.TryGetValue(serviceId, out var minimum) || minimum == 0)
+        if (WireRead.Integer(call.Arg(0)) is not { } serviceId || !rules.TryGetValue(serviceId, out var minimum) || minimum == 0)
             return PyNone.Instance;
 
         var characterId = call.Session.CharacterId ?? 0;
-        var suppliedCharacterId = Integral(call.Arg(1));
+        var suppliedCharacterId = WireRead.Integer(call.Arg(1));
         if (characterId <= 0)
-            throw Notify("An active pilot is required to check station service standing.");
+            throw MachoErrors.Notice("An active pilot is required to check station service standing.");
         if (suppliedCharacterId is > 0 && suppliedCharacterId != characterId)
-            throw Notify("Only the active pilot's standings can be checked.");
+            throw MachoErrors.Notice("Only the active pilot's standings can be checked.");
         if (await readStanding(characterId, place.OwnerId, call.Cancellation) < minimum)
-            throw Notify("Your standings are too low to access this service.");
+            throw MachoErrors.Notice("Your standings are too low to access this service.");
         return PyNone.Instance;
     }
 
@@ -99,10 +99,10 @@ public sealed partial class CorpStationMgrService(
     {
         var stationId = call.Session.GetInt("stationid") ?? 0;
         var place = stationId > 0 ? readStation(stationId) : null;
-        if (place is null || (Integral(call.Arg(0)) is { } requested && requested != stationId))
-            throw Notify("Corporation headquarters can only be moved to your current NPC station.");
+        if (place is null || (WireRead.Integer(call.Arg(0)) is { } requested && requested != stationId))
+            throw MachoErrors.Notice("Corporation headquarters can only be moved to your current NPC station.");
         var actor = call.Session.CharacterId ?? throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", new PyStr("not signed in")));
-        var corporationId = SessionCorporationId(call.Session);
+        var corporationId = call.Session.CorporationId;
         await RequireDirectorAsync(actor, corporationId, stationId, call.Cancellation);
 
         var previous = await corporations.MoveHeadquartersAsync(corporationId, place.StationId, place.SolarSystemId, call.Cancellation);
@@ -126,33 +126,18 @@ public sealed partial class CorpStationMgrService(
         var titles = await corporations.TitlesAsync(corporationId, token);
         var director = (CorporationRoles.Session(corporation, member, stationId, titles).AtAll & CorporationRoles.Director) != 0;
         if (!ceo && !director)
-            throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/NotDirector"))));
+            throw MachoErrors.CorporationAccessDenied("UI/Corporations/AccessRestrictions/NotDirector");
     }
 
     private CorporationStationPlace BoundPlace(ServiceCall call)
     {
         if (call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var bound) ||
             !ReferenceEquals(bound.Owner, call.Session) || readStation(bound.StationId) is not { } place)
-            throw Notify("Corporation services are not available from here.");
+            throw MachoErrors.Notice("Corporation services are not available from here.");
         return place;
     }
 
-    private static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
-
-    private static long SessionCorporationId(ClientSession session)
-    {
-        var id = session.GetInt("corporationID") ?? 0;
-        return id > 0 ? id : session.GetInt("corpid") ?? 0;
-    }
-
     private sealed record BoundStation(long StationId, ClientSession Owner);
-
-    private static long? Integral(PyValue? value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
 
     private static IReadOnlyList<PyValue> ArgsOf(PyValue value) => value switch
     {

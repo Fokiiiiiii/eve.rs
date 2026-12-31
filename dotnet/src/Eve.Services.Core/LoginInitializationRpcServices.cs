@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
@@ -44,25 +45,18 @@ public static class LoginInitializationGameStoreProjection
 
     public static long CharacterId(ServiceCall call)
     {
-        var direct = PositiveId(call.Arg(0));
+        var direct = WireRead.Positive(call.Arg(0));
         return direct > 0
             ? direct
             : call.Session.GetInt("charid") ?? call.Session.GetInt("characterID") ?? call.Session.CharacterId ?? 0;
     }
-
-    public static long PositiveId(PyValue? value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
 
     internal static PyValue ToPyValue(JsonNode? node, bool timestamps = false)
     {
         if (node is null) return PyNone.Instance;
         if (node is JsonObject obj)
         {
-            var kind = Text(obj["type"]);
+            var kind = StoredJson.Text(obj["type"]);
             if (obj["items"] is JsonArray items && kind == "tuple")
                 return new PyTuple([.. items.Select(item => ToPyValue(item, timestamps))]);
             if (obj["items"] is JsonArray listItems && kind == "list")
@@ -93,7 +87,7 @@ public static class LoginInitializationGameStoreProjection
     {
         if (node is JsonObject obj)
         {
-            if (Text(obj["type"]) == "dict" && obj["entries"] is JsonArray entries)
+            if (StoredJson.Text(obj["type"]) == "dict" && obj["entries"] is JsonArray entries)
                 return ReadEntryArray(entries, timestamps, canonicalNumericKeys);
             return new PyDict([.. obj.Select(pair => new KeyValuePair<PyValue, PyValue>(
                 DictionaryKey(pair.Key, canonicalNumericKeys), ToPyValue(pair.Value, timestamps)))]);
@@ -122,9 +116,6 @@ public static class LoginInitializationGameStoreProjection
         (!canonicalNumericKeys || string.Equals(key, integer.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
             ? new PyInt(integer)
             : new PyStr(key);
-
-    private static string Text(JsonNode? node) =>
-        node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
 }
 
 public sealed class AchievementTrackerMgrService(
@@ -357,8 +348,8 @@ public sealed class OperationsManagerService(
                 return await TutorialStateAsync(call);
             case "get_mission_avoidance_systems":
                 return new PyList([]);
-            case "get_category_state" when Positive(call.Arg(0)) == 2122:
-            case "is_category_complete" when Positive(call.Arg(0)) == 2122:
+            case "get_category_state" when WireRead.Positive(call.Arg(0)) == 2122:
+            case "is_category_complete" when WireRead.Positive(call.Arg(0)) == 2122:
                 return await TutorialStateAsync(call);
             case "get_category_state":
                 return new PyInt(20);
@@ -396,7 +387,7 @@ public sealed class OperationsManagerService(
         // Only is_main_tutorial_finished takes a character ID. Category queries pass a category ID.
         var characterId = call.Session.CharacterId.GetValueOrDefault();
         if (call.Method == "is_main_tutorial_finished" && characterId == 0)
-            characterId = Positive(call.Arg(0));
+            characterId = WireRead.Positive(call.Arg(0));
         var state = characterId > 0 && readTutorialState is not null
             ? await readTutorialState(characterId, call.Cancellation)
             : null;
@@ -414,13 +405,6 @@ public sealed class OperationsManagerService(
             _ => PyNone.Instance,
         };
     }
-
-    private static long Positive(PyValue? value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
 }
 
 public sealed class MissionTrackerMgrService(
@@ -459,7 +443,7 @@ public sealed class MissionTrackerMgrService(
         readAllMissionObjectives is null
             ? new PyList([])
             : AsList(await readAllMissionObjectives(
-                Positive(call.Session.Get("charid")), Positive(call.Arg(0)), call.Session, call.Cancellation));
+                WireRead.Positive(call.Session.Get("charid")), WireRead.Positive(call.Arg(0)), call.Session, call.Cancellation));
 
     private async ValueTask<PyValue> IsInActiveDungeonAsync(ServiceCall call)
     {
@@ -476,7 +460,7 @@ public sealed class MissionTrackerMgrService(
 
     private async ValueTask<PyValue> UpdateAllMissionsAsync(ServiceCall call)
     {
-        var characterId = Positive(call.Session.Get("charid"));
+        var characterId = WireRead.Positive(call.Session.Get("charid"));
         var updates = new List<PyValue>();
         foreach (var agentId in AgentIds(call.Arg(0)))
         {
@@ -494,7 +478,7 @@ public sealed class MissionTrackerMgrService(
     private async ValueTask<PyValue> GetMissionInfoItemsAsync(ServiceCall call)
     {
         var info = await ReadMissionInfoItemsAsync(
-            Positive(call.Session.Get("charid")), Positive(call.Arg(0)), call.Session, call.Cancellation);
+            WireRead.Positive(call.Session.Get("charid")), WireRead.Positive(call.Arg(0)), call.Session, call.Cancellation);
         return AsList(info);
     }
 
@@ -536,17 +520,10 @@ public sealed class MissionTrackerMgrService(
         };
         foreach (var entry in source)
         {
-            var id = Positive(entry);
+            var id = WireRead.Positive(entry);
             if (id > 0 && seen.Add(id)) yield return id;
         }
     }
-
-    private static long Positive(PyValue? value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
 
     private static KeyValuePair<PyValue, PyValue> Entry(string key, PyValue value) =>
         new(new PyStr(key), value);
@@ -591,7 +568,7 @@ public static class MissionTrackerGameStoreProjection
         JsonObject? dungeonRuntimeState = null)
     {
         var record = MissionRecord(characterMissionState, agentId);
-        if (record is null || !string.Equals(Text(record["runtimeStatus"]), "accepted", StringComparison.OrdinalIgnoreCase))
+        if (record is null || !string.Equals(StoredJson.Text(record["runtimeStatus"]), "accepted", StringComparison.OrdinalIgnoreCase))
             return new PyList([]);
 
         var dungeonInstanceId = Positive(record["dungeonInstanceID"]);
@@ -610,7 +587,7 @@ public static class MissionTrackerGameStoreProjection
 
         var missionId = Positive(record["agentID"]) is > 0 and var savedAgentId ? savedAgentId : agentId;
         var complete = List("AllObjectivesComplete", new PyInt(missionId));
-        var mode = Text(record["objectiveMode"]).Trim().ToLowerInvariant();
+        var mode = StoredJson.Text(record["objectiveMode"]).Trim().ToLowerInvariant();
         var cargo = record["cargo"] as JsonObject;
         var typeId = Positive(cargo?["typeID"]) is > 0 and var savedTypeId ? savedTypeId : PlaceholderCargoTypeId;
         var quantity = Positive(cargo?["quantity"]) is > 0 and var savedQuantity ? savedQuantity : 1;
@@ -697,7 +674,7 @@ public static class MissionTrackerGameStoreProjection
             : null;
         if (instance is not null)
         {
-            var lifecycle = Text(instance["lifecycleState"] ?? instance["state"]).ToLowerInvariant();
+            var lifecycle = StoredJson.Text(instance["lifecycleState"] ?? instance["state"]).ToLowerInvariant();
             if (lifecycle.Length > 0 && lifecycle is not ("active" or "seeded" or "paused")) return false;
             var instanceSystemId = Positive(instance["solarSystemID"] ?? instance["systemID"]);
             if (instanceSystemId > 0 && instanceSystemId != currentSystemId) return false;
@@ -765,9 +742,6 @@ public static class MissionTrackerGameStoreProjection
 
     private static bool Boolean(JsonNode? node) =>
         node is JsonValue scalar && scalar.TryGetValue<bool>(out var value) && value;
-
-    private static string Text(JsonNode? node) =>
-        node is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : "";
 }
 
 public sealed class AbyssalMgrService : IService
@@ -819,20 +793,13 @@ public sealed class AbyssalMgrService : IService
 
         for (var index = 0; index < call.Args.Count; index++)
         {
-            if (call.Arg(index) is not (PyInt or PyLong) || PositiveId(call.Arg(index)) <= 0)
+            if (call.Arg(index) is not (PyInt or PyLong) || WireRead.Positive(call.Arg(index)) <= 0)
                 throw MachoErrors.ThrowUserError("ABYSSAL_ARGUMENTS_INVALID");
         }
 
-        if (call.Method == "AbyssalEntranceDeployment" && PositiveId(call.Arg(1)) is not (1 or 2 or 3))
+        if (call.Method == "AbyssalEntranceDeployment" && WireRead.Positive(call.Arg(1)) is not (1 or 2 or 3))
             throw MachoErrors.ThrowUserError("ABYSSAL_ARGUMENTS_INVALID");
     }
-
-    private static long PositiveId(PyValue value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
 }
 
 public sealed class VoidSpaceMgrService(

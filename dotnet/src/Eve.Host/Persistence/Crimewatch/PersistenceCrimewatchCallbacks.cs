@@ -131,10 +131,10 @@ public sealed class PersistenceCrimewatchCallbacks(
             if (blocked)
                 throw MachoErrors.ThrowUserError("DuelChallengeFailBlockedByTarget", ("targetCharID", OwnerName(targetCharacterId)));
             foreach (var row in root.Select(entry => entry.Value).OfType<JsonObject>().Where(row =>
-                         Text(row["kind"]) == "duelChallenge" && Number(row["expiresAtMs"]) > issuedAt))
+                         StoredJson.Text(row["kind"]) == "duelChallenge" && StoredJson.Integer(row["expiresAtMs"]) > issuedAt))
             {
-                var outstanding = Number(row["targetCharacterID"]);
-                var from = Number(row["challengerCharacterID"]);
+                var outstanding = StoredJson.Integer(row["targetCharacterID"]);
+                var from = StoredJson.Integer(row["challengerCharacterID"]);
                 if (sessions.Of(outstanding) is null || sessions.Of(from) is null)
                     continue;
                 if (from == challengerCharacterId)
@@ -177,12 +177,12 @@ public sealed class PersistenceCrimewatchCallbacks(
         var result = new List<Eve.Services.Crimewatch.LimitedEngagement>();
         foreach (var (_, value) in root)
         {
-            if (value is not JsonObject row || Text(row["kind"]) != "limitedEngagement")
+            if (value is not JsonObject row || StoredJson.Text(row["kind"]) != "limitedEngagement")
                 continue;
 
-            var first = Number(row["firstCharacterID"]);
-            var second = Number(row["secondCharacterID"]);
-            var expiresAt = Number((row["engagement"] as JsonObject)?["expiresAtMs"]);
+            var first = StoredJson.Integer(row["firstCharacterID"]);
+            var second = StoredJson.Integer(row["secondCharacterID"]);
+            var expiresAt = StoredJson.Integer((row["engagement"] as JsonObject)?["expiresAtMs"]);
             if (expiresAt <= nowUnixMs ||
                 characterId is { } character && first != character && second != character)
                 continue;
@@ -232,8 +232,8 @@ public sealed class PersistenceCrimewatchCallbacks(
         {
             var key = EngagementKey(first, second);
             if (root[key] is not JsonObject row ||
-                Text(row["kind"]) != "limitedEngagement" ||
-                Number((row["engagement"] as JsonObject)?["expiresAtMs"]) != expectedExpiresAtUnixMs ||
+                StoredJson.Text(row["kind"]) != "limitedEngagement" ||
+                StoredJson.Integer((row["engagement"] as JsonObject)?["expiresAtMs"]) != expectedExpiresAtUnixMs ||
                 expectedExpiresAtUnixMs > nowUnixMs)
                 return (false, false);
 
@@ -263,10 +263,10 @@ public sealed class PersistenceCrimewatchCallbacks(
         {
             var key = ChallengeKey(challengerCharacterId, responderCharacterId);
             if (root[key] is not JsonObject challenge ||
-                Text(challenge["kind"]) != "duelChallenge" ||
-                Number(challenge["challengerCharacterID"]) != challengerCharacterId ||
-                Number(challenge["targetCharacterID"]) != responderCharacterId ||
-                Number(challenge["expiresAtFileTime"]) != challengeExpiresAtFileTime)
+                StoredJson.Text(challenge["kind"]) != "duelChallenge" ||
+                StoredJson.Integer(challenge["challengerCharacterID"]) != challengerCharacterId ||
+                StoredJson.Integer(challenge["targetCharacterID"]) != responderCharacterId ||
+                StoredJson.Integer(challenge["expiresAtFileTime"]) != challengeExpiresAtFileTime)
                 return (false, false);
 
             root.Remove(key);
@@ -330,8 +330,8 @@ public sealed class PersistenceCrimewatchCallbacks(
             Math.Min(firstCharacterId, secondCharacterId),
             Math.Max(firstCharacterId, secondCharacterId));
         return root[key] is JsonObject row &&
-            Text(row["kind"]) == "limitedEngagement" &&
-            Number((row["engagement"] as JsonObject)?["expiresAtMs"]) > now;
+            StoredJson.Text(row["kind"]) == "limitedEngagement" &&
+            StoredJson.Integer((row["engagement"] as JsonObject)?["expiresAtMs"]) > now;
     }
 
     private static JsonObject EngagementRow(long first, long second, long expiresAtUnixMs) => new()
@@ -345,13 +345,6 @@ public sealed class PersistenceCrimewatchCallbacks(
 
     private static string EngagementKey(long first, long second) => $"le:{first}:{second}";
     private static string ChallengeKey(long challenger, long target) => $"duel:{challenger}:{target}";
-
-    private static long Number(JsonNode? value) =>
-        long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : 0;
-
-    private static string Text(JsonNode? value) =>
-        value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : string.Empty;
 
     private static System.Text.Json.JsonElement? Attribute(System.Text.Json.JsonElement? attrs, string name)
     {

@@ -346,7 +346,7 @@ public sealed partial class FighterMgrService
     /// <summary>The per-id answer of a call without a provider: each id the call names is refused with the same user error.</summary>
     private static ValueTask<PyValue> UnavailableForEachId(ServiceCall call) => ValueTask.FromResult<PyValue>(new PyDict(
         RequestedIds(call.Arg(0)).Select(id => new KeyValuePair<PyValue, PyValue>(
-            FighterId(id),
+            InventoryWire.Id(id),
             MachoErrors.UserErrorPayload(UnavailableText)))
         .ToArray()));
 
@@ -369,10 +369,6 @@ public sealed partial class FighterMgrService
             .Distinct()
             .ToArray();
     }
-
-    private static PyValue FighterId(long id) => id <= int.MaxValue
-        ? new PyInt((int)id)
-        : new PyLong(id);
 }
 
 [Service("shipKillCounter")]

@@ -25,23 +25,8 @@ internal sealed class DisruptiveLanceEffect : ShipEffect
         {
             return "ACTIVE_SIEGE_MODULE_REQUIRED";
         }
-        if (module.Aim is not { Count: 3 } aim || DoomsdayStrike.Unit(aim) is null)
-        {
-            return "TARGET_POINT_REQUIRED";
-        }
-        if (module.Value(DoomsdayAoeShape, 0) != 1)
-        {
-            return "SUPERWEAPON_DISRUPTIVE_LANCE_NOT_IMPLEMENTED";
-        }
-        return DoomsdayStrike.Of(module, aim) is { IsValid: true } ? null : "SUPERWEAPON_DISRUPTIVE_LANCE_DATA_MISSING";
+        return DoomsdayStrike.Refusal(module, 1, "DISRUPTIVE_LANCE");
     }
 
-    protected override SimEffect Build(ModuleEffectContext module)
-    {
-        var (duration, capacitor, durationAttribute) = module.Cycle();
-        SimChange[] told = [new(module.ModuleId, CapacitorNeed, capacitor), new(module.ModuleId, durationAttribute, Three(duration))];
-        return new SimEffect(
-            module.ModuleId, module.Module.TypeId, module.Effect.Id, module.Effect.Guid, duration, capacitor, Math.Max(1, module.Repeat), 0, null, null, told, told, null,
-            DoomsdayStrike.Of(module, module.Aim!, beacon: true));
-    }
+    protected override SimEffect Build(ModuleEffectContext module) => DoomsdayStrike.Effect(module);
 }

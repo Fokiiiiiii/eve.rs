@@ -66,7 +66,7 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
     {
         var owner = OwnerOf(call, scope);
         await MutateAccessAsync(call, owner, scope);
-        var fittingId = IdOf(call.Kwarg("fittingID") ?? call.Arg(2)) ?? 0;
+        var fittingId = WireRead.Integer(call.Kwarg("fittingID") ?? call.Arg(2)) ?? 0;
         await RequireOwnedAsync(scope, owner, fittingId);
         var draft = await CheckedDraftAsync(call, call.Arg(1));
         if (!await store.UpdateAsync(scope, owner, fittingId, draft, Filetime(), call.Cancellation))
@@ -97,7 +97,7 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
         var temps = new List<long>(entries.Count);
         foreach (var (key, _) in entries)
         {
-            var tempId = IdOf(key);
+            var tempId = WireRead.Integer(key);
             if (tempId is null or 0)
                 throw Refusal("FITTING_BULK_ARGUMENT_INVALID");
             temps.Add(tempId.Value);
@@ -128,7 +128,7 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
     {
         var owner = OwnerOf(call, scope);
         await MutateAccessAsync(call, owner, scope);
-        var fittingId = IdOf(call.Arg(1)) ?? 0;
+        var fittingId = WireRead.Integer(call.Arg(1)) ?? 0;
         if (fittingId <= 0)
             throw Refusal("FITTING_NOT_FOUND");
         await RequireOwnedAsync(scope, owner, fittingId);
@@ -159,7 +159,7 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
         var ids = new List<long>(requestedIds.Count);
         foreach (var requestedId in requestedIds)
         {
-            var id = IdOf(requestedId);
+            var id = WireRead.Integer(requestedId);
             if (id is not > 0)
                 throw Refusal("FITTING_BULK_ARGUMENT_INVALID");
             if (!ids.Contains(id.Value))
@@ -172,8 +172,8 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
 
     public async ValueTask<PyValue> UpdateNameAndDescription(ServiceCall call, FittingOwnerScope scope)
     {
-        var fittingId = IdOf(call.Arg(0)) ?? 0;
-        var owner = IdOf(call.Arg(1)) ?? 0;
+        var fittingId = WireRead.Integer(call.Arg(0)) ?? 0;
+        var owner = WireRead.Integer(call.Arg(1)) ?? 0;
         await MutateAccessAsync(call, owner, scope);
         await RequireOwnedAsync(scope, owner, fittingId);
         var (name, description) = SavedFittingRules.Normalize(JsSemantics.StringValue(call.Arg(2)), JsSemantics.StringValue(call.Arg(3)));
@@ -200,7 +200,7 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
 
     private static long OwnerOf(ServiceCall call, FittingOwnerScope scope)
     {
-        var requested = IdOf(call.Arg(0)) ?? 0;
+        var requested = WireRead.Integer(call.Arg(0)) ?? 0;
         return requested > 0 ? requested : SessionOwner(call.Session, scope);
     }
 
@@ -307,7 +307,7 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
 
     private static int Int32Of(PyValue value)
     {
-        var number = IdOf(value);
+        var number = WireRead.Integer(value);
         if (number is null || number < int.MinValue || number > int.MaxValue)
         {
             throw Refusal("FITTING_INTEGER_OUT_OF_RANGE");
@@ -368,13 +368,6 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
         PyObject { Args: PyDict dict } => dict.Entries,
         PyDict dict => dict.Entries,
         _ => [],
-    };
-
-    private static long? IdOf(PyValue? value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
     };
 
 

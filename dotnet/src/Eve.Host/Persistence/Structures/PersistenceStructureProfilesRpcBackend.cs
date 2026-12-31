@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Eve.GameStore;
@@ -61,7 +62,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
                 continue;
             result[settingId] = groups.OfType<JsonObject>()
                 .Select(group => new StructureProfileSetting(
-                    Integer(group["groupID"]),
+                    StoredJson.Integer(group["groupID"]),
                     ToPyValue(group["value"])))
                 .ToArray();
         }
@@ -77,8 +78,8 @@ public sealed class PersistenceStructureProfilesRpcBackend(
             Truthy(structure["destroyedAt"]))
             return null;
 
-        var operatingState = NormalizeOperatingState(Integer(structure["state"]));
-        var upkeepState = NormalizeUpkeepState(Integer(structure["upkeepState"]));
+        var operatingState = NormalizeOperatingState(StoredJson.Integer(structure["state"]));
+        var upkeepState = NormalizeUpkeepState(StoredJson.Integer(structure["upkeepState"]));
         var damage = DamageState(structure, operatingState);
         var entries = new List<KeyValuePair<PyValue, PyValue>>
         {
@@ -115,7 +116,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
         EnsureRoot(root);
         var profile = CreateProfile(root, corporationId, name, description, null, isDefault: false);
         await WriteRootAsync(root, cancellationToken).ConfigureAwait(false);
-        var profileId = Integer(profile["profileID"]);
+        var profileId = StoredJson.Integer(profile["profileID"]);
         NotifyProfileSettingsChanged(corporationId, [profileId]);
         return profileId;
     }
@@ -175,9 +176,9 @@ public sealed class PersistenceStructureProfilesRpcBackend(
         {
             if (entry is not JsonObject profile || profile["settingsBySettingID"] is not JsonObject settings ||
                 settings[dockingKey] is not JsonArray rows ||
-                !rows.OfType<JsonObject>().Any(row => Integer(row["groupID"]) == groupId))
+                !rows.OfType<JsonObject>().Any(row => StoredJson.Integer(row["groupID"]) == groupId))
                 continue;
-            var corporationId = Integer(profile["corporationID"]);
+            var corporationId = StoredJson.Integer(profile["corporationID"]);
             var profileId = ProfileId(profile, key);
             systems.UnionWith(await readProfileSystemsAsync(corporationId, profileId, Truthy(profile["isDefault"]), cancellationToken)
                 .ConfigureAwait(false));
@@ -250,11 +251,11 @@ public sealed class PersistenceStructureProfilesRpcBackend(
         {
             if (structures[structureId.ToString(CultureInfo.InvariantCulture)] is not JsonObject structure ||
                 Truthy(structure["destroyedAt"]) ||
-                Integer(structure["ownerCorpID"] ?? structure["ownerID"]) != corporationId)
+                StoredJson.Integer(structure["ownerCorpID"] ?? structure["ownerID"]) != corporationId)
                 continue;
             moved.Add(structureId);
-            var system = Integer(structure["solarSystemID"]);
-            if (Integer(structure["profileID"]) != profileId && system is > 0 and <= int.MaxValue)
+            var system = StoredJson.Integer(structure["solarSystemID"]);
+            if (StoredJson.Integer(structure["profileID"]) != profileId && system is > 0 and <= int.MaxValue)
                 systems.Add((int)system);
         }
         if (moved.Count > 0)
@@ -280,7 +281,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
             return;
         var structures = await readTable("structures", cancellationToken).ConfigureAwait(false);
         var used = structures.Count(entry => entry.Value is JsonObject structure && !Truthy(structure["destroyedAt"]) &&
-            Integer(structure["ownerCorpID"] ?? structure["ownerID"]) == corporationId && Integer(structure["profileID"]) == profileId);
+            StoredJson.Integer(structure["ownerCorpID"] ?? structure["ownerID"]) == corporationId && StoredJson.Integer(structure["profileID"]) == profileId);
         if (used > 0)
             throw MachoErrors.ThrowUserError("CannotDeleteStructureProfileInUse", ("numStructures", new PyInt(used)));
         var wasDefault = Truthy(target["isDefault"]);
@@ -317,7 +318,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
             settings,
             isDefault: false);
         await WriteRootAsync(root, cancellationToken).ConfigureAwait(false);
-        var duplicateId = Integer(duplicate["profileID"]);
+        var duplicateId = StoredJson.Integer(duplicate["profileID"]);
         NotifyProfileSettingsChanged(corporationId, [duplicateId]);
         return duplicateId;
     }
@@ -364,7 +365,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
             root["profilesByID"] = new JsonObject();
             changed = true;
         }
-        if (Integer(root["nextProfileID"]) <= 0)
+        if (StoredJson.Integer(root["nextProfileID"]) <= 0)
         {
             root["nextProfileID"] = 1;
             changed = true;
@@ -399,7 +400,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
     {
         EnsureRoot(root);
         var profiles = (JsonObject)root["profilesByID"]!;
-        var profileId = Math.Max(1, Integer(root["nextProfileID"], 1));
+        var profileId = Math.Max(1, StoredJson.Integer(root["nextProfileID"], 1));
         while (profiles.ContainsKey(profileId.ToString(CultureInfo.InvariantCulture)))
             profileId++;
         root["nextProfileID"] = profileId + 1;
@@ -424,7 +425,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
 
     private static IReadOnlyList<(string Key, JsonObject Profile)> ListProfileEntries(JsonObject root, long corporationId) =>
         (root["profilesByID"] as JsonObject ?? new JsonObject())
-        .Where(entry => entry.Value is JsonObject profile && Integer(profile["corporationID"]) == corporationId)
+        .Where(entry => entry.Value is JsonObject profile && StoredJson.Integer(profile["corporationID"]) == corporationId)
         .Select(entry => (Key: entry.Key, Profile: (JsonObject)entry.Value!))
         .OrderByDescending(entry => Truthy(entry.Item2["isDefault"]))
         .ThenBy(entry => Text(entry.Item2["name"]), StringComparer.OrdinalIgnoreCase)
@@ -449,11 +450,11 @@ public sealed class PersistenceStructureProfilesRpcBackend(
     private static JsonObject? FindProfile(JsonObject root, long corporationId, long profileId) =>
         profileId > 0 && root["profilesByID"] is JsonObject profiles &&
         profiles[profileId.ToString(CultureInfo.InvariantCulture)] is JsonObject profile &&
-        Integer(profile["corporationID"]) == corporationId ? profile : null;
+        StoredJson.Integer(profile["corporationID"]) == corporationId ? profile : null;
 
     private static long ProfileId(JsonObject profile, string key)
     {
-        var id = Integer(profile["profileID"]);
+        var id = StoredJson.Integer(profile["profileID"]);
         return id > 0 || !long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var keyId)
             ? id
             : keyId;
@@ -462,7 +463,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
     private static string UniqueName(JsonObject root, long corporationId, string name, long ignoredProfileId)
     {
         var profiles = ListProfiles(root, corporationId)
-            .Where(profile => Integer(profile["profileID"]) != ignoredProfileId)
+            .Where(profile => StoredJson.Integer(profile["profileID"]) != ignoredProfileId)
             .Select(profile => Text(profile["name"]).Trim())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (!profiles.Contains(name))
@@ -487,9 +488,9 @@ public sealed class PersistenceStructureProfilesRpcBackend(
     private static JsonObject NormalizeSettings(PyValue raw)
     {
         var groupsBySetting = new Dictionary<long, SortedDictionary<long, JsonNode?>>();
-        foreach (var entry in Items(raw))
+        foreach (var entry in WireRead.Items(raw))
         {
-            var values = Items(entry);
+            var values = WireRead.Items(entry);
             var settingId = Positive(values.Count > 0 ? IntegerValue(values[0]) : IntegerValue(Property(entry, "settingID")));
             if (settingId <= 0)
                 continue;
@@ -596,13 +597,6 @@ public sealed class PersistenceStructureProfilesRpcBackend(
             : JsonValue.Create(trimmed)!;
     }
 
-    private static IReadOnlyList<PyValue> Items(PyValue? value) => value switch
-    {
-        PyList list => list.Items,
-        PyTuple tuple => tuple.Items,
-        _ => Array.Empty<PyValue>(),
-    };
-
     private static PyValue? Property(PyValue? value, string name)
     {
         var entries = value switch
@@ -625,9 +619,6 @@ public sealed class PersistenceStructureProfilesRpcBackend(
 
     private static long Positive(long value) => value > 0 ? value : 0;
 
-    private static long Integer(JsonNode? value, long fallback = 0) =>
-        long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) ? number : fallback;
-
     private static string Text(JsonNode? value) => value?.ToString() ?? "";
 
     private static string Text(PyValue value) => value switch
@@ -640,7 +631,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
     };
 
     private static bool Truthy(JsonNode? value) =>
-        bool.TryParse(value?.ToString(), out var boolean) ? boolean : Integer(value) != 0;
+        bool.TryParse(value?.ToString(), out var boolean) ? boolean : StoredJson.Integer(value) != 0;
 
     private void NotifyProfileSettingsChanged(long corporationId, IEnumerable<long> profileIds)
     {

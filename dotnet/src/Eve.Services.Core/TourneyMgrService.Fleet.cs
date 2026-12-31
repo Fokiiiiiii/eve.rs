@@ -15,8 +15,8 @@ public sealed partial class TourneyMgrService
             throw MachoErrors.ThrowUserError("UnMachoDestination", ("what", new PyStr("The bound object is not available to this session.")));
         static long? Number(PyValue x) => x switch { PyInt n => n.Value, PyLong n => n.Value, _ => null };
         var team = Number(call.Arg(1));
-        if (call.Args.Count != 3 || call.Kwargs is not PyNone || Positive(call.Arg(0)) is not { } matchId ||
-            team is not (0 or 1) || Positive(call.Arg(2)) is not { } candidate || Number(call.CallId) is not { } callId)
+        if (call.Args.Count != 3 || call.Kwargs is not PyNone || WireRead.PositiveOrNull(call.Arg(0)) is not { } matchId ||
+            team is not (0 or 1) || WireRead.PositiveOrNull(call.Arg(2)) is not { } candidate || Number(call.CallId) is not { } callId)
             throw new RpcArgumentException("Invalid fleet captain nomination.");
         var nominate = matches?.NominateFleetAsync ?? throw new InvalidOperationException("Tournament fleet consent is not wired.");
         await nominate(new TourneyFleetNominationRequest(matchId, (int)team.Value, candidate, binding.SystemId, oid, call.Session, callId), call.Cancellation);

@@ -21,7 +21,7 @@ public sealed partial class InvBrokerService
     private bool IsControlledFittingMove(ServiceCall call, Context context, long source, PyValue? requestedFlag)
     {
         var flag = requestedFlag is PyNone || requestedFlag is null && context.Kind == Kind.Structure
-            ? 0 : IdOf(requestedFlag ?? None);
+            ? 0 : WireRead.Integer(requestedFlag ?? None);
         return MoveControlledFittingAsync is not null
             && call.Session.GetInt("shipid") == context.ItemId
             && call.Session.GetInt("structureid") == context.ItemId
@@ -47,7 +47,7 @@ public sealed partial class InvBrokerService
         var rigSlot = flag is { } rigFlag && Slots.FamilyOfFlag(rigFlag) == SlotFamily.Rig;
         if (rigSlot && structureHangar)
             return structureId;
-        var autoFit = requestedFlag is null or PyNone || IdOf(requestedFlag) == 0;
+        var autoFit = requestedFlag is null or PyNone || WireRead.Integer(requestedFlag) == 0;
         var serviceUnfit = structureHangar && flag == ItemFlags.Hangar;
         if (!autoFit && !rigSlot && !serviceUnfit)
             return null;
@@ -88,7 +88,7 @@ public sealed partial class InvBrokerService
     {
         RequireMutableInventory(call, allowStructure: DestroyControlledRigAsync is not null);
         if (ContextOf(call) is not { } context || call.Session.CharacterId is not { } character
-            || IdOf(call.Arg(0)) is not { } itemId || itemId <= 0)
+            || WireRead.Integer(call.Arg(0)) is not { } itemId || itemId <= 0)
             return None;
 
         var inSpace = context.Kind == Kind.Ship && call.Session.GetInt("shipid") == context.ItemId
@@ -124,14 +124,14 @@ public sealed partial class InvBrokerService
         Func<ClientSession, long, CancellationToken, ValueTask<bool>> canUseFittingService)
     {
         var character = call.Session.CharacterId;
-        var shipTypeId = IdOf(call.Kwarg("shipTypeID") ?? call.Arg(0));
+        var shipTypeId = WireRead.Integer(call.Kwarg("shipTypeID") ?? call.Arg(0));
         var fitInfo = call.Kwarg("fitInfo") ?? call.Arg(1);
-        var locationId = IdOf(call.Kwarg("itemLocationID") ?? call.Arg(2));
+        var locationId = WireRead.Integer(call.Kwarg("itemLocationID") ?? call.Arg(2));
         var cargoItemsByType = call.Kwarg("cargoItemsByType") ?? call.Arg(3);
         var fitRigs = (call.Kwarg("fitRigs") ?? call.Arg(4)) is not PyBool { Value: false };
         var fittingName = JsSemantics.StringValue(call.Kwarg("name") ?? call.Arg(5)) ?? "";
-        var numToFit = IdOf(call.Kwarg("numToFit") ?? call.Arg(6)) ?? 0;
-        var itemContainerId = IdOf(call.Kwarg("itemContainerID") ?? call.Arg(7)) ?? 0;
+        var numToFit = WireRead.Integer(call.Kwarg("numToFit") ?? call.Arg(6)) ?? 0;
+        var itemContainerId = WireRead.Integer(call.Kwarg("itemContainerID") ?? call.Arg(7)) ?? 0;
         if (character is not > 0 || shipTypeId is not > 0 || locationId is not > 0 || numToFit <= 0)
             return PyNone.Instance;
         if (call.Session.DockedLocationId != locationId || call.Session.GetInt("stationid") is null && call.Session.GetInt("structureid") is null)
@@ -202,8 +202,8 @@ public sealed partial class InvBrokerService
             var subsystemIds = modulesByFlag
                 .Where(module => Slots.FamilyOfFlag((int)module.Key) == SlotFamily.Subsystem)
                 .SelectMany(module => candidateMap.Entries
-                    .Where(entry => IdOf(entry.Key) == module.Value)
-                    .SelectMany(entry => SequenceItems(entry.Value).Select(IdOf).OfType<long>()))
+                    .Where(entry => WireRead.Integer(entry.Key) == module.Value)
+                    .SelectMany(entry => SequenceItems(entry.Value).Select(WireRead.Integer).OfType<long>()))
                 .Distinct()
                 .ToArray();
             return (candidateMap, subsystemIds);
@@ -248,8 +248,8 @@ public sealed partial class InvBrokerService
             {
                 var failures = missingRows.Items.Select(row => row switch
                 {
-                    PyTuple { Items: [var type, var quantity] } => (IdOf(type) ?? 0, IdOf(quantity) ?? 0),
-                    PyList { Items: [var type, var quantity] } => (IdOf(type) ?? 0, IdOf(quantity) ?? 0),
+                    PyTuple { Items: [var type, var quantity] } => (WireRead.Integer(type) ?? 0, WireRead.Integer(quantity) ?? 0),
+                    PyList { Items: [var type, var quantity] } => (WireRead.Integer(type) ?? 0, WireRead.Integer(quantity) ?? 0),
                     _ => (0L, 0L),
                 }).Where(pair => pair.Item1 > 0 && pair.Item2 > 0).ToArray();
                 return FitShipsFailure(failures, assembly.ItemId);
@@ -398,11 +398,11 @@ public sealed partial class InvBrokerService
             return new PyList([]);
         }
         var ship = await items.GetAsync(context.ItemId, call.Cancellation);
-        if (ship is null || IdOf(call.Arg(1)) is not { } shipType || shipType != ship.TypeId)
+        if (ship is null || WireRead.Integer(call.Arg(1)) is not { } shipType || shipType != ship.TypeId)
         {
             throw MachoErrors.ThrowUserError("ShipTypeInFittingNotSameAsShip");
         }
-        var source = docked is null ? ship.Id : IdOf(call.Arg(3)) ?? station;
+        var source = docked is null ? ship.Id : WireRead.Integer(call.Arg(3)) ?? station;
         var fitRigs = call.Arg(6) is not PyBool { Value: false };
         var ct = call.Cancellation;
         var outcomes = new List<ShipChanged>();
@@ -412,14 +412,14 @@ public sealed partial class InvBrokerService
         var candidates = new Dictionary<long, List<long>>();
         foreach (var (key, value) in itemEntries)
         {
-            if (IdOf(key) is not { } typeId || typeId <= 0)
+            if (WireRead.Integer(key) is not { } typeId || typeId <= 0)
             {
                 continue;
             }
             var list = candidates.TryGetValue(typeId, out var existing) ? existing : candidates[typeId] = [];
             foreach (var itemId in SequenceItems(value))
             {
-                if (IdOf(itemId) is { } id && id > 0 && !list.Contains(id))
+                if (WireRead.Integer(itemId) is { } id && id > 0 && !list.Contains(id))
                 {
                     list.Add(id);
                 }
@@ -666,5 +666,5 @@ public sealed partial class InvBrokerService
 
     /// <summary>The integer pairs of a dict (typeID or flag to a number), in the order given.</summary>
     private static List<(long Key, long Value)> Pairs(PyValue value) =>
-        [.. Entries(value).Select(e => (IdOf(e.Key), IdOf(e.Value))).Where(p => p.Item1 is > 0 && p.Item2 is > 0).Select(p => (p.Item1!.Value, p.Item2!.Value))];
+        [.. Entries(value).Select(e => (WireRead.Integer(e.Key), WireRead.Integer(e.Value))).Where(p => p.Item1 is > 0 && p.Item2 is > 0).Select(p => (p.Item1!.Value, p.Item2!.Value))];
 }

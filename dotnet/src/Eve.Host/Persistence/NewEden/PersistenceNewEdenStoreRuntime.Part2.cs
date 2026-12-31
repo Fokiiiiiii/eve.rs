@@ -50,7 +50,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
         var raw = Environment.GetEnvironmentVariable("EVE_SEASONAL_LOGIN_CAMPAIGN");
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var json = JsonNode.Parse(raw) as JsonObject ?? throw new InvalidOperationException("EVE_SEASONAL_LOGIN_CAMPAIGN must be a JSON object.");
-        var campaignId = Integer(json["campaignId"]);
+        var campaignId = StoredJson.Integer(json["campaignId"]);
         if (campaignId is <= 0 or > int.MaxValue) throw new InvalidOperationException("The seasonal campaign ID must be positive.");
         if (!DateOnly.TryParse(String(json["startDate"]), System.Globalization.CultureInfo.InvariantCulture, out var startDate) ||
             !DateOnly.TryParse(String(json["endDate"]), System.Globalization.CultureInfo.InvariantCulture, out var endDate) || endDate < startDate)
@@ -64,9 +64,9 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             foreach (var pair in values)
             {
                 if (!int.TryParse(pair.Key, out var day) || day < 0 || pair.Value is not JsonObject reward ||
-                    Integer(reward["typeId"]) is not (> 0 and <= int.MaxValue) || Integer(reward["quantity"]) is not > 0)
+                    StoredJson.Integer(reward["typeId"]) is not (> 0 and <= int.MaxValue) || StoredJson.Integer(reward["quantity"]) is not > 0)
                     throw new InvalidOperationException($"The seasonal campaign {name} reward at index {pair.Key} is invalid.");
-                result.Add(day, new Eve.Services.Core.SeasonalLoginCampaignReward((int)Integer(reward["typeId"]), Integer(reward["quantity"])));
+                result.Add(day, new Eve.Services.Core.SeasonalLoginCampaignReward((int)StoredJson.Integer(reward["typeId"]), StoredJson.Integer(reward["quantity"])));
             }
             return result;
         }
@@ -76,7 +76,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
     }
 
     internal static JsonObject SeasonalAccount(JsonObject? account, int campaignId) =>
-        account is not null && Integer(account["campaignId"]) == campaignId ? account : new JsonObject { ["campaignId"] = campaignId };
+        account is not null && StoredJson.Integer(account["campaignId"]) == campaignId ? account : new JsonObject { ["campaignId"] = campaignId };
 
     public async ValueTask<Eve.Services.Core.SeasonalLoginCampaignSnapshot?> GetSeasonalLoginCampaignAsync(
         Eve.Services.Core.LoginRewardPlayer player,
@@ -92,7 +92,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
         var accounts = table[SeasonalCampaignRow] as JsonObject ?? new JsonObject();
         var account = SeasonalAccount(accounts[accountKey] as JsonObject, config.CampaignId);
         var historyJson = account["history"] as JsonObject ?? new JsonObject();
-        var history = historyJson.Select(pair => (int.TryParse(pair.Key, out var ordinal) ? ordinal : 0, Integer(pair.Value)))
+        var history = historyJson.Select(pair => (int.TryParse(pair.Key, out var ordinal) ? ordinal : 0, StoredJson.Integer(pair.Value)))
             .Where(pair => pair.Item1 > 0).Select(pair => new Eve.Services.Core.SeasonalLoginCampaignClaimedDay(pair.Item1, checked((int)pair.Item2), pair.Item2 == 1)).ToArray();
         var expiry = player.UserId <= uint.MaxValue ? await accountDirectory.SubscriptionEndsAtAsync((uint)player.UserId, cancellationToken) : null;
         var omega = expiry > DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs());
@@ -131,10 +131,10 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             var history = account["history"] as JsonObject ?? new JsonObject();
             var todayKey = ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var hasToday = history.TryGetPropertyValue(todayKey, out var todayValue);
-            var todayGrade = Integer(todayValue);
+            var todayGrade = StoredJson.Integer(todayValue);
             if (hasToday && (todayGrade != 0 || !isOmega || !config.RetroClaimEnabled)) return false;
             var priorClaims = history
-                .Select(pair => (Key: pair.Key, Ordinal: int.TryParse(pair.Key, out var date) ? date : 0, Grade: Integer(pair.Value)))
+                .Select(pair => (Key: pair.Key, Ordinal: int.TryParse(pair.Key, out var date) ? date : 0, Grade: StoredJson.Integer(pair.Value)))
                 .Where(claim => claim.Ordinal > 0 && claim.Ordinal < ordinal)
                 .OrderBy(claim => claim.Ordinal)
                 .ToArray();
@@ -208,7 +208,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
 
     private static (int Day, string LastClaimReset) LoginCampaignProgress(JsonObject? state)
     {
-        var storedDay = Integer(state?["day"]);
+        var storedDay = StoredJson.Integer(state?["day"]);
         var day = storedDay is >= 0 and <= DailyLoginTrackLength ? (int)storedDay : 0;
         return (day, String(state?["lastClaimReset"]));
     }
@@ -292,8 +292,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime
                 maximum = Math.Max(maximum, tokenKey);
             if (value is JsonObject token)
             {
-                maximum = Math.Max(maximum, Integer(token["tokenID"]));
-                maximum = Math.Max(maximum, Integer(token["massTokenID"]));
+                maximum = Math.Max(maximum, StoredJson.Integer(token["tokenID"]));
+                maximum = Math.Max(maximum, StoredJson.Integer(token["massTokenID"]));
             }
             if (key == "claimed" && value is JsonObject claimed)
             {
@@ -304,8 +304,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime
                         maximum = Math.Max(maximum, claimedId);
                     if (claimedValue is JsonObject claimedToken)
                     {
-                        maximum = Math.Max(maximum, Integer(claimedToken["tokenID"]));
-                        maximum = Math.Max(maximum, Integer(claimedToken["massTokenID"]));
+                        maximum = Math.Max(maximum, StoredJson.Integer(claimedToken["tokenID"]));
+                        maximum = Math.Max(maximum, StoredJson.Integer(claimedToken["massTokenID"]));
                     }
                 }
             }
@@ -406,9 +406,9 @@ public sealed partial class PersistenceNewEdenStoreRuntime
                 .ConfigureAwait(false);
             var accounts = state[RedeemRow] as JsonObject ?? new JsonObject();
             var accountTokens = accounts[accountKey] as JsonObject ?? new JsonObject();
-            if (accountTokens.Any(entry => Integer((entry.Value as JsonObject)?["sourceItemID"]) == requestedItemId) ||
+            if (accountTokens.Any(entry => StoredJson.Integer((entry.Value as JsonObject)?["sourceItemID"]) == requestedItemId) ||
                 (accountTokens["claimed"] as JsonObject)?.Any(entry =>
-                    Integer((entry.Value as JsonObject)?["sourceItemID"]) == requestedItemId) == true)
+                    StoredJson.Integer((entry.Value as JsonObject)?["sourceItemID"]) == requestedItemId) == true)
                 return;
 
             await using var connection = await source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);

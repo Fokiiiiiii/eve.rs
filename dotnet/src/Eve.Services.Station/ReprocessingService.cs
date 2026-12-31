@@ -159,11 +159,11 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         if (call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var facility)
             || call.Session.SessionId != facility.SessionId || CharacterOf(call.Session) != facility.CharacterId
             || call.Session.DockedLocationId != facility.Id)
-            throw Notify("The reprocessing plant is not available from here.");
+            throw MachoErrors.Notice("The reprocessing plant is not available from here.");
         if (!facility.IsStructure)
         {
             if (stations.Get(facility.Id) is null)
-                throw Notify("The reprocessing plant is not available from here.");
+                throw MachoErrors.Notice("The reprocessing plant is not available from here.");
             return facility;
         }
 
@@ -191,8 +191,8 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)
     {
         var parameters = call.Arg(0) switch { PyTuple t when t.Items.Count > 0 => t.Items[0], PyList l when l.Items.Count > 0 => l.Items[0], var other => other };
-        if (IdOf(parameters) is not { } facilityId || call.Session.DockedLocationId != facilityId)
-            throw Notify("Reprocessing is available in the station or structure you are docked in.");
+        if (WireRead.Integer(parameters) is not { } facilityId || call.Session.DockedLocationId != facilityId)
+            throw MachoErrors.Notice("Reprocessing is available in the station or structure you are docked in.");
         var station = stations.Get(facilityId);
         var isStructure = station is null;
         if (isStructure)
@@ -217,7 +217,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             result = await ((IService)this).CallAsync(new ServiceCall
             {
                 Method = method,
-                Args = [.. ArgsOf(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
+                Args = [.. WireRead.Members(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
                 Kwargs = nested.Items.Count > 2 ? nested.Items[2] : PyNone.Instance,
                 Session = call.Session,
                 CallId = call.CallId,
@@ -282,19 +282,19 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
     {
         var station = facility.Id;
         var character = CharacterOf(call.Session);
-        var requestedOwner = IdOf(call.Arg(2)) ?? 0;
+        var requestedOwner = WireRead.Integer(call.Arg(2)) ?? 0;
         if (requestedOwner < 0)
-            throw Notify("Invalid reprocessing output owner.");
-        var requestedSourceLocation = IdOf(call.Arg(1)) ?? 0;
-        if (requestedSourceLocation < 0) throw Notify("Invalid reprocessing source location.");
-        var requestedLocation = IdOf(call.Arg(3));
-        var requestedFlag = IdOf(call.Arg(4));
+            throw MachoErrors.Notice("Invalid reprocessing output owner.");
+        var requestedSourceLocation = WireRead.Integer(call.Arg(1)) ?? 0;
+        if (requestedSourceLocation < 0) throw MachoErrors.Notice("Invalid reprocessing source location.");
+        var requestedLocation = WireRead.Integer(call.Arg(3));
+        var requestedFlag = WireRead.Integer(call.Arg(4));
         if (requestedOwner == 0 || requestedOwner == character)
         {
             if (requestedLocation is null && requestedFlag is not null
                 || requestedLocation == station && requestedFlag is { } flag && flag != (long)ItemFlags.Hangar
                 || requestedLocation is { } location && location != station && location != requestedSourceLocation)
-                throw Notify("The selected output location cannot receive reprocessing output.");
+                throw MachoErrors.Notice("The selected output location cannot receive reprocessing output.");
         }
 
         await using var connection = await source.OpenConnectionAsync(call.Cancellation).ConfigureAwait(false);
@@ -317,14 +317,14 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             currentCost += MarketRules.ToWalletAmount(quote.TotalIskCost);
         }
         if (currentCost > quotedCost)
-            throw Notify("The reprocessing cost has increased. Reopen the reprocessing window to review a new quote.");
+            throw MachoErrors.Notice("The reprocessing cost has increased. Reopen the reprocessing window to review a new quote.");
 
         // where the yield goes: the sample item's place by default, else a place of the caller's in this station
         var sample = plan.Lines[0].Item;
         var outputOwner = requestedOwner != 0 ? requestedOwner : requestedLocation == station ? character : sample.OwnerId;
         if (outputOwner == character && requestedLocation is { } personalLocation && personalLocation != station
             && (sample.OwnerId != character || sample.LocationId != personalLocation || sample.Flag != requestedFlag))
-            throw Notify("The selected output location cannot receive reprocessing output.");
+            throw MachoErrors.Notice("The selected output location cannot receive reprocessing output.");
         var outputLocation = requestedLocation ?? sample.LocationId;
         var outputFlag = (int)(requestedFlag ?? (requestedLocation is null ? sample.Flag : ItemFlags.Hangar));
         CorporationOffice? outputOffice = null;
@@ -332,17 +332,17 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         if (outputOwner != character)
         {
             if (corporations is null || offices is null || plan.InputOffice?.CorporationId != outputOwner)
-                throw Notify("The selected output location cannot receive reprocessing output.");
+                throw MachoErrors.Notice("The selected output location cannot receive reprocessing output.");
             outputOffice = await offices.GetAsync(connection, transaction, outputOwner, station, forUpdate: true,
                 cancellationToken: call.Cancellation).ConfigureAwait(false);
             if (outputOffice is null)
-                throw Notify("The selected output location cannot receive reprocessing output.");
+                throw MachoErrors.Notice("The selected output location cannot receive reprocessing output.");
             if (outputOffice.HoldsLocation(outputLocation))
             {
                 if (outputFlag is < 115 or > 121 ||
                     !await corporations.HasHangarAccessAsync(connection, transaction, character, outputOwner, station, outputFlag,
                         take: false, token: call.Cancellation).ConfigureAwait(false))
-                    throw Notify("The selected output location cannot receive reprocessing output.");
+                    throw MachoErrors.Notice("The selected output location cannot receive reprocessing output.");
                 outputLocation = outputOffice.HangarLocationId;
             }
             else
@@ -350,7 +350,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
                 if (outputLocation != sample.LocationId || outputFlag != sample.Flag || sample.OwnerId != outputOwner ||
                     await items.LockAndGetAsync(connection, transaction, outputLocation, call.Cancellation).ConfigureAwait(false) is not { } place ||
                     !await RootAtFacilityAsync(connection, transaction, place, station, character, outputOwner, outputOffice, null, call.Cancellation).ConfigureAwait(false))
-                    throw Notify("The selected output location cannot receive reprocessing output.");
+                    throw MachoErrors.Notice("The selected output location cannot receive reprocessing output.");
                 outputPlace = place;
             }
         }
@@ -358,7 +358,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         {
             if (await items.LockAndGetAsync(connection, transaction, outputLocation, call.Cancellation).ConfigureAwait(false) is not { } place
                 || !await RootAtFacilityAsync(connection, transaction, place, facility.Id, character, 0, null, null, call.Cancellation).ConfigureAwait(false))
-                throw Notify("The selected output location cannot receive reprocessing output.");
+                throw MachoErrors.Notice("The selected output location cannot receive reprocessing output.");
             outputPlace = place;
         }
 
@@ -529,7 +529,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         var contents = new Dictionary<long, Item>();
         while (parents.Length > 0)
         {
-            if (seen.Contains(outputLocation)) throw Notify("Choose an output place that is not being reprocessed.");
+            if (seen.Contains(outputLocation)) throw MachoErrors.Notice("Choose an output place that is not being reprocessed.");
             var children = await items.LockContentsAsync(connection, transaction, parents, cancellationToken).ConfigureAwait(false);
             var next = new List<long>();
             foreach (var child in children)
@@ -551,7 +551,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         CancellationToken cancellationToken, long sourceLocationId = 0, bool forUpdate = true)
     {
         var character = CharacterOf(session);
-        if (character <= 0) throw Notify("Only a character can reprocess.");
+        if (character <= 0) throw MachoErrors.Notice("Only a character can reprocess.");
         var characterInfo = await characters.GetAsync(character, cancellationToken).ConfigureAwait(false);
         var activeShip = characterInfo?.ShipId ?? 0;
         var corporationId = characterInfo?.CorporationId ?? 0;
@@ -569,7 +569,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             throw ReprocessingDenied(structure);
         var station = facility.IsStructure ? null : stations.Get(facility.Id);
         if (!facility.IsStructure && station is null)
-            throw Notify("Reprocessing is available in the station you are docked in.");
+            throw MachoErrors.Notice("Reprocessing is available in the station you are docked in.");
 
         var eligible = new List<Item>();
         var corporationTakeAccess = new Dictionary<int, bool>();
@@ -651,7 +651,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
                 continue;
             }
             var chunks = ReprocessingRules.SplitChunks(quantity, info.PortionSize, q => ReprocessingRules.IsClientSafe(QuoteFor(q)))
-                ?? throw Notify("That stack is too large to reprocess in one go.");
+                ?? throw MachoErrors.Notice("That stack is too large to reprocess in one go.");
             var parts = chunks.Select(QuoteFor).ToList();
             oversized.Add(item.Id, parts);
             var combined = ReprocessingRules.Sum(item.Id, item.TypeId, parts);
@@ -847,30 +847,11 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
 
     private static long CharacterOf(ClientSession session) => session.CharacterId ?? session.GetInt("charID") ?? session.GetInt("characterID") ?? 0;
 
-    private static long? IdOf(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
-
     private static long[] QuoteItemIdsOf(PyValue value) =>
         value is PyDict rows ? PositiveItemIds(rows.Entries.Select(row => row.Key)) : ItemIdsOf(value);
 
-    private static long[] ItemIdsOf(PyValue value) => PositiveItemIds(ArgsOf(value));
+    private static long[] ItemIdsOf(PyValue value) => PositiveItemIds(WireRead.Members(value));
 
     private static long[] PositiveItemIds(IEnumerable<PyValue> values) =>
-        values.Select(IdOf).Where(id => id is > 0).Select(id => id!.Value).Distinct().ToArray();
-
-    private static IEnumerable<PyValue> ArgsOf(PyValue value) => value switch
-    {
-        PyList list => list.Items,
-        PyTuple tuple => tuple.Items,
-        PyObjectEx { Header: PyTuple { Items.Count: 2 } header } ex when header.Items[0] is PyToken { Value: "__builtin__.set" } && header.Items[1] is PyTuple { Items.Count: 1 } payload
-            => (payload.Items[0] is PyList first ? first.Items : []).Concat(ex.List),
-        _ => [],
-    };
-
-    private static MachoWrappedException Notify(string message) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
+        values.Select(WireRead.Integer).Where(id => id is > 0).Select(id => id!.Value).Distinct().ToArray();
 }

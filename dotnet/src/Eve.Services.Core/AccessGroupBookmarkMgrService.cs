@@ -44,8 +44,8 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     public async ValueTask<PyValue> AddFolder(ServiceCall call)
     {
         var isPersonal = call.Args.Count == 0 || call.Arg(0) is PyNone || JsTruthy(call.Arg(0));
-        var name = Text(call.Arg(1));
-        var view = await store.AddFolderAsync(Character(call), isPersonal, name.Length == 0 ? DefaultFolderName : name, Text(call.Arg(2)),
+        var name = WireRead.Text(call.Arg(1));
+        var view = await store.AddFolderAsync(Character(call), isPersonal, name.Length == 0 ? DefaultFolderName : name, WireRead.Text(call.Arg(2)),
             isPersonal ? null : Groups(call, 3), await Lists(call), call.Cancellation);
         return FolderPayload(view);
     }
@@ -54,8 +54,8 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     [Method("UpdateFolder")]
     public async ValueTask<PyValue> UpdateFolder(ServiceCall call)
     {
-        var folderId = Integral(call.Arg(0)) ?? 0;
-        var update = await store.UpdateFolderAsync(Character(call), folderId, Text(call.Arg(1)), Text(call.Arg(2)), Groups(call, 3), await Lists(call), call.Cancellation);
+        var folderId = WireRead.Whole(call.Arg(0)) ?? 0;
+        var update = await store.UpdateFolderAsync(Character(call), folderId, WireRead.Text(call.Arg(1)), WireRead.Text(call.Arg(2)), Groups(call, 3), await Lists(call), call.Cancellation);
         if (_folderNotifier is not null && await _folderNotifier.PlanFolderUpdateAsync(update, call.Cancellation) is { } send)
             call.Session.AfterResponse(send);
         return new PyInt(update.View.AccessLevel);
@@ -65,7 +65,7 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     [Method("DeleteFolder")]
     public async ValueTask<PyValue> DeleteFolder(ServiceCall call)
     {
-        var folderId = Integral(call.Arg(0)) ?? 0;
+        var folderId = WireRead.Whole(call.Arg(0)) ?? 0;
         var viewers = await store.DeleteFolderAsync(Character(call), folderId, await Lists(call), call.Cancellation);
         if (sessions is not null && viewers.Count > 0)
             call.Session.AfterResponse(() =>
@@ -78,7 +78,7 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
 
     [Method("GetFolderInfo")]
     public async ValueTask<PyValue> GetFolderInfo(ServiceCall call) =>
-        FolderPayload(await store.FolderInfoAsync(Character(call), Integral(call.Arg(0)) ?? 0, await Lists(call), call.Cancellation));
+        FolderPayload(await store.FolderInfoAsync(Character(call), WireRead.Whole(call.Arg(0)) ?? 0, await Lists(call), call.Cancellation));
 
     /// <summary>The folders the character searches as admin: its personal folders and the shared folders whose admin list it holds.</summary>
     [Method("SearchFoldersWithAdminAccess")]
@@ -91,21 +91,21 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     [Method("AddToKnownFolders")]
     public async ValueTask<PyValue> AddToKnownFolders(ServiceCall call)
     {
-        var opened = await store.AddKnownFolderAsync(Character(call), Integral(call.Arg(0)) ?? 0, IsActiveArgument(call.Arg(1)), await Lists(call), call.Cancellation);
+        var opened = await store.AddKnownFolderAsync(Character(call), WireRead.Whole(call.Arg(0)) ?? 0, IsActiveArgument(call.Arg(1)), await Lists(call), call.Cancellation);
         return OpenedPayload(opened);
     }
 
     [Method("RemoveFromKnownFolders")]
     public async ValueTask<PyValue> RemoveFromKnownFolders(ServiceCall call)
     {
-        await store.RemoveKnownFolderAsync(Character(call), Integral(call.Arg(0)) ?? 0, await Lists(call), call.Cancellation);
+        await store.RemoveKnownFolderAsync(Character(call), WireRead.Whole(call.Arg(0)) ?? 0, await Lists(call), call.Cancellation);
         return PyNone.Instance;
     }
 
     [Method("UpdateKnownFolderState")]
     public async ValueTask<PyValue> UpdateKnownFolderState(ServiceCall call)
     {
-        var opened = await store.SetKnownFolderActiveAsync(Character(call), Integral(call.Arg(0)) ?? 0, IsActiveArgument(call.Arg(1)), await Lists(call), call.Cancellation);
+        var opened = await store.SetKnownFolderActiveAsync(Character(call), WireRead.Whole(call.Arg(0)) ?? 0, IsActiveArgument(call.Arg(1)), await Lists(call), call.Cancellation);
         return OpenedPayload(opened);
     }
 
@@ -113,11 +113,11 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     [Method("BookmarkStaticLocation")]
     public async ValueTask<PyValue> BookmarkStaticLocation(ServiceCall call)
     {
-        var itemId = Integral(call.Arg(0)) ?? 0;
+        var itemId = WireRead.Whole(call.Arg(0)) ?? 0;
         var subfolderId = StaticLocationSubfolderId(call);
         var target = await resolveStaticTarget(itemId, call.Cancellation) ?? throw new BookmarkError("BookmarkNotAvailable");
-        return await CreateBookmarkAsync(call, target, Integral(call.Arg(1)) ?? 0, Text(call.Arg(2)), Text(call.Arg(3)),
-            (int)(Integral(call.Arg(4)) ?? 0), subfolderId);
+        return await CreateBookmarkAsync(call, target, WireRead.Whole(call.Arg(1)) ?? 0, WireRead.Text(call.Arg(2)), WireRead.Text(call.Arg(3)),
+            (int)(WireRead.Whole(call.Arg(4)) ?? 0), subfolderId);
     }
 
     /// <summary>Persists the coordinates of a live cosmic signature through the same access checks and notifications as a static bookmark.</summary>
@@ -151,11 +151,11 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     [Method("UpdateBookmark")]
     public async ValueTask<PyValue> UpdateBookmark(ServiceCall call)
     {
-        var bookmarkId = Integral(call.Arg(0)) ?? 0;
-        var folderId = Integral(call.Arg(1)) ?? 0;
-        var newFolderId = Integral(call.Arg(5)) ?? folderId;
-        var updated = await store.UpdateBookmarkAsync(Character(call), bookmarkId, folderId, Text(call.Arg(2)), Text(call.Arg(3)),
-            OptionalPositive(call.Arg(4)), newFolderId, Truthy(call.Arg(6)) ? (int)(Integral(call.Arg(7)) ?? 0) : null,
+        var bookmarkId = WireRead.Whole(call.Arg(0)) ?? 0;
+        var folderId = WireRead.Whole(call.Arg(1)) ?? 0;
+        var newFolderId = WireRead.Whole(call.Arg(5)) ?? folderId;
+        var updated = await store.UpdateBookmarkAsync(Character(call), bookmarkId, folderId, WireRead.Text(call.Arg(2)), WireRead.Text(call.Arg(3)),
+            OptionalPositive(call.Arg(4)), newFolderId, Truthy(call.Arg(6)) ? (int)(WireRead.Whole(call.Arg(7)) ?? 0) : null,
             await Lists(call), call.Cancellation);
         if (newFolderId == folderId)
         {
@@ -173,7 +173,7 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     [Method("DeleteBookmarks")]
     public async ValueTask<PyValue> DeleteBookmarks(ServiceCall call)
     {
-        var folderId = Integral(call.Arg(0)) ?? 0;
+        var folderId = WireRead.Whole(call.Arg(0)) ?? 0;
         var deleted = await store.DeleteBookmarksAsync(Character(call), folderId, IdsOf(call.Arg(1)), await Lists(call), call.Cancellation);
         if (deleted.Count > 0)
             await Publish(call, folderId, Update(folderId, "bookmarksRemoved", Ids(deleted)));
@@ -183,8 +183,8 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     [Method("MoveBookmarksToFolderAndSubfolder")]
     public async ValueTask<PyValue> MoveBookmarksToFolderAndSubfolder(ServiceCall call)
     {
-        var fromFolder = Integral(call.Arg(0)) ?? 0;
-        var toFolder = Integral(call.Arg(1)) ?? 0;
+        var fromFolder = WireRead.Whole(call.Arg(0)) ?? 0;
+        var toFolder = WireRead.Whole(call.Arg(1)) ?? 0;
         var result = await store.MoveBookmarksAsync(Character(call), fromFolder, toFolder, OptionalPositive(call.Arg(2)), IdsOf(call.Arg(3)),
             await Lists(call), call.Cancellation);
         var moved = result.Rows;
@@ -201,8 +201,8 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     [Method("CopyBookmarksToFolderAndSubfolder")]
     public async ValueTask<PyValue> CopyBookmarksToFolderAndSubfolder(ServiceCall call)
     {
-        var toFolder = Integral(call.Arg(1)) ?? 0;
-        var result = await store.CopyBookmarksAsync(Character(call), Integral(call.Arg(0)) ?? 0, toFolder, OptionalPositive(call.Arg(2)), IdsOf(call.Arg(3)),
+        var toFolder = WireRead.Whole(call.Arg(1)) ?? 0;
+        var result = await store.CopyBookmarksAsync(Character(call), WireRead.Whole(call.Arg(0)) ?? 0, toFolder, OptionalPositive(call.Arg(2)), IdsOf(call.Arg(3)),
             await Lists(call), call.Cancellation);
         var copies = result.Rows;
         if (copies.Count > 0)
@@ -218,8 +218,8 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     [Method("CreateSubfolder")]
     public async ValueTask<PyValue> CreateSubfolder(ServiceCall call)
     {
-        var folderId = Integral(call.Arg(0)) ?? 0;
-        var subfolder = await store.CreateSubfolderAsync(Character(call), folderId, Text(call.Arg(1)), await Lists(call), call.Cancellation);
+        var folderId = WireRead.Whole(call.Arg(0)) ?? 0;
+        var subfolder = await store.CreateSubfolderAsync(Character(call), folderId, WireRead.Text(call.Arg(1)), await Lists(call), call.Cancellation);
         await Publish(call, folderId, Update(folderId, "subfolderAdded", SubfolderPayload(subfolder)));
         return SubfolderPayload(subfolder);
     }
@@ -228,9 +228,9 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     [Method("UpdateSubfolder")]
     public async ValueTask<PyValue> UpdateSubfolder(ServiceCall call)
     {
-        var folderId = Integral(call.Arg(0)) ?? 0;
-        var subfolderId = Integral(call.Arg(1)) ?? 0;
-        var name = Text(call.Arg(2));
+        var folderId = WireRead.Whole(call.Arg(0)) ?? 0;
+        var subfolderId = WireRead.Whole(call.Arg(1)) ?? 0;
+        var name = WireRead.Text(call.Arg(2));
         var changed = await store.UpdateSubfolderAsync(Character(call), folderId, subfolderId, name, await Lists(call), call.Cancellation);
         var stored = BookmarkRules.Name(name, BookmarkRules.MaxFolderNameLength, "");
         if (changed && stored.Length > 0)
@@ -242,8 +242,8 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     [Method("DeleteSubfolder")]
     public async ValueTask<PyValue> DeleteSubfolder(ServiceCall call)
     {
-        var folderId = Integral(call.Arg(0)) ?? 0;
-        var subfolderId = Integral(call.Arg(1)) ?? 0;
+        var folderId = WireRead.Whole(call.Arg(0)) ?? 0;
+        var subfolderId = WireRead.Whole(call.Arg(1)) ?? 0;
         var removed = await store.DeleteSubfolderAsync(Character(call), folderId, subfolderId, await Lists(call), call.Cancellation);
         foreach (var update in DeleteSubfolderUpdates(folderId, subfolderId, removed))
             await Publish(call, folderId, update);
@@ -262,7 +262,7 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     private static Affiliation Who(ServiceCall call)
     {
         var id = call.Session.CharacterId ?? 0;
-        if (id <= 0) throw Notify("Bookmarks need a character.");
+        if (id <= 0) throw MachoErrors.Notice("Bookmarks need a character.");
         return new Affiliation(id, call.Session.GetInt("corpid") ?? 0, call.Session.GetInt("allianceid") ?? 0);
     }
 
@@ -313,7 +313,7 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
 
     private static long? OptionalPositive(PyValue value)
     {
-        var id = Integral(value);
+        var id = WireRead.Whole(value);
         return id is > 0 ? id : null;
     }
 
@@ -323,36 +323,14 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
 
     private static bool Truthy(PyValue value) => Eve.Macho.JsSemantics.Truthy(value);
 
-    private static long? Integral(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        PyReal real when double.IsFinite(real.Value) && real.Value == Math.Floor(real.Value) => (long)real.Value,
-        _ => null,
-    };
-
-    // the client sends ASCII text as a byte string (decoded as PyBytes): read every text type the JS string reads
-    private static string Text(PyValue value) => Eve.Macho.JsSemantics.StringValue(value) ?? "";
-
     /// <summary>A bookmark id set: the client sends a Python set (an <c>ObjectEx</c> over <c>__builtin__.set</c>) or a list.</summary>
     private static IReadOnlyList<long> IdsOf(PyValue value)
     {
-        var candidates = ArgsOf(value).Take(BookmarkRules.MaxBookmarksInPersonalFolder + 1).ToArray();
+        var candidates = WireRead.Members(value).Take(BookmarkRules.MaxBookmarksInPersonalFolder + 1).ToArray();
         if (candidates.Length > BookmarkRules.MaxBookmarksInPersonalFolder)
             throw new BookmarkError("BOOKMARK_BULK_LIMIT_EXCEEDED");
-        return candidates.Select(Integral).Where(id => id is > 0).Select(id => id!.Value).Distinct().ToList();
+        return candidates.Select(WireRead.Whole).Where(id => id is > 0).Select(id => id!.Value).Distinct().ToList();
     }
-
-    private static IEnumerable<PyValue> ArgsOf(PyValue value) => value switch
-    {
-        PyList list => list.Items,
-        PyTuple tuple => tuple.Items,
-        PyObjectEx { Header: PyTuple { Items.Count: 2 } header } ex when header.Items[0] is PyToken { Value: "__builtin__.set" } && header.Items[1] is PyTuple { Items.Count: 1 } payload
-            => (payload.Items[0] is PyList first ? first.Items : []).Concat(ex.List),
-        _ => [],
-    };
-
-    private static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
 
     private static PyValue FolderPayload(FolderView view) => Py.KeyVal(
         ("folderID", InventoryWire.Id(view.Folder.FolderId)),

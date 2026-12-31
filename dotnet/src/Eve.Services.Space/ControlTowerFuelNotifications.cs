@@ -34,8 +34,7 @@ public sealed class ControlTowerFuelNotifications(CharacterSessions sessions, Do
                 {
                     var item = change.After;
                     var type = statics.Type(item.TypeId);
-                    var row = new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                        item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+                    var row = ItemRows.Of(item, type);
                     ShipNotifications.SendItemChange(session,
                         new ItemChanged(item, change.PreviousLocationId, change.PreviousFlag, change.PreviousQuantity, change.PreviousOwnerId),
                         _ => row);

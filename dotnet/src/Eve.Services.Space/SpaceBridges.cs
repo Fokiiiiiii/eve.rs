@@ -119,11 +119,11 @@ public sealed class SpaceBridges(
         if (structureTypeId is null
             ? field is null || !SpaceContainers.IsLitField(field, now) || field.SolarSystemId != destinationSystem
             : structureTypeId != StructureBeaconTravel.PharoluxCynoBeaconType || destinationSystem <= 0)
-            throw Notify("That cynosural field is not lit.");
+            throw MachoErrors.Notice("That cynosural field is not lit.");
 
         var fleet = await fleets.FleetIdForCharacterAsync(character, cancellationToken);
         if (fleet is null || field is not null && fleet != await fleets.FleetIdForCharacterAsync(field.OwnerId, cancellationToken))
-            throw Notify("You are not in the fleet of that cynosural field.");
+            throw MachoErrors.Notice("You are not in the fleet of that cynosural field.");
         if (await ships.ShipTypeOfAsync(character, shipId, cancellationToken) is not { } hullType)
             throw Refusal("DeniedShipChanged");
 
@@ -131,7 +131,7 @@ public sealed class SpaceBridges(
         if (statics.Type(hullType) is not { } hull || !hull.Attributes.TryGetValue(JumpDriveRules.RangeAttribute, out var baseRange) || baseRange <= 0
             || !hull.Attributes.ContainsKey(JumpDriveRules.FuelPerLightYearAttribute)
             || !hull.Attributes.TryGetValue(JumpDriveRules.FuelTypeAttribute, out var jumpFuel))
-            throw Notify("Your ship has no jump drive.");
+            throw MachoErrors.Notice("Your ship has no jump drive.");
 
         var fitted = await ships.FittedModulesAsync(character, shipId, cancellationToken);
         var moduleStatesById = await moduleStates.StatesAsync(fitted.Select(module => module.ItemId), cancellationToken);
@@ -142,41 +142,41 @@ public sealed class SpaceBridges(
         if (generator.Attributes is null || !generator.Attributes.TryGetValue(JumpDriveRules.PortalDurationAttribute, out var lifetime) || lifetime <= 0
             || !generator.Attributes.TryGetValue(JumpDriveRules.PortalPassengerAttribute, out var passengerAttribute)
             || !generator.Attributes.TryGetValue(1298, out var fitsGroup) || (int)fitsGroup != hull.GroupId)
-            throw Notify("Your ship is not fitted with an online jump portal generator for that cynosural field.");
+            throw MachoErrors.Notice("Your ship is not fitted with an online jump portal generator for that cynosural field.");
 
         await SweepAsync();
         if (_bridges.ContainsKey(shipId))
-            throw Notify("That jump portal generator is already active.");
+            throw MachoErrors.Notice("That jump portal generator is already active.");
 
         var titan = generator.TypeId == JumpDriveRules.TitanGeneratorType;
         var industrial = generator.TypeId == JumpDriveRules.IndustrialGeneratorType;
         var kind = JumpDriveRules.KindOf(structureTypeId ?? field!.TypeId);
         if (titan && kind != JumpDriveRules.FieldKind.Standard && field?.Kind != SpaceContainers.BeaconKind)
-            throw Notify("A titan jump bridge goes only to a standard cynosural field or a beacon.");
+            throw MachoErrors.Notice("A titan jump bridge goes only to a standard cynosural field or a beacon.");
         if (industrial && kind != JumpDriveRules.FieldKind.Industrial)
-            throw Notify("An industrial jump bridge goes only to an industrial cynosural field.");
+            throw MachoErrors.Notice("An industrial jump bridge goes only to an industrial cynosural field.");
         if (!JumpDriveRules.MayJumpTo(kind, hull.GroupId))
-            throw Notify("That cynosural field does not take this ship.");
+            throw MachoErrors.Notice("That cynosural field does not take this ship.");
         if (systems.Get(destinationSystem) is { } entered && JumpDriveRules.EntryRefusal(entered.RegionId) is { } entry)
-            throw Notify(entry);
+            throw MachoErrors.Notice(entry);
         if ((titan || industrial) && systems.Get(origin) is { } place && Security.IsHighSecOrHigher(Security.ClassFromLevel(place.Security)))
-            throw Notify("Jump drives cannot be used in high-security space.");
-        var portalLevel = await LevelAsync(JumpDriveRules.JumpPortalGenerationSkill, character, cancellationToken);
+            throw MachoErrors.Notice("Jump drives cannot be used in high-security space.");
+        var portalLevel = await skills.LevelAsync(source, JumpDriveRules.JumpPortalGenerationSkill, character, cancellationToken);
         if (portalLevel < 1)
-            throw Notify("Your pilot cannot use a jump portal generator yet (Jump Portal Generation at level one).");
+            throw MachoErrors.Notice("Your pilot cannot use a jump portal generator yet (Jump Portal Generation at level one).");
 
         var lightYears = systems.LightYearsBetween(origin, destinationSystem) ?? throw Refusal("DeniedShipChanged");
-        var calibration = await LevelAsync(JumpDriveRules.CalibrationSkill, character, cancellationToken);
-        if (lightYears > JumpDriveRules.Range(baseRange, calibration, await PerLevelAsync(JumpDriveRules.CalibrationSkill, JumpDriveRules.CalibrationPerLevelAttribute, cancellationToken)))
-            throw Notify("That cynosural field is out of your jump drive's range.");
+        var calibration = await skills.LevelAsync(source, JumpDriveRules.CalibrationSkill, character, cancellationToken);
+        if (lightYears > JumpDriveRules.Range(baseRange, calibration, await statics.PerLevelAsync(JumpDriveRules.CalibrationSkill, JumpDriveRules.CalibrationPerLevelAttribute, cancellationToken)))
+            throw MachoErrors.Notice("That cynosural field is out of your jump drive's range.");
 
         var activationFuel = generator.Attributes.TryGetValue(JumpDriveRules.PortalFuelQuantityAttribute, out var baseActivationFuel)
             ? (long)Math.Ceiling(Math.Round(baseActivationFuel * (1 + portalLevel *
-                await PerLevelAsync(JumpDriveRules.JumpPortalGenerationSkill, JumpDriveRules.JumpPortalGenerationPerLevelAttribute, cancellationToken)), 6))
+                await statics.PerLevelAsync(JumpDriveRules.JumpPortalGenerationSkill, JumpDriveRules.JumpPortalGenerationPerLevelAttribute, cancellationToken)), 6))
             : 0;
         var activationType = generator.Attributes.TryGetValue(JumpDriveRules.PortalFuelTypeAttribute, out var strontium) ? (int)strontium : 0;
         if (activationFuel > 0 && await ships.FuelHeldAsync(character, shipId, activationType, cancellationToken) < activationFuel)
-            throw Notify("The bridge ship does not have enough jump portal activation fuel.");
+            throw MachoErrors.Notice("The bridge ship does not have enough jump portal activation fuel.");
 
         var capacitor = generator.Attributes.TryGetValue(JumpDriveRules.ModuleCapacitorAttribute, out var need) ? need : 0;
         var immobile = titan ? (long)lifetime : 0;
@@ -192,7 +192,7 @@ public sealed class SpaceBridges(
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             await CharacterShips.LockAsync(connection, transaction, character, cancellationToken);
             if (!await ships.ReserveBridgeActivationFuelAsync(connection, transaction, character, shipId, activationType, activationFuel, cancellationToken))
-                throw Notify("The bridge ship does not have enough jump portal activation fuel.");
+                throw MachoErrors.Notice("The bridge ship does not have enough jump portal activation fuel.");
             await scheduler.ScheduleAsync(connection, transaction, new JobSpec(ActivationRefund, scheduler.Now + SpaceJumpDrive.SpoolGraceMs)
                 { Key = key, Payload = activation }, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -271,30 +271,30 @@ public sealed class SpaceBridges(
         if (!_bridges.TryGetValue(bridgerShipId, out var bridge) || bridge.ExpiresAtMs <= now || bridge.DestinationSystemId != solarSystemId
             || bridge.BeaconId != beaconId || bridge.OriginSystemId != origin)
         {
-            throw Notify("That fleet bridge is no longer available.");
+            throw MachoErrors.Notice("That fleet bridge is no longer available.");
         }
         if (await fleets.FleetIdForCharacterAsync(character, cancellationToken) != bridge.FleetId)
         {
-            throw Notify("You are not in the fleet of that bridge.");
+            throw MachoErrors.Notice("You are not in the fleet of that bridge.");
         }
         if (shipId == bridge.BridgerShipId)
         {
-            throw Notify("You cannot jump through your own fleet bridge.");
+            throw MachoErrors.Notice("You cannot jump through your own fleet bridge.");
         }
         if (!bridge.StructureDestination &&
             (await deployed.GetAsync(bridge.FieldId, cancellationToken) is not { } target ||
              target.SolarSystemId != solarSystemId || !SpaceContainers.IsLitField(target, nowUnixMs())))
         {
-            throw Notify("That cynosural field is not lit.");
+            throw MachoErrors.Notice("That cynosural field is not lit.");
         }
         var bridgePosition = await space.PositionOfAsync(session, bridge.BridgerShipId, cancellationToken);
         if (bridgePosition is null)
         {
-            throw Notify("That fleet bridge is no longer available.");
+            throw MachoErrors.Notice("That fleet bridge is no longer available.");
         }
         if (!passengerPosition.Value.WithinSurfaceRange(bridgePosition.Value, JumpDriveRules.BridgeRangeMeters))
         {
-            throw Notify("You are too far away from the fleet bridge.");
+            throw MachoErrors.Notice("You are too far away from the fleet bridge.");
         }
         if (await ships.ShipTypeOfAsync(character, shipId, cancellationToken) is not { } passengerType)
         {
@@ -307,12 +307,12 @@ public sealed class SpaceBridges(
         }
         if (!JumpDriveRules.IsPassenger(bridge.PassengerAttribute, hull.Attributes))
         {
-            throw Notify("Your ship cannot pass through that jump bridge.");
+            throw MachoErrors.Notice("Your ship cannot pass through that jump bridge.");
         }
         var state = await fatigue.GetAsync(character, cancellationToken);
         if (state.CooldownUntilMs > now)
         {
-            throw Notify("Your jump drive is still cooling down.");
+            throw MachoErrors.Notice("Your jump drive is still cooling down.");
         }
         var passenger = await space.ScanFittingAsync(session, shipId, cancellationToken) ?? throw Refusal("DeniedShipChanged");
         var mass = Math.Max(hull.Attributes.GetValueOrDefault(JumpDriveRules.MassAttribute),
@@ -325,7 +325,7 @@ public sealed class SpaceBridges(
         var quantity = JumpDriveRules.BridgeFuelQuantity(lightYears, mass, bridge.PortalMassFactor, bridge.FuelPerLightYear, bridge.AdditionalConsumption);
         if (await ships.FuelHeldAsync(bridge.BridgerCharacterId, bridge.BridgerShipId, bridge.FuelTypeId, cancellationToken) < quantity)
         {
-            throw Notify("The bridge ship does not have enough jump portal fuel.");
+            throw MachoErrors.Notice("The bridge ship does not have enough jump portal fuel.");
         }
         var passengerMultiplier = hull.Attributes.TryGetValue(JumpDriveRules.FatigueMultiplierAttribute, out var own) ? own : 1.0;
         var (fatigueMs, cooldownMs) = JumpDriveRules.AfterJump(
@@ -342,7 +342,7 @@ public sealed class SpaceBridges(
             await CheckStructureDestinationAsync(bridge, cancellationToken);
             var fuelChanges = new List<ItemChanged>();
             if (!await ships.DebitJumpAsync(fatigue, spools, pending, next, cancellationToken, fuelChanges))
-                throw Notify("The bridge ship does not have enough jump portal fuel.");
+                throw MachoErrors.Notice("The bridge ship does not have enough jump portal fuel.");
             SendFuelChanges(bridge.BridgerCharacterId, fuelChanges);
         }
         finally
@@ -411,8 +411,7 @@ public sealed class SpaceBridges(
         ItemRow FuelRow(Item item)
         {
             var type = statics.Type(item.TypeId);
-            return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+            return ItemRows.Of(item, type);
         }
 
         try
@@ -503,23 +502,5 @@ public sealed class SpaceBridges(
         session.SendNotification("OnBridgeModeChange", "fleetid",
             new PyLong(bridge.BridgerShipId), new PyInt(bridge.DestinationSystemId), new PyLong(bridge.BeaconId), active ? PyBool.True : PyBool.False);
 
-    /// <summary>A skill's level of a character, 0 when it lacks the skill.</summary>
-    private async Task<int> LevelAsync(int skillTypeId, long characterId, CancellationToken cancellationToken)
-    {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        return await skills.LevelAsync(connection, null!, characterId, skillTypeId, cancellationToken);
-    }
-
-    /// <summary>A skill's percentage a level as a fraction, from its own SDE attribute.</summary>
-    private async Task<double> PerLevelAsync(int skillTypeId, int attribute, CancellationToken cancellationToken)
-    {
-        await statics.EnsureTypesAsync([skillTypeId], cancellationToken);
-        return statics.Type(skillTypeId) is { } skill && skill.Attributes.TryGetValue(attribute, out var percent)
-            ? percent / 100
-            : throw new InvalidOperationException($"skill {skillTypeId} has no attribute {attribute} in the SDE");
-    }
-
     private static MachoWrappedException Refusal(string name) => MachoErrors.ThrowUserError(name);
-
-    private static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
 }

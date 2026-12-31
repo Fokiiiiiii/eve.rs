@@ -919,7 +919,7 @@ public sealed partial class SpaceContainers
             throw Refuse("You must belong to the corporation that owns the control tower.");
         var hasConfigurationRole = sameCorporation && (isCeo || (roles & (DirectorRole | StarbaseConfigRole)) != 0);
         if (requireConfigurationRole && !hasConfigurationRole)
-            throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+            throw MachoErrors.CorporationAccessDenied();
         return (sameCorporation, hasConfigurationRole);
     }
 
@@ -970,7 +970,7 @@ public sealed partial class SpaceContainers
             var allianceId = session.GetInt("allianceid") ?? session.GetInt("allianceID") ?? 0;
             var sameAlliance = record.AllianceId > 0 && allianceId == record.AllianceId;
             if (!HasPosUsagePermission(permission, sameCorporation, sameAlliance, session.GetInt("corprole") ?? 0))
-                throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+                throw MachoErrors.CorporationAccessDenied();
         }
     }
 

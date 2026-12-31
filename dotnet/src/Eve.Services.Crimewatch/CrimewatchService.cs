@@ -77,15 +77,6 @@ public sealed partial class CrimewatchService(
         return Py.Tuple(bound, result);
     }
 
-    private static long? Number(PyValue value) => value switch
-    {
-        PyInt integer => integer.Value,
-        PyLong integer => integer.Value,
-        PyReal real when double.IsFinite(real.Value) && real.Value == Math.Truncate(real.Value) &&
-            real.Value >= long.MinValue && real.Value < 9_223_372_036_854_775_808d => (long)real.Value,
-        _ => null,
-    };
-
     private static double? Numeric(PyValue value) => value switch
     {
         PyInt integer => integer.Value,
@@ -140,7 +131,7 @@ public sealed partial class CrimewatchService(
         {
             return new PyInt(SafetyLevel.Full);
         }
-        double? requested = call.Arg(0) switch { PyReal real => real.Value, var other => Number(other) };
+        double? requested = call.Arg(0) switch { PyReal real => real.Value, var other => WireRead.Whole(other) };
         return new PyInt(await store.SetSafetyAsync(character, requested, nowUnixMs(), call.Cancellation));
     }
 
@@ -153,7 +144,7 @@ public sealed partial class CrimewatchService(
 
     /// <summary><c>GetCharacterSecurityStatus(characterID)</c>: that character's security status (the caller's own when none is named).</summary>
     [Method("GetCharacterSecurityStatus")]
-    public ValueTask<PyValue> GetCharacterSecurityStatus(ServiceCall call) => SecurityStatus(Number(call.Arg(0)) is { } named and > 0 ? named : call.Session.CharacterId, call.Cancellation);
+    public ValueTask<PyValue> GetCharacterSecurityStatus(ServiceCall call) => SecurityStatus(WireRead.Whole(call.Arg(0)) is { } named and > 0 ? named : call.Session.CharacterId, call.Cancellation);
 
     /// <summary><c>GetSecurityStatusTransactions()</c>: the character's persisted security_status relation history as the client's CRowset.</summary>
     /// <summary>Consumes a duel response; an accepted, valid challenge creates the pair LE in the shared crimewatchRuntime store.</summary>
@@ -162,7 +153,7 @@ public sealed partial class CrimewatchService(
     public async ValueTask<PyValue> StartDuelChallenge(ServiceCall call)
     {
         if (call.Session.CharacterId is { } challengerCharacterId &&
-            Number(call.Arg(0)) is { } targetCharacterId &&
+            WireRead.Whole(call.Arg(0)) is { } targetCharacterId &&
             targetCharacterId > 0 &&
             targetCharacterId != challengerCharacterId)
         {
@@ -180,8 +171,8 @@ public sealed partial class CrimewatchService(
     public async ValueTask<PyValue> RespondToDuelChallenge(ServiceCall call)
     {
         if (call.Session.CharacterId is { } responderCharacterId &&
-            Number(call.Arg(0)) is { } challengerCharacterId &&
-            Number(call.Arg(1)) is { } challengeExpiresAtFileTime)
+            WireRead.Whole(call.Arg(0)) is { } challengerCharacterId &&
+            WireRead.Whole(call.Arg(1)) is { } challengeExpiresAtFileTime)
         {
             await runtime.RespondToDuelChallengeAsync(
                 responderCharacterId,
@@ -256,7 +247,7 @@ public sealed partial class KillRightMgrService(
         if (targetIds.Count > 500)
             throw Eve.Services.MachoErrors.ThrowUserError("CRIMEWATCH_BULK_LIMIT_EXCEEDED");
         var requestedTargets = targetIds
-            .Select(Number)
+            .Select(WireRead.Whole)
             .Where(id => id is > 0)
             .Select(id => id!.Value)
             .ToHashSet();
@@ -289,7 +280,7 @@ public sealed partial class KillRightMgrService(
     public async ValueTask<PyValue> ActivateKillRight(ServiceCall call)
     {
         if (call.Session.CharacterId is not { } activatorCharacterId || activatorCharacterId <= 0
-            || Number(call.Arg(0)) is not { } killRightId || killRightId <= 0)
+            || WireRead.Whole(call.Arg(0)) is not { } killRightId || killRightId <= 0)
         {
             throw Eve.Services.MachoErrors.ThrowUserError("NoValidKillRight");
         }
@@ -316,7 +307,7 @@ public sealed partial class KillRightMgrService(
     public async ValueTask<PyValue> BuyKillRight(ServiceCall call)
     {
         if (call.Session.CharacterId is not { } buyerCharacterId || buyerCharacterId <= 0
-            || Number(call.Arg(0)) is not { } killRightId || killRightId <= 0)
+            || WireRead.Whole(call.Arg(0)) is not { } killRightId || killRightId <= 0)
         {
             throw Eve.Services.MachoErrors.ThrowUserError("NoValidKillRight");
         }
@@ -473,12 +464,4 @@ public sealed partial class KillRightMgrService(
         }
         return null;
     }
-
-    private static long? Number(PyValue value) => value switch
-    {
-        PyInt integer => integer.Value,
-        PyLong integer => integer.Value,
-        PyReal real when double.IsFinite(real.Value) && real.Value == Math.Truncate(real.Value) => (long)real.Value,
-        _ => null,
-    };
 }

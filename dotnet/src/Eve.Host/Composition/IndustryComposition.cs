@@ -1,3 +1,4 @@
+using Eve.Services.Ships;
 using System.Net;
 using System.Net.Sockets;
 using Eve.Characters;
@@ -1459,8 +1460,7 @@ internal sealed partial class CharacterServicesComposition
                     rows = created.Where(item => types.ContainsKey(item.TypeId)).Select(item =>
                     {
                         var type = types[item.TypeId];
-                        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                            item.Singleton ? -1 : item.Quantity, type.GroupId, type.CategoryId);
+                        return ItemRows.Of(item, type);
                     }).ToArray();
                 }
                 var inventoryTypes = change.InventoryChanges is { Length: > 0 } inventoryChanges

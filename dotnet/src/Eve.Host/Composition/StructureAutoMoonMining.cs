@@ -174,7 +174,7 @@ internal sealed partial class CharacterServicesComposition
         var nextHarvestMs = await ReadNextAutoMoonHarvestMsAsync(connection, structureId, cancellationToken);
         var details = new PyDict(
         [
-            Entry("moonID", WireId(profile!.MoonId)),
+            Entry("moonID", InventoryWire.Id(profile!.MoonId)),
             Entry("nextHarvestTime", nextHarvestMs is > 0
                 ? Py.FileTimeLong(checked(FileTimeEpochOffset + nextHarvestMs.Value * FileTimeTicksPerMillisecond))
                 : PyNone.Instance),
@@ -386,9 +386,5 @@ internal sealed partial class CharacterServicesComposition
 
     private static PyValue NumericDictionary(IReadOnlyDictionary<int, long> values) => new PyDict(
         [.. values.OrderBy(pair => pair.Key).Select(pair => new KeyValuePair<PyValue, PyValue>(
-            WireId(pair.Key), WireId(pair.Value)))]);
-
-    private static PyValue WireId(long value) => value is >= int.MinValue and <= int.MaxValue
-        ? new PyInt((int)value)
-        : new PyLong(value);
+            InventoryWire.Id(pair.Key), InventoryWire.Id(pair.Value)))]);
 }

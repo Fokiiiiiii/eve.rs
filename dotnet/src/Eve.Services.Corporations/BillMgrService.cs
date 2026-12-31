@@ -73,7 +73,7 @@ public sealed class BillMgrService(
 
             case "GetCorporationBillsReceivable":
             {
-                var corporationId = await CurrentCorporationIdAsync(call);
+                var corporationId = await corporations.CurrentIdAsync(call);
                 if (corporationId <= 0) return new PyList([]);
                 var authority = await RequireAuthorityAsync(call, AccountantOrJuniorRoles);
                 if (authority.Corporation.Id != corporationId) throw BillAccessDenied();
@@ -99,7 +99,7 @@ public sealed class BillMgrService(
 
     private async ValueTask<PyValue> GetCorporationBillsAsync(ServiceCall call)
     {
-        var corporationId = await CurrentCorporationIdAsync(call);
+        var corporationId = await corporations.CurrentIdAsync(call);
         if (corporationId <= 0) return new PyList([]);
         var authority = await RequireAuthorityAsync(call, AccountantOrJuniorRoles);
         if (authority.Corporation.Id != corporationId) throw BillAccessDenied();
@@ -187,24 +187,10 @@ public sealed class BillMgrService(
         return ownerIds;
     }
 
-    private async ValueTask<long> CurrentCorporationIdAsync(ServiceCall call)
-    {
-        var corporationId = SessionCorporationId(call.Session);
-        if (corporationId <= 0) return 0;
-        var corporation = await corporations.GetAsync(corporationId, call.Cancellation);
-        if (corporation is null) return 0;
-        if (corporation.IsNpc) return corporationId;
-        var characterId = call.Session.CharacterId.GetValueOrDefault();
-        if (characterId <= 0 || await corporations.MemberAsync(characterId, call.Cancellation) is not { } member ||
-            member.CorporationId != corporationId)
-            return 0;
-        return corporationId;
-    }
-
     private async ValueTask<CorporationAuthority> RequireAuthorityAsync(ServiceCall call, long requiredRoles)
     {
         var actorId = call.Session.CharacterId.GetValueOrDefault();
-        var corporationId = SessionCorporationId(call.Session);
+        var corporationId = call.Session.CorporationId;
         if (actorId <= 0 || corporationId <= 0) throw BillAccessDenied();
         var corporation = await corporations.GetAsync(corporationId, call.Cancellation);
         var member = await corporations.MemberAsync(actorId, call.Cancellation);
@@ -230,8 +216,7 @@ public sealed class BillMgrService(
             throw BillAccessDenied();
     }
 
-    private static Exception BillAccessDenied() => MachoErrors.ThrowUserError("CrpAccessDenied",
-        ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Wallet/WalletWindow/AccessRestricted"))));
+    private static Exception BillAccessDenied() => MachoErrors.CorporationAccessDenied("UI/Wallet/WalletWindow/AccessRestricted");
 
     internal PyValue WireBill(CorporationOfficeRentBill bill) => Py.KeyVal(
         ("billID", Py.Number(bill.BillId)),
@@ -247,7 +232,7 @@ public sealed class BillMgrService(
         ("externalID", new PyInt(OfficeRentalTypeId)),
         ("externalID2", Py.Number(bill.StationId)));
 
-      private static PyValue WireBill(CorporationBill bill) => Py.KeyVal(
+      internal static PyValue WireBill(CorporationBill bill) => Py.KeyVal(
           ("billID",Py.Number(bill.BillId)),
           ("billTypeID",new PyInt(bill.BillTypeId)),
           ("amount",Py.Number((double)bill.AmountIsk)),
@@ -346,12 +331,6 @@ public sealed class BillMgrService(
     {
         if (value is PyNone) return 1000;
         return TryIntegral(value, out var key) && key is >= 1000 and <= 1006 ? (int)key : 0;
-    }
-
-    private static long SessionCorporationId(ClientSession session)
-    {
-        var corporationId = session.GetInt("corporationID") ?? 0;
-        return corporationId > 0 ? corporationId : Math.Max(0, session.GetInt("corpid") ?? 0);
     }
 
     private sealed record CorporationAuthority(Corporation Corporation, SessionRoles Roles);

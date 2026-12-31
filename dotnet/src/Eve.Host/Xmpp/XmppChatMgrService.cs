@@ -20,7 +20,7 @@ public sealed partial class XmppChatMgrService(XmppChatHub hub)
 
     [Method("EnsureResourceWarsChannelExists")]
     public PyValue EnsureResourceWarsChannelExists(ServiceCall call) =>
-        hub.EnsureResourceWarsChannel(PositiveId(call.Arg(0))) is { } room ? new PyStr(room) : PyNone.Instance;
+        hub.EnsureResourceWarsChannel(WireRead.Positive(call.Arg(0))) is { } room ? new PyStr(room) : PyNone.Instance;
 
     [Method("GetHelpChannel")]
     public PyValue GetHelpChannel(ServiceCall call)
@@ -68,7 +68,7 @@ public sealed partial class XmppChatMgrService(XmppChatHub hub)
     public async Task<PyValue> AddCharacterToChannel(ServiceCall call)
     {
         var room = (JsSemantics.StringValue(call.Arg(0)) ?? "").Split('@')[0].Trim();
-        var characterId = PositiveId(call.Arg(1));
+        var characterId = WireRead.Positive(call.Arg(1));
         var reason = JsSemantics.StringValue(call.Arg(2)) ?? "";
         return await hub.AddCharacterToChannelAsync(call.Session, room, characterId, reason, call.Cancellation).ConfigureAwait(false)
             ? PyBool.True
@@ -88,9 +88,9 @@ public sealed partial class XmppChatMgrService(XmppChatHub hub)
     public async Task<PyValue> GMMute(ServiceCall call)
     {
         var room = (JsSemantics.StringValue(call.Arg(0)) ?? "").Split('@')[0].Trim();
-        var characterId = PositiveId(call.Arg(1));
+        var characterId = WireRead.Positive(call.Arg(1));
         var reason = JsSemantics.StringValue(call.Arg(2)) ?? "";
-        var durationSeconds = PositiveId(call.Arg(3));
+        var durationSeconds = WireRead.Positive(call.Arg(3));
         return await hub.GmMutePlayerChannelAsync(call.Session, room, characterId, reason, durationSeconds, call.Cancellation)
             .ConfigureAwait(false)
             ? PyBool.True
@@ -101,7 +101,7 @@ public sealed partial class XmppChatMgrService(XmppChatHub hub)
     public async Task<PyValue> GMUnmute(ServiceCall call)
     {
         var room = (JsSemantics.StringValue(call.Arg(0)) ?? "").Split('@')[0].Trim();
-        var characterId = PositiveId(call.Arg(1));
+        var characterId = WireRead.Positive(call.Arg(1));
         return await hub.GmUnmutePlayerChannelAsync(call.Session, room, characterId, call.Cancellation)
             .ConfigureAwait(false)
             ? PyBool.True
@@ -111,7 +111,7 @@ public sealed partial class XmppChatMgrService(XmppChatHub hub)
     [Method("CreatePrivateChannel")]
     public PyValue CreatePrivateChannel(ServiceCall call)
     {
-        var targetCharacterId = PositiveId(call.Arg(0));
+        var targetCharacterId = WireRead.Positive(call.Arg(0));
         var room = hub.PrivateRoomName(call.Session, targetCharacterId);
         return room is null ? PyNone.Instance : new PyStr(room);
     }
@@ -119,11 +119,4 @@ public sealed partial class XmppChatMgrService(XmppChatHub hub)
     [Method("ResyncSystemChannelAccess")]
     public PyValue ResyncSystemChannelAccess(ServiceCall call) =>
         Eve.Services.Py.List(hub.ResyncChannels(call.Session).Select(channel => (PyValue)new PyStr(channel)).ToArray());
-
-    private static long PositiveId(PyValue value) => value switch
-    {
-        PyInt number when number.Value > 0 => number.Value,
-        PyLong number when number.Value > 0 => number.Value,
-        _ => 0,
-    };
 }

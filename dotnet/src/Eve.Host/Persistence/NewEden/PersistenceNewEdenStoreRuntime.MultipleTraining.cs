@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Eve.Marshal;
@@ -71,17 +72,17 @@ public sealed partial class PersistenceNewEdenStoreRuntime
                 var key = pair.TokenId.ToString(CultureInfo.InvariantCulture);
                 if (accountTokens[key] is not JsonObject token)
                     continue; // already consumed, or not this account's: nothing to activate
-                if (pair.MassTokenId > 0 && Integer(token["massTokenID"]) != pair.MassTokenId)
+                if (pair.MassTokenId > 0 && StoredJson.Integer(token["massTokenID"]) != pair.MassTokenId)
                     continue;
                 if (String(token["status"]) is not ("" or "pending"))
                     continue;
                 if (!IsRedeemTokenAvailable(token, ToFileTime(nowUnix)))
                     continue;
                 var soulbound = token["soulbound"] is JsonValue flag && flag.TryGetValue<bool>(out var isSoulbound) && isSoulbound;
-                if (!soulbound || Array.IndexOf(TrainingCertificateTypeIds, checked((int)Integer(token["typeID"]))) < 0)
+                if (!soulbound || Array.IndexOf(TrainingCertificateTypeIds, checked((int)StoredJson.Integer(token["typeID"]))) < 0)
                     continue;
                 consumedKeys.Add(key);
-                units += Math.Max(1, Integer(token["quantity"], 1));
+                units += Math.Max(1, StoredJson.Integer(token["quantity"], 1));
             }
             if (units == 0)
                 return await GetActiveSlotsAsync(authenticatedUserId, cancellationToken);

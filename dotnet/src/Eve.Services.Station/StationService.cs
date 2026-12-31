@@ -21,13 +21,6 @@ public sealed partial class StationService(StationCatalog stations, PgCharacterS
 
     private static PyValue None => PyNone.Instance;
 
-    private static long? IdOf(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
-
     /// <summary>The station the session is docked at.</summary>
     private Universe.Station? StationOf(ClientSession session) =>
         session.GetInt("stationid") is { } id ? stations.Get(id) : null;
@@ -59,14 +52,14 @@ public sealed partial class StationService(StationCatalog stations, PgCharacterS
     /// <summary><c>GetStation(stationID)</c>: the record, to be kept by the client. A station that does not exist is answered with None.</summary>
     [Method("GetStation")]
     public PyValue GetStation(ServiceCall call) =>
-        IdOf(call.Arg(0)) is { } id && stations.Get(id) is { } station
+        WireRead.Integer(call.Arg(0)) is { } id && stations.Get(id) is { } station
             ? ObjectCaching.MethodResult(Record(station), nowUnixMs())
             : None;
 
     [Method("GetStationsForOwner")]
     public PyValue GetStationsForOwner(ServiceCall call)
     {
-        var ownerId = IdOf(call.Arg(0)) ?? 0;
+        var ownerId = WireRead.Integer(call.Arg(0)) ?? 0;
         if (ownerId <= 0)
         {
             return new PyList([]);
@@ -152,7 +145,7 @@ public sealed partial class StationService(StationCatalog stations, PgCharacterS
     [Method("GetSolarSystem")]
     public PyValue GetSolarSystem(ServiceCall call)
     {
-        if (IdOf(call.Arg(0)) is { } requestedId)
+        if (WireRead.Integer(call.Arg(0)) is { } requestedId)
         {
             if (requestedId is not > 0 || requestedId > int.MaxValue)
                 return None;
@@ -204,7 +197,7 @@ public sealed partial class StationService(StationCatalog stations, PgCharacterS
     [Method("GetSystemsForAlliance")]
     public async ValueTask<PyValue> GetSystemsForAlliance(ServiceCall call)
     {
-        var allianceId = IdOf(call.Arg(0)) ?? 0;
+        var allianceId = WireRead.Integer(call.Arg(0)) ?? 0;
         if (allianceId <= 0)
             return new PyList([]);
         var readSystems = sovereigntySystemsForAlliance ?? throw new InvalidOperationException(

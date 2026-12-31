@@ -18,8 +18,8 @@ public sealed partial class DogmaIMService
             argument = set;
         var ids = argument switch
         {
-            PyList list => list.Items.Select(IdOf).OfType<long>().ToArray(),
-            PyTuple tuple => tuple.Items.Select(IdOf).OfType<long>().ToArray(),
+            PyList list => list.Items.Select(WireRead.Integer).OfType<long>().ToArray(),
+            PyTuple tuple => tuple.Items.Select(WireRead.Integer).OfType<long>().ToArray(),
             _ => [],
         };
         var drones = await ships.DroneBayConditionsAsync(character, snapshot.Ship.Id, ids, call.Cancellation);

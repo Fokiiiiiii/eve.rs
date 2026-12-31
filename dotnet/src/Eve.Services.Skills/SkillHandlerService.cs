@@ -873,9 +873,9 @@ public static SkillAugmentationReader CreateAugmentationReader(
     private IReadOnlyList<(int SkillTypeId, int TargetLevel)> SkillPointTargets(PyValue value)
     {
         var targets = new List<(int SkillTypeId, int TargetLevel)>();
-        foreach (var raw in ItemsOf(value))
+        foreach (var raw in WireRead.Items(value))
         {
-            var pair = ItemsOf(raw);
+            var pair = WireRead.Items(raw);
             if (pair.Count != 2 ||
                 IdOf(pair[0]) is not { } typeId || typeId <= 0 || typeId > int.MaxValue ||
                 IdOf(pair[1]) is not { } targetLevel || targetLevel is < 1 or > 5 ||

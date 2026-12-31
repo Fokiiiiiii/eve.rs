@@ -107,17 +107,10 @@ public sealed partial class CharMgrService(
     public static long EmpireOf(long corporationId, long? factionId) =>
         EmpireOfCorporation.TryGetValue(corporationId, out var empire) ? empire : factionId ?? 0;
 
-    private static long? IdOf(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
-
     private static bool PageValue(PyValue value, out int pageValue)
     {
         pageValue = 0;
-        var number = IdOf(value);
+        var number = WireRead.Integer(value);
         if (number is null || number < 0 || number > int.MaxValue)
         {
             return false;
@@ -216,7 +209,7 @@ public sealed partial class CharMgrService(
 
     private async ValueTask<Character?> CharacterAsync(ServiceCall call)
     {
-        var id = IdOf(call.Arg(0));
+        var id = WireRead.Integer(call.Arg(0));
         return id is null ? null : await ReadCharacterByIdAsync(id.Value, call.Cancellation);
     }
 
@@ -370,8 +363,8 @@ public sealed partial class CharMgrService(
         };
         var sessionCharacterId = call.Session.CharacterId.GetValueOrDefault();
         if (sessionCharacterId <= 0 || parameters.Count < 2 ||
-            IdOf(parameters[0]) != sessionCharacterId ||
-            IdOf(parameters[1]) != globalAssetsContainerId)
+            WireRead.Integer(parameters[0]) != sessionCharacterId ||
+            WireRead.Integer(parameters[1]) != globalAssetsContainerId)
         {
             return None;
         }
@@ -648,13 +641,6 @@ public sealed partial class CharMgrService(
         return value is PyDict or PyList or PyTuple or PyObjectEx or PyObject;
     }
 
-    private static IReadOnlyList<PyValue> ListItems(PyValue value) => value switch
-    {
-        PyList list => list.Items,
-        PyTuple tuple => tuple.Items,
-        _ => [],
-    };
-
     private static HashSet<long> BoundedContactOwnerIds(PyValue value)
     {
         var items = value switch
@@ -872,7 +858,7 @@ public sealed partial class CharMgrService(
 
     public async ValueTask<PyValue> GetOwnerNote(ServiceCall call)
     {
-        var noteId = IdOf(call.Arg(0)) ?? 0;
+        var noteId = WireRead.Integer(call.Arg(0)) ?? 0;
         var note = readOwnerNote is not null && call.Session.CharacterId is > 0 and var owner
             ? await readOwnerNote(owner, noteId, call.Cancellation)
             : (await ReadPersonalDataAsync(call)).OwnerNotes.FirstOrDefault(entry => entry.NoteId == noteId);
@@ -887,7 +873,7 @@ public sealed partial class CharMgrService(
 
     public async ValueTask<PyValue> GetNote(ServiceCall call)
     {
-        var itemId = IdOf(call.Arg(0)) ?? 0;
+        var itemId = WireRead.Integer(call.Arg(0)) ?? 0;
         var data = await ReadPersonalDataAsync(call);
         return new PyStr(data.ItemNotes.GetValueOrDefault(itemId, ""));
     }
@@ -918,7 +904,7 @@ public sealed partial class CharMgrService(
     [Method("GetOrganizationInfoForCharacters")]
     public async ValueTask<PyValue> GetOrganizationInfoForCharacters(ServiceCall call)
     {
-        var requestedIds = ListItems(call.Arg(0));
+        var requestedIds = WireRead.Items(call.Arg(0));
         if (requestedIds.Count > MaxOrganizationInfoCharacterIds)
         {
             throw MachoErrors.ThrowUserError("CHARMGR_BULK_LIMIT_EXCEEDED");
@@ -1233,7 +1219,7 @@ public sealed partial class CharMgrService(
             return None;
         }
 
-        var beforeKillId = call.Arg(1) is PyNone ? 0L : IdOf(call.Arg(1));
+        var beforeKillId = call.Arg(1) is PyNone ? 0L : WireRead.Integer(call.Arg(1));
         if (call.Args.Count < 2 ||
             !PageValue(call.Arg(0), out var num) ||
             beforeKillId is null or < 0 ||
@@ -1452,7 +1438,7 @@ public sealed partial class HomeStationService(
             await homeStations.ReadCharacterAsync(call) is not { } character)
             throw ValidationError(InvalidCandidate);
 
-        var stationId = ParseStationId(call.Arg(0));
+        var stationId = WireRead.Integer(call.Arg(0));
         var candidates = await homeStations.ResolveCandidatesAsync(character, call);
         var candidate = candidates.FirstOrDefault(item => item.Location.Id == stationId);
         if (stationId is null || candidate is null)
@@ -1539,13 +1525,6 @@ public sealed partial class HomeStationService(
     // Thera has wormhole space, but retail allows home stations in its NPC stations.
     private static bool IsWormholeHomeStationSystem(int solarSystemId) =>
         solarSystemId is >= 31_000_000 and <= 31_999_999 && solarSystemId != 31_000_005;
-
-    private static long? ParseStationId(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
 
     private static void SetSessionHomeStation(ClientSession session, long stationId)
     {

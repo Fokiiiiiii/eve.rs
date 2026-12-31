@@ -10,8 +10,6 @@ public static class SkillNotifications
 
     private static KeyValuePair<PyValue, PyValue> Field(string name, PyValue value) => new(new PyStr(name), value);
 
-    private static PyValue Time(long? fileTime) => fileTime is { } value ? new PyLong(value) : PyNone.Instance;
-
     /// <summary>The queue as the client keeps it: a line each, with the points and, when it runs, the times.</summary>
     public static PyValue Queue(IEnumerable<ProjectedEntry> lines) => new PyList([.. lines.Select(line => (PyValue)new PyObject(
         new PyStr(QueueKeyVal),
@@ -21,8 +19,8 @@ public static class SkillNotifications
             Field("queuePosition", new PyInt(line.Position)),
             Field("trainingTypeID", new PyInt(line.TypeId)),
             Field("trainingDestinationSP", new PyInt(line.DestinationPoints)),
-            Field("trainingEndTime", Time(line.End)),
-            Field("trainingStartTime", Time(line.Start)),
+            Field("trainingEndTime", Py.LongOrNone(line.End)),
+            Field("trainingStartTime", Py.LongOrNone(line.Start)),
             Field("trainingToLevel", new PyInt(line.ToLevel)),
         ])))]);
 

@@ -438,23 +438,20 @@ public sealed class WarpVectorMgrService(
             : null;
 
         if (itemId <= 0 || item is null)
-            throw Notify("Warp vector item not found.");
+            throw MachoErrors.Notice("Warp vector item not found.");
         if (item.GroupId != WarpVectorGroupId)
-            throw Notify("The selected item is not warp vector data.");
+            throw MachoErrors.Notice("The selected item is not warp vector data.");
         if (characterId > 0 && item.OwnerId != characterId)
-            throw Notify("You do not own this warp vector data.");
+            throw MachoErrors.Notice("You do not own this warp vector data.");
         if (item.Quantity < 1)
-            throw Notify("Warp vector data is not available.");
+            throw MachoErrors.Notice("Warp vector data is not available.");
 
         if (useVector is not null &&
             await useVector(call, item, call.Cancellation).ConfigureAwait(false) is { } response)
             return response;
 
-        throw Notify(DestinationUnavailable);
+        throw MachoErrors.Notice(DestinationUnavailable);
     }
-
-    private static MachoWrappedException Notify(string text) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
 }
 
 // The Host validates the durable connection; the simulation owns the ship's local jump and arrival.

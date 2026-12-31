@@ -47,7 +47,7 @@ public sealed class ShipLogoTests
         new ShipLogoGateway(reloaded, rig.Characters, new ItemTypeCatalog(new SdeReader(rig.Source)), rig.CharacterSessions, notices, rig.Space)
             .Register(handlers);
         var location = new ProtoWriter();
-        location.Message(1, SkillPlanWire.EncodeTypeId(ship));
+        location.Message(1, ProtoWriter.Identifier(ship));
         location.Uint(2, slot);
         var fitting = new ProtoWriter();
         fitting.Message(1, location.ToArray());
@@ -61,8 +61,8 @@ public sealed class ShipLogoTests
 
         session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
         var entitlement = new ProtoWriter();
-        entitlement.Message(1, SkillPlanWire.EncodeTypeId(character));
-        entitlement.Message(2, SkillPlanWire.EncodeTypeId(hull));
+        entitlement.Message(1, ProtoWriter.Identifier(character));
+        entitlement.Message(2, ProtoWriter.Identifier(hull));
         var request = new ProtoWriter();
         request.Message(1, entitlement.ToArray());
         // Simulate the revoke committing before the session receives its refreshed fittings.

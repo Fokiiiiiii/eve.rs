@@ -154,6 +154,10 @@ public static class Py
         return !significand.Any(character => character is >= '1' and <= '9');
     }
 
+    public static PyValue IntegerOrNone(int? value) => value is { } number ? new PyInt(number) : PyNone.Instance;
+
+    public static PyValue LongOrNone(long? value) => value is { } number ? new PyLong(number) : PyNone.Instance;
+
     public static PyList List(params PyValue[] items) => new(items);
 
     public static PyTuple Tuple(params PyValue[] items) => new(items);

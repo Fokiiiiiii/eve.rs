@@ -632,7 +632,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     public void RequirePublicMoveSettled(ClientSession session)
     {
         if (_pendingDockedEntries.ContainsKey((ulong)session.SessionId) || (_pilots.TryGetValue((ulong)session.SessionId, out var pilot) && pilot.PendingPublicMove is not null))
-            throw Notify("A space relocation is still being resolved.");
+            throw MachoErrors.Notice("A space relocation is still being resolved.");
     }
 
     /// <summary>The solar system the session's ship is in, or null when it is not in space.</summary>
@@ -813,7 +813,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         // the client's disallowScanning flag: its probe window closes in such a system and it names no refusal, so the wording is ours
         if (!ScanningAllowedFor(session))
         {
-            throw Notify("Scanner probes cannot be launched in this system.");
+            throw MachoErrors.Notice("Scanner probes cannot be launched in this system.");
         }
         return (Probes ?? throw new InvalidOperationException("The scanner probe provider is missing.")).LaunchAsync(session, moduleId, count, cancellationToken);
     }
@@ -862,10 +862,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// <summary>The region of a solar system (for the Pochven and wormhole rules), or null when the system is not known.</summary>
     public int? RegionOfSystem(int solarSystemId) => _systems.Get(solarSystemId)?.RegionId;
 
-    private static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
-
     private static MachoWrappedException MovementRefused(PolicyDecision decision, string action) =>
-        Notify(decision.BlockReason switch
+        MachoErrors.Notice(decision.BlockReason switch
         {
             PolicyBlockReason.WeaponsTimer => $"You cannot {action} while your weapons timer is active.",
             PolicyBlockReason.CriminalTimer => $"You cannot {action} while your criminal timer is active in high-security space.",

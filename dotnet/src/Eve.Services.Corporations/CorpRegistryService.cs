@@ -43,8 +43,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     };
 
     private static MachoWrappedException CorporationAccessDenied() =>
-        MachoErrors.ThrowUserError("CrpAccessDenied",
-            ("reason",Py.List(new PyInt(101),new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+        MachoErrors.CorporationAccessDenied();
 
     [Method("ApplyToJoinAlliance")]
     public async ValueTask<PyValue> ApplyToJoinAlliance(ServiceCall call)
@@ -121,7 +120,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     public async ValueTask<PyValue> GetMember(ServiceCall call)
     {
         var corporation = await RequireRosterAccessAsync(call);
-        return PositiveId(call.Arg(0)) is { } id &&
+        return WireRead.PositiveOrNull(call.Arg(0)) is { } id &&
             await store.MemberAsync(id, call.Cancellation) is { } member && member.CorporationId == corporation.Id &&
             await characters.GetAsync(id, call.Cancellation) is { } character
                 ? CorporationWire.Member(member, character.Name) : PyNone.Instance;
@@ -358,7 +357,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
                     }));
                 }
                 else if (Text(action.Property) == "baseID" && action.Verb == ctvSet)
-                    row[12] = new PyInt(PositiveId(action.Value) ?? 0);
+                    row[12] = new PyInt(WireRead.PositiveOrNull(action.Value) ?? 0);
                 else
                     throw new CorporationError("CORPORATION_ACCESS_DENIED");
             }
@@ -855,12 +854,6 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     private static PyValue GroupApplications(IReadOnlyList<Application> applications,Func<Application,long> key) =>
         new PyDict([.. applications.GroupBy(key).Select(group => new KeyValuePair<PyValue,PyValue>(
             new PyInt(group.Key),new PyList([.. group.Select(ApplicationRow)])))]);
-    private static long? PositiveId(PyValue value) => value switch
-    {
-        PyInt id when id.Value > 0 => id.Value,
-        PyLong id when id.Value > 0 => id.Value,
-        _ => null,
-    };
     private static string Text(PyValue value) => JsSemantics.StringValue(value) ?? "";
     private static int Status(PyValue value) => value switch
     {
@@ -952,7 +945,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     [Method("InsertApplication")]
     public async ValueTask<PyValue> InsertApplication(ServiceCall call)
     {
-        if (call.Session.CharacterId is not { } character || PositiveId(call.Arg(0)) is not { } corporation)
+        if (call.Session.CharacterId is not { } character || WireRead.PositiveOrNull(call.Arg(0)) is not { } corporation)
             return PyNone.Instance;
         var text = Text(call.Arg(1));
         if (text.Length > 1000)
@@ -967,7 +960,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var corporation = await Current(call);
         if (corporation is null || call.Session.CharacterId is not { } inviter)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
-        if (PositiveId(call.Arg(0)) is not { } character)
+        if (WireRead.PositiveOrNull(call.Arg(0)) is not { } character)
             throw new CorporationError("CHARACTER_NOT_FOUND");
         var invitation = await store.CreateInvitationWithApplicationAsync(character,corporation.Id,inviter,call.Cancellation);
         await NotifyApplicationChangedAsync(call,invitation.Application,inviter);
@@ -976,7 +969,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     [Method("UpdateApplicationOffer")]
     public async ValueTask<PyValue> UpdateApplicationOffer(ServiceCall call)
     {
-        if (PositiveId(call.Arg(0)) is not { } applicationId || PositiveId(call.Arg(2)) is not { } corporation)
+        if (WireRead.PositiveOrNull(call.Arg(0)) is not { } applicationId || WireRead.PositiveOrNull(call.Arg(2)) is not { } corporation)
             return PyNone.Instance;
         var status = Status(call.Arg(4));
         if (status is not (1 or 2 or 3 or 4 or 5 or 6 or 7) || call.Session.CharacterId is not { } actor)
@@ -998,7 +991,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
 
         var application = await store.ApplicationAsync(applicationId,corporation,call.Cancellation);
         if (application is null) return PyNone.Instance;
-        if (PositiveId(call.Arg(1)) is { } character && character != application.CharacterId)
+        if (WireRead.PositiveOrNull(call.Arg(1)) is { } character && character != application.CharacterId)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var applicationText = Text(call.Arg(3));
         var responseText = Text(call.Arg(5));
@@ -1116,9 +1109,9 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var patch = new Dictionary<string,long?>
         {
-            ["shape1"] = PositiveId(call.Arg(0)),["shape2"] = PositiveId(call.Arg(1)),["shape3"] = PositiveId(call.Arg(2)),
-            ["color1"] = PositiveId(call.Arg(3)),["color2"] = PositiveId(call.Arg(4)),["color3"] = PositiveId(call.Arg(5)),
-            ["typeface"] = PositiveId(call.Arg(6))
+            ["shape1"] = WireRead.PositiveOrNull(call.Arg(0)),["shape2"] = WireRead.PositiveOrNull(call.Arg(1)),["shape3"] = WireRead.PositiveOrNull(call.Arg(2)),
+            ["color1"] = WireRead.PositiveOrNull(call.Arg(3)),["color2"] = WireRead.PositiveOrNull(call.Arg(4)),["color3"] = WireRead.PositiveOrNull(call.Arg(5)),
+            ["typeface"] = WireRead.PositiveOrNull(call.Arg(6))
         };
         var before = await store.UpdateSettingsAsync(actor,corp.Id,System.Text.Json.JsonSerializer.Serialize(patch),call.Cancellation);
         await NotifyCorporationRowChangedAsync(call,before,["shape1","shape2","shape3","color1","color2","color3","typeface"]);
@@ -1206,7 +1199,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     {
         var corp = await Current(call);
         var actor = call.Session.CharacterId;
-        var target = PositiveId(call.Arg(0));
+        var target = WireRead.PositiveOrNull(call.Arg(0));
         if (corp is null || actor is null || target is null)
             return new PyInt(0);
         if (target.Value != actor && !await CanAdminister(call))
@@ -1222,7 +1215,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     [Method("KickOutMember")]
     public async ValueTask<PyValue> KickOutMember(ServiceCall call)
     {
-        if (call.Session.CharacterId is not { } actor || await Current(call) is not { } corp || PositiveId(call.Arg(0)) is not { } target)
+        if (call.Session.CharacterId is not { } actor || await Current(call) is not { } corp || WireRead.PositiveOrNull(call.Arg(0)) is not { } target)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         if (target == actor)
         {
@@ -1257,10 +1250,10 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var notKicked = new List<PyValue>();
         foreach (var raw in requested)
         {
-            if (PositiveId(raw) is not { } target || target == actor ||
+            if (WireRead.PositiveOrNull(raw) is not { } target || target == actor ||
                 await CanBeKickedOut(new ServiceCall { Method="CanBeKickedOut",Args=[new PyInt(target)],Session=call.Session,Cancellation=call.Cancellation }) is not PyInt { Value: 1 })
             {
-                if (PositiveId(raw) is { } skipped) notKicked.Add(new PyInt(skipped));
+                if (WireRead.PositiveOrNull(raw) is { } skipped) notKicked.Add(new PyInt(skipped));
                 continue;
             }
             var character = await characters.GetAsync(target,call.Cancellation);
@@ -1301,7 +1294,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         if (call.Session.CharacterId is not { } actor ||
             await Current(call) is not { CeoId: var ceo,CeoRolesSuspended:false } corp || ceo != actor)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
-        if (PositiveId(call.Arg(0)) is { } successor)
+        if (WireRead.PositiveOrNull(call.Arg(0)) is { } successor)
         {
             var actorBefore = await store.MemberAsync(actor,call.Cancellation);
             var successorBefore = await store.MemberAsync(successor,call.Cancellation);
@@ -1329,7 +1322,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     public async ValueTask<PyValue> UpdateMember(ServiceCall call)
     {
         if (call.Session.CharacterId is not { } actor || await Current(call) is not { } corp ||
-            PositiveId(call.Arg(0)) is not { } target)
+            WireRead.PositiveOrNull(call.Arg(0)) is not { } target)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var (before,desired) = await MemberUpdate(target,call.Args,false,corp.Id,call.Cancellation);
         var after = await store.UpdateMemberAsync(actor,desired,call.Cancellation);
@@ -1353,7 +1346,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             var row = Items(raw);
             if (rowset is not null && row.Count != MemberUpdateHeader.Length)
                 throw new CorporationError("CORPORATION_BULK_ARGUMENT_INVALID");
-            if (row.Count == 0 || PositiveId(row[0]) is not { } target || !targetIds.Add(target))
+            if (row.Count == 0 || WireRead.PositiveOrNull(row[0]) is not { } target || !targetIds.Add(target))
                 throw new CorporationError("CORPORATION_ACCESS_DENIED");
             memberRows.Add(row);
         }
@@ -1361,7 +1354,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var beforeById = new Dictionary<long,Member>();
         foreach (var row in memberRows)
         {
-            var target = PositiveId(row[0])!.Value;
+            var target = WireRead.PositiveOrNull(row[0])!.Value;
             var (before,after) = await MemberUpdate(target,row,true,corp.Id,call.Cancellation);
             beforeById.Add(target,before);
             updates.Add(after);
@@ -1546,7 +1539,7 @@ private static int MemberFieldInteger(PyValue value)
         // The client sends all eight masks with the base picker, including None for No Base.
         // A block/resign request also carries the base slot but leaves it unset.
         var editsBase = At(14) is PyNone && Enumerable.Range(4,8).All(index => At(index) is not PyNone);
-        var baseId = At(12) is PyNone && !editsBase ? old.BaseId : PositiveId(At(12));
+        var baseId = At(12) is PyNone && !editsBase ? old.BaseId : WireRead.PositiveOrNull(At(12));
         return old with
         {
             Title = bulk || At(1) is PyNone ? old.Title : Text(At(1))[..Math.Min(100,Text(At(1)).Length)],
@@ -1558,7 +1551,7 @@ private static int MemberFieldInteger(PyValue value)
 
     private static CorporationTitle Title(IReadOnlyList<PyValue> values)
     {
-        if (values.Count == 0 || PositiveId(values[0]) is not { } id || id > 32768 || (id & (id-1)) != 0)
+        if (values.Count == 0 || WireRead.PositiveOrNull(values[0]) is not { } id || id > 32768 || (id & (id-1)) != 0)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         long At(int index,long allowed) => index < values.Count ? RoleMask(values[index],allowed) : throw new CorporationError("CORPORATION_ACCESS_DENIED");
         return new CorporationTitle((int)id,values.Count > 1 ? Text(values[1]) : "",new RoleMasks(
@@ -1664,7 +1657,7 @@ private static int MemberFieldInteger(PyValue value)
       public async ValueTask<PyValue> AddCorporateContact(ServiceCall call)
       {
           var corporation = await RequireCorporationSocialRole(call,CorporationRoles.Diplomat);
-          var contactId = PositiveId(call.Arg(0));
+          var contactId = WireRead.PositiveOrNull(call.Arg(0));
           var relationship = ContactStanding(call.Arg(1));
           if (contactId is null || relationship is not (>= -10 and <= 10))
               return PyNone.Instance;
@@ -1802,7 +1795,7 @@ private static int MemberFieldInteger(PyValue value)
       public async ValueTask<PyValue> GetBulletin(ServiceCall call)
       {
           var corporation = await Current(call);
-          var bulletinId = PositiveId(call.Arg(0));
+          var bulletinId = WireRead.PositiveOrNull(call.Arg(0));
           var bulletin = corporation is null || bulletinId is null
               ? null
               : await store.CorporationBulletinAsync(corporation.Id,bulletinId.Value,call.Cancellation);
@@ -1835,19 +1828,19 @@ private static int MemberFieldInteger(PyValue value)
 
       [Method("AddBulletin")]
       public ValueTask<PyValue> AddBulletin(ServiceCall call) =>
-          UpsertCorporationBulletin(call,PositiveId(call.Kwarg("bulletinID") ?? call.Arg(2)),
+          UpsertCorporationBulletin(call,WireRead.PositiveOrNull(call.Kwarg("bulletinID") ?? call.Arg(2)),
               call.Arg(0),call.Arg(1),call.Kwarg("editDateTime") ?? call.Arg(3));
 
       [Method("UpdateBulletin")]
       public ValueTask<PyValue> UpdateBulletin(ServiceCall call) =>
-          UpsertCorporationBulletin(call,PositiveId(call.Arg(0)),call.Arg(1),call.Arg(2),
+          UpsertCorporationBulletin(call,WireRead.PositiveOrNull(call.Arg(0)),call.Arg(1),call.Arg(2),
               call.Args.Count > 3 ? call.Arg(3) : PyNone.Instance);
 
       [Method("DeleteBulletin")]
       public async ValueTask<PyValue> DeleteBulletin(ServiceCall call)
       {
           var corporation = await RequireCorporationSocialRole(call,CorporationRoles.ChatManager);
-          var bulletinId = PositiveId(call.Arg(0));
+          var bulletinId = WireRead.PositiveOrNull(call.Arg(0));
           if (bulletinId is { } id)
               await store.DeleteCorporationBulletinAsync(corporation.Id,id,call.Cancellation);
           return PyNone.Instance;
@@ -1968,7 +1961,7 @@ private static int MemberFieldInteger(PyValue value)
            if (requestedLimit < 0 || requestedLimit > MaxRecentCorporationKillmailPage)
                throw new CorporationError("CORPORATION_KILLMAIL_PAGE_LIMIT_EXCEEDED");
            var limit = (int)requestedLimit;
-          var startKillId = call.Args.Count > 1 ? PositiveId(call.Arg(1)) : null;
+          var startKillId = call.Args.Count > 1 ? WireRead.PositiveOrNull(call.Arg(1)) : null;
           var records = readRecentCorporationKillmails is null
               ? Array.Empty<PyValue>()
               : await readRecentCorporationKillmails(corporation.Id,losses,limit,startKillId,call.Cancellation);
@@ -2109,7 +2102,7 @@ private static int MemberFieldInteger(PyValue value)
       {
           var corporation = await Current(call);
           var actor = call.Session.CharacterId ?? 0;
-          var againstId = PositiveId(call.Arg(0));
+          var againstId = WireRead.PositiveOrNull(call.Arg(0));
           if (corporation is not { IsNpc:false,Deleted:false } || actor <= 0 ||
               againstId is null || againstId.Value == corporation.Id)
               return PyNone.Instance;
@@ -2120,7 +2113,7 @@ private static int MemberFieldInteger(PyValue value)
           var declaredAt = Number(CorporationWire.Time(now()));
           var startedAt = checked(declaredAt+864_000_000_000L);
           var dueAt = checked(declaredAt+6_048_000_000_000L);
-          var warHqId = PositiveId(call.Arg(1));
+          var warHqId = WireRead.PositiveOrNull(call.Arg(1));
           if (warHqId is not { } hqId || validateWarHQ is null ||
               !await validateWarHQ(call, corporation.Id, hqId, call.Cancellation))
               throw new CorporationError("WAR_HEADQUARTERS_INVALID");

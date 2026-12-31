@@ -193,7 +193,7 @@ public sealed class ClientSession
 
     private void SetAttribute(string name, PyValue value)
     {
-        if (name == "charid" && Integer(_attributes.GetValueOrDefault(name)) != Integer(value))
+        if (name == "charid" && WireRead.Integer(_attributes.GetValueOrDefault(name)) != WireRead.Integer(value))
         {
             _secureContainerGrants?.Clear();
             _secureContainerEnteredPasswords?.Clear();
@@ -230,14 +230,7 @@ public sealed class ClientSession
         return announced;
     }
 
-    public long? GetInt(string name) => Integer(Get(name));
-
-    private static long? Integer(PyValue? value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
+    public long? GetInt(string name) => WireRead.Integer(Get(name));
 
     /// <summary>The station or Upwell structure this client is docked in, or null while in space.</summary>
     public long? DockedLocationId =>
@@ -249,6 +242,9 @@ public sealed class ClientSession
         get => GetInt("userid");
         set => Set("userid", value is { } id ? new PyInt(id) : PyNone.Instance);
     }
+
+    /// <summary>The corporation the client is signed in for, or 0 (the reference's sessions carry it under either name).</summary>
+    public long CorporationId => GetInt("corporationID") is > 0 and var id ? id : GetInt("corpid") ?? 0;
 
     public long? CharacterId
     {
@@ -459,8 +455,8 @@ public sealed class ClientSession
     {
         lock (_gate)
         {
-            if (IsClosed || Integer(_attributes.GetValueOrDefault("charid")) is null ||
-                Integer(_attributes.GetValueOrDefault("corpid")) != corporationId)
+            if (IsClosed || WireRead.Integer(_attributes.GetValueOrDefault("charid")) is null ||
+                WireRead.Integer(_attributes.GetValueOrDefault("corpid")) != corporationId)
                 return;
 
             SendNotificationPacket(ClientNotification.Build(UserId ?? 0, NodeId, name, idType, args, ++_notificationSequence));

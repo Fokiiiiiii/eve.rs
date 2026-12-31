@@ -82,7 +82,7 @@ public sealed partial class SpaceSessions
             && Eve.Fitting.StrategicCruisers.IncompleteFit(snapshot.Fitted
                 .Where(item => _statics.Type(item.TypeId)?.CategoryId == SubsystemCategory).Select(item => item.Flag)) is { } incomplete)
         {
-            throw Notify(incomplete);
+            throw MachoErrors.Notice(incomplete);
         }
         var systemId = snapshot.Character.SolarSystemId;
         await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken, enteringPublicSystem: systemId);
@@ -229,7 +229,7 @@ public sealed partial class SpaceSessions
         if (await _ships.MissingBoardingSkillsAsync(characterId, shipId, cancellationToken) is { } missing)
             throw await BoardingSkillErrorAsync(missing, cancellationToken);
         if (await _ships.IncompleteStrategicCruiserAsync(shipId, ownerId: null, cancellationToken) is not null)
-            throw Notify("A strategic cruiser requires a valid Core, Defensive, Offensive, and Propulsion subsystem fit before it can be boarded.");
+            throw MachoErrors.Notice("A strategic cruiser requires a valid Core, Defensive, Offensive, and Propulsion subsystem fit before it can be boarded.");
     }
 
     private async ValueTask<MachoWrappedException> BoardingSkillErrorAsync(BoardingSkillDeficit result, CancellationToken cancellationToken)
@@ -255,7 +255,7 @@ public sealed partial class SpaceSessions
         var eject = action == ShipLifecycleAction.Eject;
         var unavailable = eject ? "Unable to eject from this ship." : "Unable to board this ship.";
         if (LifecycleBlockers is not { } readBlockers)
-            throw Notify(unavailable);
+            throw MachoErrors.Notice(unavailable);
         IReadOnlyList<string> blockers;
         try
         {
@@ -264,17 +264,17 @@ public sealed partial class SpaceSessions
         catch (Exception error) when (error is not (OperationCanceledException or MachoWrappedException))
         {
             _log?.Invoke($"{action} conditions for session {session.SessionId} could not be checked: {error.Message}");
-            throw Notify(unavailable);
+            throw MachoErrors.Notice(unavailable);
         }
         if (blockers.Contains("concord_pursuit"))
-            throw Notify(eject ? ConcordEjectionNotice
+            throw MachoErrors.Notice(eject ? ConcordEjectionNotice
                 : "You cannot board another ship while CONCORD is pursuing you.");
         if (action == ShipLifecycleAction.Board && await PursuedByFactionPoliceAsync(session, cancellationToken))
-            throw Notify("You cannot board another ship while faction police are pursuing you.");
+            throw MachoErrors.Notice("You cannot board another ship while faction police are pursuing you.");
         if (eject && blockers.Contains("weapon_timer"))
             throw MachoErrors.ThrowUserError("CannotEjectActiveWeaponsTimer");
         if (blockers.Any(blocker => eject || blocker != "weapon_timer"))
-            throw Notify(unavailable);
+            throw MachoErrors.Notice(unavailable);
     }
 
     /// <summary>Whether a faction police ship has the pilot's ship locked. CONCORD SWAT shares the police group and is not faction police.</summary>
@@ -322,21 +322,21 @@ public sealed partial class SpaceSessions
             || !IsInSpace(session))
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         if (_dying.ContainsKey(pilot.ShipId) || _deaths.ContainsKey(pilot.ShipId))
-            throw Notify("You cannot eject while your ship is being destroyed.");
+            throw MachoErrors.Notice("You cannot eject while your ship is being destroyed.");
         if (await _ships.LoadAsync(pilot.CharacterId, cancellationToken) is not { } fitting || fitting.Ship.Id != pilot.ShipId)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         if (fitting.Ship.TypeId == CharacterShips.CapsuleTypeId)
-            return storage is null ? throw Notify("You are already in a capsule.") : None;
+            return storage is null ? throw MachoErrors.Notice("You are already in a capsule.") : None;
         if (fitting.Fitted.Any(module => pilot.ActiveModules.ContainsKey(module.Id)
             && _statics.Type(module.TypeId)?.EffectIds.Any(effect => _statics.Effect(effect)?.Name == Effects.EntosisLinkEffect.Name) == true))
-            throw Notify("You cannot eject while your Entosis Link is active.");
+            throw MachoErrors.Notice("You cannot eject while your Entosis Link is active.");
 
         await RequireShipLifecycleAsync(ShipLifecycleAction.Eject, session, null, cancellationToken);
         if (await FlownShipAsync(pilot, cancellationToken) is { } flown
             && flown.Fitted.Any(module => pilot.ActiveModules.ContainsKey(module.Id)
                 && flown.World.Get(module.Id, ModuleAttributes.DisallowEarlyDeactivation) == 1))
         {
-            throw Notify("You cannot eject while a module that prevents ejection is active.");
+            throw MachoErrors.Notice("You cannot eject while a module that prevents ejection is active.");
         }
 
         var position = await PositionOfAsync(session, pilot.ShipId, cancellationToken);
@@ -477,7 +477,7 @@ public sealed partial class SpaceSessions
 
         return transition is not null && !simulationFailed && activationState is not null
             ? activationState
-            : storage is not null ? None : throw Notify("Unable to eject from this ship.");
+            : storage is not null ? None : throw MachoErrors.Notice("Unable to eject from this ship.");
     }
 
     public async ValueTask<PyValue> BoardAsync(ClientSession session, long shipId, long currentShipId, CancellationToken cancellationToken)
@@ -496,7 +496,7 @@ public sealed partial class SpaceSessions
                 ("reason", new PyStr("A session change is already in progress.")));
         if (_dying.ContainsKey(currentShipId) || _deaths.ContainsKey(currentShipId)
             || _dying.ContainsKey(shipId) || _deaths.ContainsKey(shipId))
-            throw Notify("The ship is being destroyed.");
+            throw MachoErrors.Notice("The ship is being destroyed.");
 
         var locationId = session.GetInt("stationid") ?? session.GetInt("structureid");
         if (!inSpace)
@@ -515,7 +515,7 @@ public sealed partial class SpaceSessions
                 throw MachoErrors.ThrowUserError("ShipNotInHangar");
             }
             if (await _ships.IncompleteStrategicCruiserAsync(shipId, characterId, cancellationToken) is { } incomplete)
-                throw Notify(incomplete);
+                throw MachoErrors.Notice(incomplete);
 
             PyValue? dockedState = null;
             var boarding = await _transitions.ExecuteAsync(
@@ -544,7 +544,7 @@ public sealed partial class SpaceSessions
                 throw await BoardingSkillErrorAsync(missing, cancellationToken);
             if (!boarding.Changed)
                 throw MachoErrors.ThrowUserError("ShipNotInHangar");
-            return dockedState ?? throw Notify("Unable to board this ship.");
+            return dockedState ?? throw MachoErrors.Notice("Unable to board this ship.");
         }
 
         if (!_pilots.TryGetValue(id, out var currentPilot)
@@ -555,7 +555,7 @@ public sealed partial class SpaceSessions
             || abandoned.CombatLogoff || abandoned.StructureControlSessionId is not null
             || abandoned.ShipTypeId == CharacterShips.CapsuleTypeId
             || abandoned.SolarSystemId != currentPilot.SolarSystemId)
-            throw Notify("That ship is not available to board.");
+            throw MachoErrors.Notice("That ship is not available to board.");
 
         await RequireBoardingSkillsAsync(characterId, shipId, cancellationToken);
         await RequireShipLifecycleAsync(ShipLifecycleAction.Board, session, shipId, cancellationToken);
@@ -565,7 +565,7 @@ public sealed partial class SpaceSessions
         if (currentPosition is not { } from)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         if (shipPosition is not { } to || from.SolarSystemId != to.SolarSystemId)
-            throw Notify("That ship is not available to board.");
+            throw MachoErrors.Notice("That ship is not available to board.");
         var dx = from.X - to.X;
         var dy = from.Y - to.Y;
         var dz = from.Z - to.Z;
@@ -575,7 +575,7 @@ public sealed partial class SpaceSessions
             throw MachoErrors.ThrowUserError("GenericTooFarAway");
 
         if (abandoned.OwnerCharacterId != characterId && IsTargetedByAnotherPlayer(id, shipId))
-            throw Notify("You cannot board that ship while another pilot has it locked.");
+            throw MachoErrors.Notice("You cannot board that ship while another pilot has it locked.");
 
         var simulationFailed = false;
         var nextShipTypeId = 0;
@@ -584,7 +584,7 @@ public sealed partial class SpaceSessions
         await _charges.FlushAllAsync(id).WaitAsync(cancellationToken);
         using var hullClaim = await _combatLogoffGates.AcquireAsync(shipId, cancellationToken);
         if (!_ejectedShips.TryGetValue(shipId, out var available) || !ReferenceEquals(available, abandoned))
-            throw Notify("That ship is not available to board.");
+            throw MachoErrors.Notice("That ship is not available to board.");
         var transition = await _transitions.ExecuteAsync(
             token => _ships.BoardInSpaceAsync(
                 characterId, currentPilot.SolarSystemId, currentShipId, shipId, abandoned.OwnerCharacterId, token, _spaceItems),
@@ -670,7 +670,7 @@ public sealed partial class SpaceSessions
             id);
 
         if (transition is null || simulationFailed || activationState is null)
-            throw Notify("Unable to board this ship.");
+            throw MachoErrors.Notice("Unable to board this ship.");
         hullClaim.Dispose();
         await NotifyPilotEnteredSystemAsync(characterId, id, currentPilot.SolarSystemId);
         return activationState;
@@ -699,7 +699,7 @@ public sealed partial class SpaceSessions
             || locationId is not { } dockLocationId || IsInSpace(session))
             return None;
         if (_dying.ContainsKey(shipId) || _deaths.ContainsKey(shipId))
-            throw Notify("The ship is being destroyed.");
+            throw MachoErrors.Notice("The ship is being destroyed.");
 
         using var locationChange = session.BeginLocationChange();
         await _statics.EnsureTypesAsync([CharacterShips.CapsuleTypeId], cancellationToken);
@@ -863,7 +863,7 @@ public sealed partial class SpaceSessions
     {
         if (!CanSendCommand(session, SimCommands.MobileMicroJump, [unit]) ||
             !(await _sim.CommandAsync((ulong)session.SessionId, SimCommands.MobileMicroJump, [unit], ct)).Accepted)
-            throw Notify("The Mobile Micro Jump Unit cannot move your ship right now.");
+            throw MachoErrors.Notice("The Mobile Micro Jump Unit cannot move your ship right now.");
     }
 
     internal Task QueueCommandAsync(ClientSession session, byte code, CancellationToken cancellationToken, params double[] args) =>
@@ -905,7 +905,7 @@ public sealed partial class SpaceSessions
         RequirePublicMoveSettled(session);
         if (IsStructureObserver(session))
         {
-            if (IsMovementOrder(code, args)) throw Notify("A controlled structure cannot move.");
+            if (IsMovementOrder(code, args)) throw MachoErrors.Notice("A controlled structure cannot move.");
             return true;
         }
         CancelSafeLogoff(session);
@@ -913,7 +913,7 @@ public sealed partial class SpaceSessions
         {
 
             if (IsMovementOrder(code, args) && TournamentRestricted?.Invoke(pilot.CharacterId, TournamentRestriction.Move) == true)
-                throw Notify("Movement is restricted by the tournament referee.");
+                throw MachoErrors.Notice("Movement is restricted by the tournament referee.");
             if (IsMovementOrder(code, args) && Buffs.IsImmobile(pilot.ShipId, _nowUnixMs()))
             {
                 _log?.Invoke($"movement command {code} of session {session.SessionId} refused: the ship is held still by a fleet grant");

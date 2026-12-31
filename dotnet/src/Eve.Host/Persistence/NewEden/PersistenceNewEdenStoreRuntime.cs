@@ -1,3 +1,4 @@
+using Eve.Services.Ships;
 using System.Net;
 using System.Net.Sockets;
 using Eve.Characters;
@@ -238,7 +239,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
             long.TryParse(entry.Key, System.Globalization.NumberStyles.None,
                 System.Globalization.CultureInfo.InvariantCulture, out _) &&
             entry.Value is JsonObject row && String(row["status"]) is "" or "pending")
-        .OrderBy(entry => Integer((entry.Value as JsonObject)?["dateTime"]))
+        .OrderBy(entry => StoredJson.Integer((entry.Value as JsonObject)?["dateTime"]))
         .Select(entry => ToRedeemToken((JsonObject)entry.Value!, entry.Key))]);
 }
 
@@ -464,33 +465,33 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
                 var key = pair.TokenId.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 if (claimed[key] is JsonObject prior)
                 {
-                    var claimedCharacterId = Integer(prior["characterID"]);
+                    var claimedCharacterId = StoredJson.Integer(prior["characterID"]);
                     if (claimedCharacterId > 0 && claimedCharacterId != characterId)
                     {
                         errors.Add(RedeemTokenNotFound(pair.TokenId > 0 ? pair.TokenId : pair.MassTokenId));
                         continue;
                     }
-                    skillPointsRewarded = checked(skillPointsRewarded + Integer(prior["skillpoints"]));
+                    skillPointsRewarded = checked(skillPointsRewarded + StoredJson.Integer(prior["skillpoints"]));
                     foreach (var item in prior["itemsCreated"] as JsonArray ?? [])
                         if (item is JsonObject row)
-                            replayItems.Add((Integer(row["itemID"]), checked((int)Integer(row["typeID"])), Integer(row["quantity"])));
+                            replayItems.Add((StoredJson.Integer(row["itemID"]), checked((int)StoredJson.Integer(row["typeID"])), StoredJson.Integer(row["quantity"])));
                     continue;
                 }
                 if (accountTokens[key] is not JsonObject token ||
                     String(token["status"]) is not ("" or "pending") ||
-                    (pair.MassTokenId > 0 && Integer(token["massTokenID"]) != pair.MassTokenId) ||
+                    (pair.MassTokenId > 0 && StoredJson.Integer(token["massTokenID"]) != pair.MassTokenId) ||
                     !IsRedeemTokenAvailable(token, nowFileTime))
                 {
                     errors.Add(RedeemTokenNotFound(pair.TokenId > 0 ? pair.TokenId : pair.MassTokenId));
                     continue;
                 }
-                var originStationId = Integer(token["stationID"]);
+                var originStationId = StoredJson.Integer(token["stationID"]);
                 if (originStationId > 0 && originStationId != stationId)
                     throw MachoErrors.ThrowUserError("CustomNotify",
                         ("notify", new PyStr("Reverse-redeemed PLEX can only be redeemed at the station where it was reversed.")));
-                var typeId = checked((int)Integer(token["typeID"]));
+                var typeId = checked((int)StoredJson.Integer(token["typeID"]));
                 var type = await itemTypes.GetAsync(typeId, cancellationToken);
-                if (type is null || Integer(token["quantity"]) <= 0)
+                if (type is null || StoredJson.Integer(token["quantity"]) <= 0)
                     throw new InvalidOperationException("A redeem token contains an invalid item.");
                 pending.Add((pair.TokenId, token, type));
             }
@@ -503,7 +504,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
                 await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
                 foreach (var entry in pending)
                 {
-                    var quantity = Integer(entry.Token["quantity"]);
+                    var quantity = StoredJson.Integer(entry.Token["quantity"]);
                     var skillPointsPerItem = RedeemSkillPoints(entry.Type);
                     var tokenSkillPoints = skillPointsPerItem == 0 ? 0 : checked(skillPointsPerItem * quantity);
                     var singleton = entry.Type.CategoryId is 6 or 9;
@@ -517,7 +518,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
                     {
                         var itemCount = singleton ? quantity : 1;
                         var stackQuantity = singleton ? 1 : quantity;
-                        var blueprintRuns = Integer(entry.Token["blueprintRuns"]);
+                        var blueprintRuns = StoredJson.Integer(entry.Token["blueprintRuns"]);
                         var blueprintCopy = entry.Type.CategoryId == 9 && blueprintRuns > 0;
                         var customInfo = String(entry.Token["label"]);
                         if (string.IsNullOrEmpty(customInfo)) customInfo = String(entry.Token["description"]);
@@ -529,8 +530,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
                                     stackQuantity, singleton,
                                     BlueprintCopy: blueprintCopy,
                                     BlueprintRuns: blueprintCopy ? checked((int)blueprintRuns) : null,
-                                    MaterialEfficiency: entry.Type.CategoryId == 9 ? checked((int)Integer(entry.Token["blueprintMaterialLevel"])) : 0,
-                                    TimeEfficiency: entry.Type.CategoryId == 9 ? checked((int)Integer(entry.Token["blueprintProductivityLevel"])) : 0,
+                                    MaterialEfficiency: entry.Type.CategoryId == 9 ? checked((int)StoredJson.Integer(entry.Token["blueprintMaterialLevel"])) : 0,
+                                    TimeEfficiency: entry.Type.CategoryId == 9 ? checked((int)StoredJson.Integer(entry.Token["blueprintProductivityLevel"])) : 0,
                                     CustomInfo: string.IsNullOrEmpty(customInfo) ? null : customInfo),
                                 cancellationToken);
                             newCreated.Add((itemId, entry.Type.TypeId, stackQuantity));
@@ -570,8 +571,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
                     continue;
                 if (await itemTypes.GetAsync(current.TypeId, cancellationToken) is not { } type)
                     continue;
-                itemChanges.Add(new ItemRow(current.Id, current.TypeId, current.OwnerId, current.LocationId, current.Flag,
-                    current.Singleton ? -1 : current.Quantity, type.GroupId, type.CategoryId));
+                itemChanges.Add(ItemRows.Of(current, type));
             }
 
             IReadOnlyList<(long ItemId, int TypeId, long Quantity)> createdItems = [.. replayItems, .. newCreated];
@@ -639,18 +639,18 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
 
     private static PyValue ToRedeemToken(JsonObject row, string tokenKey) =>
         Py.Dict(
-            ("tokenID", new PyLong(Integer(row["tokenID"], long.TryParse(tokenKey, out var key) ? key : 0))),
-            ("massTokenID", Integer(row["massTokenID"]) > 0 ? new PyLong(Integer(row["massTokenID"])) : PyNone.Instance),
-            ("typeID", new PyInt(checked((int)Integer(row["typeID"])))),
-            ("quantity", new PyLong(Integer(row["quantity"]))),
-            ("blueprintRuns", new PyInt(checked((int)Integer(row["blueprintRuns"])))),
-            ("blueprintMaterialLevel", new PyInt(checked((int)Integer(row["blueprintMaterialLevel"])))),
-            ("blueprintProductivityLevel", new PyInt(checked((int)Integer(row["blueprintProductivityLevel"])))),
+            ("tokenID", new PyLong(StoredJson.Integer(row["tokenID"], long.TryParse(tokenKey, out var key) ? key : 0))),
+            ("massTokenID", StoredJson.Integer(row["massTokenID"]) > 0 ? new PyLong(StoredJson.Integer(row["massTokenID"])) : PyNone.Instance),
+            ("typeID", new PyInt(checked((int)StoredJson.Integer(row["typeID"])))),
+            ("quantity", new PyLong(StoredJson.Integer(row["quantity"]))),
+            ("blueprintRuns", new PyInt(checked((int)StoredJson.Integer(row["blueprintRuns"])))),
+            ("blueprintMaterialLevel", new PyInt(checked((int)StoredJson.Integer(row["blueprintMaterialLevel"])))),
+            ("blueprintProductivityLevel", new PyInt(checked((int)StoredJson.Integer(row["blueprintProductivityLevel"])))),
             ("label", new PyStr(String(row["label"]))),
-            ("stationID", Integer(row["stationID"]) > 0 ? new PyLong(Integer(row["stationID"])) : PyNone.Instance),
-            ("expireDateTime", Integer(row["expireDateTime"]) > 0 ? new PyLong(Integer(row["expireDateTime"])) : PyNone.Instance),
-            ("dateTime", new PyLong(Integer(row["dateTime"]))),
-            ("availableDateTime", new PyLong(Integer(row["availableDateTime"], Integer(row["dateTime"])))),
+            ("stationID", StoredJson.Integer(row["stationID"]) > 0 ? new PyLong(StoredJson.Integer(row["stationID"])) : PyNone.Instance),
+            ("expireDateTime", StoredJson.Integer(row["expireDateTime"]) > 0 ? new PyLong(StoredJson.Integer(row["expireDateTime"])) : PyNone.Instance),
+            ("dateTime", new PyLong(StoredJson.Integer(row["dateTime"]))),
+            ("availableDateTime", new PyLong(StoredJson.Integer(row["availableDateTime"], StoredJson.Integer(row["dateTime"])))),
             ("description", new PyStr(String(row["description"]))),
             ("soulbound", row["soulbound"] is JsonValue soulbound && soulbound.TryGetValue<bool>(out var isSoulbound) && isSoulbound
                 ? PyBool.True : PyBool.False),
@@ -667,7 +667,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
     {
         if (token["available"] is JsonValue available && available.TryGetValue<bool>(out var isAvailable) && !isAvailable)
             return false;
-        var expiry = Integer(token["expireDateTime"]);
+        var expiry = StoredJson.Integer(token["expireDateTime"]);
         return expiry <= 0 || expiry > nowFileTime;
     }
 
@@ -717,7 +717,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
 
     /// <summary>A positive number a fulfillment must carry: a store offer without it is malformed, so it is refused rather than granted as nothing.</summary>
     private static long RequiredPositive(JsonObject fulfillment, string key) =>
-        Integer(fulfillment[key]) is var value and > 0
+        StoredJson.Integer(fulfillment[key]) is var value and > 0
             ? value
             : throw new InvalidOperationException($"The store fulfillment has no positive {key}.");
 
@@ -770,10 +770,6 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
         PyLong number => number.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
         _ => string.Empty,
     };
-
-    private static long Integer(JsonNode? value, long fallback = 0) =>
-        long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : fallback;
 
     private static string String(JsonNode? value) =>
         value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : value?.ToString() ?? string.Empty;

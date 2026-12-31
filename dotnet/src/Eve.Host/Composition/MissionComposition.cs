@@ -1034,7 +1034,7 @@ internal sealed partial class CharacterServicesComposition
     private void NotifyMissionItem(ItemChanged change)
     {
         if (characterSessions.Of(change.After.OwnerId) is { } session)
-            ShipNotifications.SendItemChange(session, change, item => DogmaInfo.RowOf(item, dogma.Type(item.TypeId)));
+            ShipNotifications.SendItemChange(session, change, item => ItemRows.Of(item, dogma.Type(item.TypeId)));
     }
 
     /// <summary>Commits a decline and, for a second decline inside four hours, its direct agent and corporation losses together.</summary>

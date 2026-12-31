@@ -91,7 +91,7 @@ public sealed partial class SpaceSessions
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"docking of session {sessionId}: {error.Message}");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw MachoErrors.Notice("Space is not available right now. Try again in a moment.");
         }
     }
 
@@ -284,16 +284,16 @@ public sealed partial class SpaceSessions
             return false;
         }
         if (TournamentRestricted?.Invoke(pilot.CharacterId, TournamentRestriction.Warp) == true)
-            throw Notify("Warping is restricted by the tournament referee.");
-        if (pilot.SimulationScene.InstanceId > 0) throw Notify(AbyssalWarpBlockedMessage);
+            throw MachoErrors.Notice("Warping is restricted by the tournament referee.");
+        if (pilot.SimulationScene.InstanceId > 0) throw MachoErrors.Notice(AbyssalWarpBlockedMessage);
         if (_homefrontFields.TryGetValue(pilot.SolarSystemId, out var field) && field.WarpBlocked
             && await PositionOfAsync(session, pilot.ShipId, cancellationToken) is { } at
             && Homefront.HomefrontRules.WithinField(field.Center, [at.X, at.Y, at.Z]))
-            throw Notify("Deplete the remaining asteroids or leave the disruption field before warping.");
+            throw MachoErrors.Notice("Deplete the remaining asteroids or leave the disruption field before warping.");
         // a ship that its buffs scramble (warpScrambleStatus 104, the warp penalty of a fleet grant) cannot warp: the same refusal as a scrambler's
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.WarpScrambleStatus, cancellationToken))
         {
-            throw Notify("You cannot warp because you are warp scrambled.");
+            throw MachoErrors.Notice("You cannot warp because you are warp scrambled.");
         }
         var policy = await MovementPolicyAsync(pilot, PolicyAction.Warp, cancellationToken);
         if (!policy.Allowed)
@@ -324,7 +324,7 @@ public sealed partial class SpaceSessions
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"warp of session {session.SessionId}: {error.Message}");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw MachoErrors.Notice("Space is not available right now. Try again in a moment.");
         }
         if (reply.Accepted)
         {
@@ -353,14 +353,14 @@ public sealed partial class SpaceSessions
         }
         if (reply.Reason == "WARP_SCRAMBLED")
         {
-            throw Notify("You cannot warp because you are warp scrambled.");
+            throw MachoErrors.Notice("You cannot warp because you are warp scrambled.");
         }
         // the reference's errors for a bubble (the user error WarpDisrupted) and for a cloak that holds the ship (the notice of its text)
         if (reply.Reason == "WARP_DISRUPTED_BY_BUBBLE")
         {
             // the client's text names both: "get {range} meters from {object} to warp"
             if (reply is not { DesiredRange: > 0, TargetType: > 0 })
-                throw Notify("You are inside a warp disruption field. Move outside the field before warping.");
+                throw MachoErrors.Notice("You are inside a warp disruption field. Move outside the field before warping.");
             if (reply.SourceShip > 0 && _pilots.Values.FirstOrDefault(other => other.ShipId == reply.SourceShip) is { CharacterId: > 0 } generator)
                 throw MachoErrors.ThrowUserError("WarpScrambledByWarpDisruptionFieldGenerator",
                     ("range", new PyInt((int)Math.Ceiling(reply.DesiredRange))),
@@ -372,11 +372,11 @@ public sealed partial class SpaceSessions
         }
         if (reply.Reason == "WARP_BLOCKED_BY_CLOAK")
         {
-            throw Notify("You cannot warp while cloaked. Deactivate your cloaking device first.");
+            throw MachoErrors.Notice("You cannot warp while cloaked. Deactivate your cloaking device first.");
         }
         if (reply.Reason == "WARP_CAPACITOR_TOO_LOW")
         {
-            throw Notify("Your capacitor does not have enough charge to enter warp.");
+            throw MachoErrors.Notice("Your capacitor does not have enough charge to enter warp.");
         }
         if (reply.Reason == "TARGET_NOT_FOUND")
         {
@@ -384,9 +384,9 @@ public sealed partial class SpaceSessions
         }
         if (reply.Reason == "WARP_DISTANCE_TOO_CLOSE")
         {
-            throw Notify("You are already close enough. Approach instead of warping.");
+            throw MachoErrors.Notice("You are already close enough. Approach instead of warping.");
         }
-        throw Notify("You cannot warp there right now.");
+        throw MachoErrors.Notice("You cannot warp there right now.");
     }
 
     /// <summary>Whether the pilot's ship carries an attribute of its own above zero, as it flies (its buffs; a fleet grant sets the ship's attributes).</summary>
@@ -442,7 +442,7 @@ public sealed partial class SpaceSessions
         // a ship that its buffs keep from jumping (disallowDriveJumping 2453, a fleet grant of the invulnerability core); the client's wording for it is not in the tables read
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDriveJumping, cancellationToken))
         {
-            throw Notify("You cannot jump at this time.");
+            throw MachoErrors.Notice("You cannot jump at this time.");
         }
         var policy = await MovementPolicyAsync(pilot, PolicyAction.GateJump, cancellationToken);
         if (!policy.Allowed)
@@ -542,7 +542,7 @@ public sealed partial class SpaceSessions
         var key = $"gate-toll:{pilot.CharacterId}:{gateId}:{_nowUnixMs()}:{Guid.NewGuid():N}";
         if (!await ChargeGateToll(pilot.CharacterId, amount, key, cancellationToken))
         {
-            throw Notify("You cannot pay the toll of this stargate.");
+            throw MachoErrors.Notice("You cannot pay the toll of this stargate.");
         }
         return (pilot.CharacterId, key, amount);
     }
@@ -576,11 +576,11 @@ public sealed partial class SpaceSessions
         var group = _statics.Type(pilot.TypeId)?.GroupId ?? 0;
         if (RegionOfSystem(pilot.SolarSystemId) is { } region && PochvenRules.StargateRefusal(region, group) is { } refusal)
         {
-            throw Notify(refusal);
+            throw MachoErrors.Notice(refusal);
         }
         if (GateRules is not null && !GateRules.ShipAllowed(gateId, group))
         {
-            throw Notify("Capital ships cannot use this stargate.");
+            throw MachoErrors.Notice("Capital ships cannot use this stargate.");
         }
         if (PochvenRules.IsCapitalGroup(group) && GateRules?.DestinationOf(gateId) is { } exit && GateRules.SolarSystemOf(exit) is { } next
             && _systems.Get(next) is { } nextSystem && Security.IsHighSecOrHigher(Security.ClassFromLevel(nextSystem.Security)))

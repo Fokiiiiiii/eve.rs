@@ -333,15 +333,15 @@ sealed class PersistenceInsuranceWriteModel(
             if (await ReadObjectAsync(connection, transaction, SettlementTable, lossKey, cancellationToken) is { } settled)
             {
                 var result = Result(Eve.Services.Core.InsuranceMutationStatus.AlreadyApplied,
-                    Number(settled["ownerID"]), Number(settled["amountCents"]));
-                var recipientId = Number(settled["notificationCharacterID"]);
+                    StoredJson.Integer(settled["ownerID"]), StoredJson.Integer(settled["amountCents"]));
+                var recipientId = StoredJson.Integer(settled["notificationCharacterID"]);
                 if (recipientId <= 0) recipientId = request.FinalOwnerId;
-                var savedShipId = Number(settled["shipID"]);
+                var savedShipId = StoredJson.Integer(settled["shipID"]);
                 if (savedShipId <= 0) savedShipId = request.ShipId;
                 var wasDefaultPayout = settled["defaultPayout"] is JsonValue defaultNode &&
                     defaultNode.TryGetValue<bool>(out var savedDefaultPayout)
                         ? savedDefaultPayout
-                        : Number(settled["contractID"]) <= 0;
+                        : StoredJson.Integer(settled["contractID"]) <= 0;
                 await transaction.CommitAsync(cancellationToken);
                 return new(result, recipientId, savedShipId, wasDefaultPayout);
             }
@@ -364,7 +364,7 @@ sealed class PersistenceInsuranceWriteModel(
                 contract = null;
             var defaultPayout = contract is null || request.IsConcordDestruction ||
                 !ActiveAt(contract, request.LossDateFileTime);
-            var payoutCents = defaultPayout ? 0 : Number(contractRow?["payoutCents"]);
+            var payoutCents = defaultPayout ? 0 : StoredJson.Integer(contractRow?["payoutCents"]);
             if (payoutCents <= 0)
             {
                 var prices = await readModel.GetInsurancePricesCentsAsync([typeId], cancellationToken);
@@ -379,7 +379,7 @@ sealed class PersistenceInsuranceWriteModel(
                 return new(Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible));
 
             var account = new WalletAccount(ownerId, !defaultPayout && contract is { OwnerKind: InsuranceOwnerKind.Corporation }
-                ? WalletKey(Number(contractRow?["corpAccountKey"])) : 1000);
+                ? WalletKey(StoredJson.Integer(contractRow?["corpAccountKey"])) : 1000);
             decimal balance = 0;
             if (payoutCents > 0)
                 balance = await AdjustInsuranceWalletAsync(
@@ -606,19 +606,19 @@ sealed class PersistenceInsuranceWriteModel(
     {
         if (row is null)
             return null;
-        var shipId = Number(row["shipID"]);
+        var shipId = StoredJson.Integer(row["shipID"]);
         if (shipId <= 0) shipId = fallbackShipId;
-        var ownerKind = string.Equals(Text(row["ownerKind"]), "corporation", StringComparison.OrdinalIgnoreCase)
+        var ownerKind = string.Equals(StoredJson.Text(row["ownerKind"]), "corporation", StringComparison.OrdinalIgnoreCase)
             ? Eve.Services.Core.InsuranceOwnerKind.Corporation
             : Eve.Services.Core.InsuranceOwnerKind.Character;
-        var ownerId = Number(row["ownerID"]);
-        var typeId = Number(row["typeID"]);
+        var ownerId = StoredJson.Integer(row["ownerID"]);
+        var typeId = StoredJson.Integer(row["typeID"]);
         if (shipId <= 0 || ownerId <= 0 || typeId <= 0)
             return null;
         return new Eve.Services.Core.InsuranceContractSnapshot(
-            Number(row["contractID"]), shipId, typeId, ownerId, ownerKind,
-            NumberDouble(row["fraction"]), Number(row["startDate"]), Number(row["endDate"]),
-            Text(row["status"]) is { Length: > 0 } status ? status : "active");
+            StoredJson.Integer(row["contractID"]), shipId, typeId, ownerId, ownerKind,
+            StoredJson.Number(row["fraction"]), StoredJson.Integer(row["startDate"]), StoredJson.Integer(row["endDate"]),
+            StoredJson.Text(row["status"]) is { Length: > 0 } status ? status : "active");
     }
 
     private static bool ActiveAt(Eve.Services.Core.InsuranceContractSnapshot? contract, long fileTime) =>
@@ -638,7 +638,7 @@ sealed class PersistenceInsuranceWriteModel(
     private static InsuranceContractNotice Notice(InsuranceContractSnapshot contract, JsonObject row, int notificationType,
         int? reason = null) =>
         new(contract.ContractId, contract.ShipId, contract.TypeId,
-            contract.OwnerKind == InsuranceOwnerKind.Character ? contract.OwnerId : Number(row["insuredByCharacterID"]),
+            contract.OwnerKind == InsuranceOwnerKind.Character ? contract.OwnerId : StoredJson.Integer(row["insuredByCharacterID"]),
             notificationType, reason);
 
     internal async Task QueueExpiredNoticeAsync(InsuranceContractNotice notice, CancellationToken token)
@@ -663,17 +663,6 @@ sealed class PersistenceInsuranceWriteModel(
         await transaction.CommitAsync(token);
         notices.Wake();
     }
-
-    private static long Number(JsonNode? value) =>
-        long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : 0;
-
-    private static double NumberDouble(JsonNode? value) =>
-        double.TryParse(value?.ToString(), System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) ? number : 0;
-
-    private static string Text(JsonNode? value) =>
-        value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : "";
 
     private static string Key(long value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
 }

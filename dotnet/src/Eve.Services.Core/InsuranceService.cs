@@ -486,7 +486,7 @@ private readonly IInsuranceWriteModel? _writeModel;
         EnsureBoundObject(call);
         var shipId = PositiveId(call.Arg(0));
         if (shipId == 0 || !TryIskAmountCents(call.Arg(1), out var premiumCents) ||
-            !TryBoolean(call.Arg(2), out var isCorporation))
+            !WireRead.TryBoolean(call.Arg(2), out var isCorporation))
         {
             throw Eve.Services.MachoErrors.ThrowUserError("InsCouldNotFindItem");
         }
@@ -494,7 +494,7 @@ private readonly IInsuranceWriteModel? _writeModel;
         var replaceValue = call.Kwarg("voidOld") ?? call.Arg(3);
         var replaceExisting = false;
         if (replaceValue is not null && replaceValue is not PyNone &&
-            !TryBoolean(replaceValue, out replaceExisting))
+            !WireRead.TryBoolean(replaceValue, out replaceExisting))
         {
             throw Eve.Services.MachoErrors.ThrowUserError("InsCouldNotFindItem");
         }
@@ -507,8 +507,7 @@ private readonly IInsuranceWriteModel? _writeModel;
         if (isCorporation && (actor.CorporationId <= 0 ||
             !await CanUseCorporationInsuranceAsync(call.Session, call.Cancellation)))
         {
-            throw Eve.Services.MachoErrors.ThrowUserError("CrpAccessDenied",
-                ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+            throw MachoErrors.CorporationAccessDenied();
         }
 
         var nowUnixMs = _nowUnixMs();
@@ -635,25 +634,6 @@ private readonly IInsuranceWriteModel? _writeModel;
         {
             ActiveShipId = PositiveSessionValue(session, "shipid"),
         };
-    }
-
-    private static bool TryBoolean(PyValue? value, out bool result)
-    {
-        switch (value)
-        {
-            case PyBool boolean:
-                result = boolean.Value;
-                return true;
-            case PyInt integer when integer.Value is 0 or 1:
-                result = integer.Value == 1;
-                return true;
-            case PyLong integer when integer.Value is 0 or 1:
-                result = integer.Value == 1;
-                return true;
-            default:
-                result = false;
-                return false;
-        }
     }
 
     private static bool TryIskAmountCents(PyValue? value, out long cents)

@@ -84,7 +84,7 @@ public sealed partial class SpaceSessions
             return null;
         }
         if (order == TargetingOrder.Lock && TournamentRestricted?.Invoke(pilot.CharacterId, TournamentRestriction.Lock) == true)
-            throw Notify("Target locking is restricted by the tournament referee.");
+            throw MachoErrors.Notice("Target locking is restricted by the tournament referee.");
         var gate = _targeting.GetOrAdd(id, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
         CommandReply reply;

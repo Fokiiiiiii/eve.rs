@@ -178,6 +178,16 @@ public static class MachoErrors
         return new MachoError(MachoErrorType.WrappedException, payload) { Detail = detail };
     }
 
+    /// <summary>A refusal the client has no dialog for: it shows <paramref name="text"/>.</summary>
+    public static MachoWrappedException Notice(string text) => new(CustomNotify(text));
+
+    /// <summary>
+    /// The corporation roles do not allow it. The client turns a (type, value) pair into text only when it is a tuple (<c>cfg.__prepdict</c>);
+    /// 101 (<c>UE_LOC</c>) says the value is a label.
+    /// </summary>
+    public static MachoWrappedException CorporationAccessDenied(string label = "UI/Corporations/AccessRestrictions/InsufficientRoles") =>
+        ThrowUserError("CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101), new PyStr(label))));
+
     /// <summary>Throws a user error: the client shows <paramref name="message"/>.</summary>
     public static MachoWrappedException ThrowUserError(string message, params (string Name, PyValue Value)[] values) =>
         new(UserError(message, values));

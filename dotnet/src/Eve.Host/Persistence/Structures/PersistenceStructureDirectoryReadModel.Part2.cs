@@ -65,11 +65,11 @@ public sealed partial class PersistenceStructureDirectoryReadModel
 
     internal static bool IsPersistentlyDeployedStructure(JsonObject structure, long structureId)
     {
-        var storedId = Positive(Integer(structure["structureID"] ?? structure["itemID"], structureId));
+        var storedId = Positive(StoredJson.Integer(structure["structureID"] ?? structure["itemID"], structureId));
         return structureId > 0 && storedId == structureId &&
-            Positive(Integer(structure["typeID"])) > 0 &&
-            Positive(Integer(structure["solarSystemID"])) > 0 &&
-            Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"])) > 0 &&
+            Positive(StoredJson.Integer(structure["typeID"])) > 0 &&
+            Positive(StoredJson.Integer(structure["solarSystemID"])) > 0 &&
+            Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["corporationID"])) > 0 &&
             !Truthy(structure["destroyedAt"]);
     }
 
@@ -100,16 +100,16 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         StructureFuelStatus? fuel = null,
         IEnumerable<long>? headquartersWars = null)
     {
-        var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
-        var ownerId = Positive(Integer(structure["ownerID"], ownerCorporationId));
-        var allianceId = Positive(Integer(structure["allianceID"]));
-        var typeId = Positive(Integer(structure["typeID"]));
-        var systemId = Positive(Integer(structure["solarSystemID"]));
+        var ownerCorporationId = Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
+        var ownerId = Positive(StoredJson.Integer(structure["ownerID"], ownerCorporationId));
+        var allianceId = Positive(StoredJson.Integer(structure["allianceID"]));
+        var typeId = Positive(StoredJson.Integer(structure["typeID"]));
+        var systemId = Positive(StoredJson.Integer(structure["solarSystemID"]));
         var typeRow = type.Row;
-        var profileId = Positive(Integer(structure["profileID"], 1));
+        var profileId = Positive(StoredJson.Integer(structure["profileID"], 1));
         if (profileId == 0)
             profileId = 1;
-        var itemName = Text(structure["itemName"] ?? structure["name"]);
+        var itemName = StoredJson.Text(structure["itemName"] ?? structure["name"]);
         if (itemName.Length == 0 && typeRow is not null && typeRow.Doc.TryGetProperty("name", out var typeName))
             itemName = Eve.Sde.SdeReader.English(typeName);
         if (itemName.Length == 0)
@@ -123,17 +123,17 @@ public sealed partial class PersistenceStructureDirectoryReadModel
                     System.Globalization.CultureInfo.InvariantCulture, out var serviceId) ||
                 serviceId <= 0 || serviceId > 9_007_199_254_740_991L)
                 continue;
-            var state = Integer(value, long.MinValue);
+            var state = StoredJson.Integer(value, long.MinValue);
             if (state != long.MinValue)
                 serviceEntries.Add(new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(serviceId), new PyInt(state)));
         }
 
         var position = structure["position"] as JsonObject;
-        var stateEndsAt = Positive(Integer(structure["stateEndsAt"]));
-        var nextReinforceApply = Positive(Integer(structure["nextReinforceApply"]));
+        var stateEndsAt = Positive(StoredJson.Integer(structure["stateEndsAt"]));
+        var nextReinforceApply = Positive(StoredJson.Integer(structure["nextReinforceApply"]));
         var fuelExpiresAt = fuel?.ExpiresAtMs ?? (fuel is null || !HasStandardHullServices(typeId)
-            ? Positive(Integer(structure["fuelExpiresAt"])) : 0);
-        var unanchoring = Positive(Integer(structure["unanchoring"]));
+            ? Positive(StoredJson.Integer(structure["fuelExpiresAt"])) : 0);
+        var unanchoring = Positive(StoredJson.Integer(structure["unanchoring"]));
         return Py.KeyVal(
             ("itemID", InventoryWire.Id(structureId)),
             ("structureID", InventoryWire.Id(structureId)),
@@ -146,38 +146,32 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             ("groupID", InventoryWire.Id(SdeInteger(typeRow, "groupID"))),
             ("categoryID", InventoryWire.Id(type.CategoryId)),
             ("position", Py.KeyVal(
-                ("x", new PyReal(JsonDouble(position?["x"]))),
-                ("y", new PyReal(JsonDouble(position?["y"]))),
-                ("z", new PyReal(JsonDouble(position?["z"]))))),
+                ("x", new PyReal(StoredJson.Number(position?["x"]))),
+                ("y", new PyReal(StoredJson.Number(position?["y"]))),
+                ("z", new PyReal(StoredJson.Number(position?["z"]))))),
             ("inSpace", PyBool.True),
             ("profileID", new PyInt((int)profileId)),
             ("services", accessibleServices ?? new PyDict(serviceEntries)),
             ("fuelExpires", fuelExpiresAt > 0 ? new PyLong(Py.FileTimeFromUnixMs(fuelExpiresAt)) : PyNone.Instance),
-            ("upkeepState", new PyInt((int)Positive(Integer(structure["upkeepState"], 1)))),
-            ("state", new PyInt((int)Integer(structure["state"]))),
+            ("upkeepState", new PyInt((int)Positive(StoredJson.Integer(structure["upkeepState"], 1)))),
+            ("state", new PyInt((int)StoredJson.Integer(structure["state"]))),
             ("timerEnd", stateEndsAt > 0 ? new PyLong(Py.FileTimeFromUnixMs(stateEndsAt)) : PyNone.Instance),
-            ("reinforce_weekday", new PyInt((int)Integer(structure["reinforceWeekday"]))),
-            ("reinforce_hour", new PyInt((int)Integer(structure["reinforceHour"]))),
-            ("next_reinforce_weekday", nextReinforceApply > 0 ? new PyInt((int)Integer(structure["nextReinforceWeekday"])) : PyNone.Instance),
-            ("next_reinforce_hour", nextReinforceApply > 0 ? new PyInt((int)Integer(structure["nextReinforceHour"])) : PyNone.Instance),
+            ("reinforce_weekday", new PyInt((int)StoredJson.Integer(structure["reinforceWeekday"]))),
+            ("reinforce_hour", new PyInt((int)StoredJson.Integer(structure["reinforceHour"]))),
+            ("next_reinforce_weekday", nextReinforceApply > 0 ? new PyInt((int)StoredJson.Integer(structure["nextReinforceWeekday"])) : PyNone.Instance),
+            ("next_reinforce_hour", nextReinforceApply > 0 ? new PyInt((int)StoredJson.Integer(structure["nextReinforceHour"])) : PyNone.Instance),
             ("next_reinforce_apply", nextReinforceApply > 0 ? new PyLong(Py.FileTimeFromUnixMs(nextReinforceApply)) : PyNone.Instance),
             ("unanchoring", unanchoring > 0 ? new PyLong(Py.FileTimeFromUnixMs(unanchoring)) : PyNone.Instance),
-            ("liquidOzoneQty", new PyInt(fuel?.LiquidOzoneQuantity ?? Positive(Integer(structure["liquidOzoneQty"])))),
+            ("liquidOzoneQty", new PyInt(fuel?.LiquidOzoneQuantity ?? Positive(StoredJson.Integer(structure["liquidOzoneQty"])))),
             ("wars", StructureWars(structure["wars"], headquartersWars)),
             ("corporationID", InventoryWire.Id(ownerCorporationId)),
             ("ownerCorpID", InventoryWire.Id(ownerCorporationId)));
     }
 
-    private static double JsonDouble(JsonNode? value) =>
-        double.TryParse(value?.ToString(), System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture, out var number) && double.IsFinite(number)
-            ? number
-            : 0;
-
     private static PyList StructureWars(JsonNode? value, IEnumerable<long>? headquartersWars) =>
         new(headquartersWars is not null ? [.. headquartersWars.Select(id => (PyValue)InventoryWire.Id(id))]
             : value is JsonArray wars
-            ? wars.Select(war => Positive(Integer(war)))
+            ? wars.Select(war => Positive(StoredJson.Integer(war)))
                 .Where(warId => warId > 0)
                 .Select(warId => (PyValue)InventoryWire.Id(warId))
                 .ToArray()
@@ -191,7 +185,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             foreach (var service in stored)
                 yield return service;
 
-        var standardHull = HasStandardHullServices(Integer(structure["typeID"]));
+        var standardHull = HasStandardHullServices(StoredJson.Integer(structure["typeID"]));
         foreach (var serviceId in BuiltInServiceIds)
         {
             var key = serviceId.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -218,7 +212,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             if (!long.TryParse(key, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out var serviceId) ||
                 serviceId <= 0 || serviceId > 9_007_199_254_740_991L ||
-                Integer(node, long.MinValue) != ServiceState.Online ||
+                StoredJson.Integer(node, long.MinValue) != ServiceState.Online ||
                 SettingIdForService(serviceId) is not { } settingId)
                 continue;
 
@@ -243,7 +237,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
 
     private static bool IsDefaultServiceOnline(JsonObject structure, long serviceId, Eve.Sde.SdeRow? typeRow, bool standardHull)
     {
-        var state = Integer(structure["state"]);
+        var state = StoredJson.Integer(structure["state"]);
         var unanchoring = Truthy(structure["unanchoring"]);
         if (standardHull)
         {
@@ -305,7 +299,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             JsonObject profileState,
             JsonObject accessGroupState)
     {
-        var profileId = Integer(structure["profileID"]);
+        var profileId = StoredJson.Integer(structure["profileID"]);
         if (profileId < 0)
             return (false, false, null);
 
@@ -315,13 +309,13 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             : profiles.Select(pair => pair.Value)
                 .OfType<JsonObject>()
                 .FirstOrDefault(candidate =>
-                    Integer(candidate["corporationID"]) == ownerCorporationId && Truthy(candidate["isDefault"]));
+                    StoredJson.Integer(candidate["corporationID"]) == ownerCorporationId && Truthy(candidate["isDefault"]));
 
         if (profileId > 0 &&
-            (profile is null || Integer(profile["corporationID"]) != ownerCorporationId))
+            (profile is null || StoredJson.Integer(profile["corporationID"]) != ownerCorporationId))
             return (false, false, null);
 
-        if (profile is not null && Integer(profile["corporationID"]) != ownerCorporationId)
+        if (profile is not null && StoredJson.Integer(profile["corporationID"]) != ownerCorporationId)
             return (false, false, null);
 
         if (profile is null)
@@ -338,7 +332,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         {
             if (node is not JsonObject row)
                 return (true, false, null);
-            var groupId = Integer(row["groupID"], -1);
+            var groupId = StoredJson.Integer(row["groupID"], -1);
             if (groupId < 0)
                 return (true, false, null);
             if (groupId == 0)
@@ -364,8 +358,8 @@ public sealed partial class PersistenceStructureDirectoryReadModel
                     malformed = true;
                     break;
                 }
-                var memberId = Integer(entry["memberID"], -1);
-                var membershipType = Integer(entry["membershipType"], -1);
+                var memberId = StoredJson.Integer(entry["memberID"], -1);
+                var membershipType = StoredJson.Integer(entry["membershipType"], -1);
                 if (memberId < 0 || membershipType is < 0 or > 3)
                 {
                     malformed = true;
@@ -381,7 +375,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
                 continue;
             }
 
-            var creatorId = Positive(Integer(group["creatorID"]));
+            var creatorId = Positive(StoredJson.Integer(group["creatorID"]));
             if (creatorId > 0 && normalizedMembers.All(member => member.MemberId != creatorId))
                 normalizedMembers.Add(new Eve.Services.Core.StructureAccessListMember(creatorId, true));
             accessLists.Add(new Eve.Services.Core.StructureAccessListSnapshot(groupId, true, normalizedMembers));
@@ -421,7 +415,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             if (!long.TryParse(key, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out var serviceId) ||
                 serviceId <= 0 || serviceId > 9_007_199_254_740_991L ||
-                (hasFitting && serviceId == StructureServiceIds.Fitting) || Integer(node) != ServiceState.Online)
+                (hasFitting && serviceId == StructureServiceIds.Fitting) || StoredJson.Integer(node) != ServiceState.Online)
                 continue;
             var settingId = SettingIdForService(serviceId);
             if (settingId is null ||
@@ -458,7 +452,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         foreach (var node in groups)
         {
             if (node is not JsonObject row) continue;
-            var groupId = Integer(row["groupID"], -1);
+            var groupId = StoredJson.Integer(row["groupID"], -1);
             if (groupId < 0) continue;
             var rank = groupId == 0
                 ? access.OwnerCorporationId > 0 && access.Affiliation.Corporation == access.OwnerCorporationId ? 1 : 0
@@ -486,24 +480,24 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         var structures = await readTable("structures", cancellationToken);
         if (structures[structureId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonObject structure || !IsPersistentlyDeployedStructure(structure, structureId))
             return null;
-        var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
+        var ownerCorporationId = Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
         // Older leases have no stored group. Only the owner can safely use the owner rate.
         var groupId = rentGroupId ?? 0;
         if (groupId == 0 && corporationId != ownerCorporationId)
             return null;
-        var profileId = Integer(structure["profileID"]);
+        var profileId = StoredJson.Integer(structure["profileID"]);
         var profileState = await readTable("structureProfiles", cancellationToken);
         var profiles = profileState["profilesByID"] as JsonObject ?? profileState;
         var profile = profileId > 0
             ? profiles[profileId.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonObject
             : profiles.Select(pair => pair.Value).OfType<JsonObject>().FirstOrDefault(candidate =>
-                Integer(candidate["corporationID"]) == ownerCorporationId && Truthy(candidate["isDefault"]));
+                StoredJson.Integer(candidate["corporationID"]) == ownerCorporationId && Truthy(candidate["isDefault"]));
         if (profile?["settingsBySettingID"] is not JsonObject settings ||
             settings[CorporationOfficeRentSettingId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonArray groups)
             return null;
         foreach (var node in groups)
         {
-            if (node is JsonObject row && Integer(row["groupID"], -1) == groupId && RentOf(row["value"]) is { } rent)
+            if (node is JsonObject row && StoredJson.Integer(row["groupID"], -1) == groupId && RentOf(row["value"]) is { } rent)
                 return rent;
         }
         return null;
@@ -526,7 +520,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
 
     internal PyValue ReadServiceValue(StructureSettingsContext? context, long serviceId, Eve.Sde.SdeRow? typeRow = null) =>
         ServiceValue(context, serviceId, typeRow,
-            context is { } current && HasStandardHullServices(Integer(current.Structure["typeID"])));
+            context is { } current && HasStandardHullServices(StoredJson.Integer(current.Structure["typeID"])));
 
     internal static PyValue ServiceValue(StructureSettingsContext? context, long serviceId, Eve.Sde.SdeRow? typeRow = null,
         bool standardHull = false)
@@ -550,7 +544,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         {
             if (node is not JsonObject row)
                 continue;
-            var groupId = Integer(row["groupID"], -1);
+            var groupId = StoredJson.Integer(row["groupID"], -1);
             if (groupId < 0)
                 continue;
             var rank = groupId == 0
@@ -581,14 +575,14 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         var typeRow = serviceId == StructureServiceIds.Insurance
             ? await InsuranceServiceTypeAsync(access.Structure, cancellationToken)
             : null;
-        return HasService(access, serviceId, typeRow, HasStandardHullServices(Integer(access.Structure["typeID"])));
+        return HasService(access, serviceId, typeRow, HasStandardHullServices(StoredJson.Integer(access.Structure["typeID"])));
     }
 
     private async ValueTask<Eve.Sde.SdeRow?> InsuranceServiceTypeAsync(JsonObject structure, CancellationToken token) =>
-        HasStandardHullServices(Integer(structure["typeID"])) ||
+        HasStandardHullServices(StoredJson.Integer(structure["typeID"])) ||
         (structure["serviceStates"] as JsonObject)?.ContainsKey(InsuranceServiceKey) == true
             ? null
-            : (await ReadStructureTypeRowsAsync([structure], token)).GetValueOrDefault(Integer(structure["typeID"]));
+            : (await ReadStructureTypeRowsAsync([structure], token)).GetValueOrDefault(StoredJson.Integer(structure["typeID"]));
 
     private static bool HasService(StructureSettingsContext access, long serviceId, Eve.Sde.SdeRow? typeRow, bool standardHull)
     {
@@ -602,7 +596,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         var key = serviceId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var stored = access.Structure["serviceStates"] as JsonObject;
         var online = stored?.ContainsKey(key) == true
-            ? Integer(stored[key]) == ServiceState.Online
+            ? StoredJson.Integer(stored[key]) == ServiceState.Online
             : IsDefaultServiceOnline(access.Structure, serviceId, typeRow, standardHull);
         return online && ProfileSettingAllows(
                 access.Structure,
@@ -640,13 +634,13 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         var bridges = new List<Bridge>();
         foreach (var (key, node) in state)
         {
-            if (node is not JsonObject structure || Integer(structure["typeID"]) != Eve.Structures.StructureStore.AnsiblexJumpBridgeTypeId ||
+            if (node is not JsonObject structure || StoredJson.Integer(structure["typeID"]) != Eve.Structures.StructureStore.AnsiblexJumpBridgeTypeId ||
                 Truthy(structure["destroyedAt"]))
                 continue;
-            var id = Integer(structure["structureID"]);
+            var id = StoredJson.Integer(structure["structureID"]);
             if (id <= 0)
-                id = Integer(JsonValue.Create(key));
-            var systemId = Integer(structure["solarSystemID"]);
+                id = StoredJson.Integer(JsonValue.Create(key));
+            var systemId = StoredJson.Integer(structure["solarSystemID"]);
             var destinationId = Eve.Structures.StructureStore.JumpBridgeDestination(structure);
             if (id > 0 && systemId > 0)
                 bridges.Add(new Bridge(id, systemId, destinationId, structure));
@@ -680,7 +674,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
     }
 
     private static bool IsJumpBridgeServiceOnline(Bridge bridge) =>
-        Integer((bridge.Value["serviceStates"] as JsonObject)?[JumpBridgeServiceId.ToString(System.Globalization.CultureInfo.InvariantCulture)]) == 1;
+        StoredJson.Integer((bridge.Value["serviceStates"] as JsonObject)?[JumpBridgeServiceId.ToString(System.Globalization.CultureInfo.InvariantCulture)]) == 1;
 
     private static bool CanUseJumpBridge(
         Bridge bridge,
@@ -691,10 +685,10 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         if (!IsJumpBridgeServiceOnline(bridge))
             return false;
 
-        var ownerCorporationId = Integer(bridge.Value["ownerCorpID"]);
+        var ownerCorporationId = StoredJson.Integer(bridge.Value["ownerCorpID"]);
         if (ownerCorporationId <= 0)
-            ownerCorporationId = Integer(bridge.Value["ownerID"]);
-        var ownerAllianceId = Integer(bridge.Value["allianceID"]);
+            ownerCorporationId = StoredJson.Integer(bridge.Value["ownerID"]);
+        var ownerAllianceId = StoredJson.Integer(bridge.Value["allianceID"]);
         var ownerAccess =
             ownerCorporationId > 0 && access.Affiliation.Corporation == ownerCorporationId ||
             ownerAllianceId > 0 && access.Affiliation.Alliance == ownerAllianceId;
@@ -717,18 +711,18 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         JsonObject profileState,
         JsonObject accessGroupState)
     {
-        var ownerCorporationId = Integer(bridge.Value["ownerCorpID"]);
+        var ownerCorporationId = StoredJson.Integer(bridge.Value["ownerCorpID"]);
         if (ownerCorporationId <= 0)
-            ownerCorporationId = Integer(bridge.Value["ownerID"]);
+            ownerCorporationId = StoredJson.Integer(bridge.Value["ownerID"]);
         var profiles = profileState["profilesByID"] as JsonObject ?? profileState;
-        var requestedProfileId = Integer(bridge.Value["profileID"]);
+        var requestedProfileId = StoredJson.Integer(bridge.Value["profileID"]);
         JsonObject? profile = requestedProfileId > 0
             ? profiles[requestedProfileId.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonObject
             : profiles.Select(pair => pair.Value)
                 .OfType<JsonObject>()
                 .FirstOrDefault(candidate =>
-                    Integer(candidate["corporationID"]) == ownerCorporationId && Truthy(candidate["isDefault"]));
-        if (profile is null || Integer(profile["corporationID"]) != ownerCorporationId)
+                    StoredJson.Integer(candidate["corporationID"]) == ownerCorporationId && Truthy(candidate["isDefault"]));
+        if (profile is null || StoredJson.Integer(profile["corporationID"]) != ownerCorporationId)
             return 0;
 
         var settingGroups = (profile["settingsBySettingID"] as JsonObject)?
@@ -740,7 +734,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         var rate = 0m;
         foreach (var entry in settingGroups.OfType<JsonObject>())
         {
-            var groupId = Integer(entry["groupID"], -1);
+            var groupId = StoredJson.Integer(entry["groupID"], -1);
             var rank = groupId switch
             {
                 0 when ownerCorporationId > 0 && access.Affiliation.Corporation == ownerCorporationId => 400,
@@ -765,11 +759,11 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         JsonObject profileState,
         JsonObject accessGroupState)
     {
-        if (Integer((bridge.Value["serviceStates"] as JsonObject)?[DockingServiceId.ToString(System.Globalization.CultureInfo.InvariantCulture)]) != 1)
+        if (StoredJson.Integer((bridge.Value["serviceStates"] as JsonObject)?[DockingServiceId.ToString(System.Globalization.CultureInfo.InvariantCulture)]) != 1)
             return false;
 
         var accessProfile = bridge.Value["accessProfile"] as JsonObject;
-        var policy = Text(accessProfile?["docking"]);
+        var policy = StoredJson.Text(accessProfile?["docking"]);
         if (policy.Length == 0)
             policy = "public";
         var policyAllows = policy switch
@@ -815,7 +809,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             return true;
 
         var profiles = profileState["profilesByID"] as JsonObject ?? profileState;
-        var requestedProfileId = Integer(structure["profileID"]);
+        var requestedProfileId = StoredJson.Integer(structure["profileID"]);
         if (requestedProfileId < 0)
             return false;
 
@@ -824,12 +818,12 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             : profiles.Select(pair => pair.Value)
                 .OfType<JsonObject>()
                 .FirstOrDefault(candidate =>
-                    Integer(candidate["corporationID"]) == ownerCorporationId && Truthy(candidate["isDefault"]));
+                    StoredJson.Integer(candidate["corporationID"]) == ownerCorporationId && Truthy(candidate["isDefault"]));
 
         if (requestedProfileId > 0 &&
-            (profile is null || Integer(profile["corporationID"]) != ownerCorporationId))
+            (profile is null || StoredJson.Integer(profile["corporationID"]) != ownerCorporationId))
             return false;
-        if (profile is not null && Integer(profile["corporationID"]) != ownerCorporationId)
+        if (profile is not null && StoredJson.Integer(profile["corporationID"]) != ownerCorporationId)
             return false;
         if (profile is null)
             return requestedProfileId <= 0 && ownerCorporationId > 0 &&
@@ -850,7 +844,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         {
             if (node is not JsonObject row)
                 continue;
-            var groupId = Integer(row["groupID"], -1);
+            var groupId = StoredJson.Integer(row["groupID"], -1);
             if (groupId < 0)
                 return false;
             var rank = groupId == 0
@@ -876,10 +870,10 @@ public sealed partial class PersistenceStructureDirectoryReadModel
 
         var members = group["members"] as JsonArray ?? [];
         var direct = members.OfType<JsonObject>()
-            .FirstOrDefault(member => Integer(member["memberID"], -1) == access.CharacterId);
+            .FirstOrDefault(member => StoredJson.Integer(member["memberID"], -1) == access.CharacterId);
         if (direct is not null)
             return AllowedMembership(direct) ? 430 : 0;
-        if (Integer(group["creatorID"]) == access.CharacterId)
+        if (StoredJson.Integer(group["creatorID"]) == access.CharacterId)
             return 430;
 
         foreach (var (memberId, specificity) in new (long Id, int Specificity)[]
@@ -890,7 +884,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         })
         {
             var member = members.OfType<JsonObject>()
-                .FirstOrDefault(candidate => Integer(candidate["memberID"], -1) == memberId);
+                .FirstOrDefault(candidate => StoredJson.Integer(candidate["memberID"], -1) == memberId);
             if (member is null)
                 continue;
             return AllowedMembership(member) ? specificity + 30 : 0;

@@ -132,7 +132,7 @@ public sealed partial class CommunityTrackMgrService
     public ValueTask<PyValue> GetInstanceAttributesPublic(ServiceCall call)
     {
         ValidateArguments(call, 1);
-        var instanceId = PositiveIntegral(call.Arg(0));
+        var instanceId = WireRead.Positive(call.Arg(0));
         if (instanceId <= 0)
             throw MachoErrors.ThrowUserError("COMMUNITY_TRACK_INSTANCE_ID_INVALID");
         return CompatibilityRpc.Invoke(call, RpcHandler, () =>
@@ -161,13 +161,6 @@ public sealed partial class CommunityTrackMgrService
         if (call.Args.Count != count || call.Kwargs is not PyNone)
             throw MachoErrors.ThrowUserError("COMMUNITY_TRACK_ARGUMENTS_INVALID");
     }
-
-    private static long PositiveIntegral(PyValue value) => value switch
-    {
-        PyInt number when number.Value > 0 => number.Value,
-        PyLong number when number.Value > 0 => number.Value,
-        _ => 0,
-    };
 }
 
 [Service("contextualOfferMgr")]

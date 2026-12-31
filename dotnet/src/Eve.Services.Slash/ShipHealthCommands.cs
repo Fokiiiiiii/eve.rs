@@ -165,8 +165,7 @@ public sealed class ShipHealthCommands(CharacterShips ships, DogmaStatic statics
         ItemRow RefillRow(Item item)
         {
             var type = statics.Type(item.TypeId);
-            return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+            return ItemRows.Of(item, type);
         }
         foreach (var change in result.Changes)
             ShipNotifications.SendItemChange(session, change, RefillRow);
@@ -291,6 +290,6 @@ public sealed class ShipHealthCommands(CharacterShips ships, DogmaStatic statics
     private static PyValue Row(Item item, DogmaStatic statics)
     {
         var type = statics.Type(item.TypeId);
-        return InventoryWire.PackedRow(new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0));
+        return InventoryWire.PackedRow(ItemRows.Of(item, type));
     }
 }

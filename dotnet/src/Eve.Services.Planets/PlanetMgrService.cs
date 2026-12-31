@@ -67,7 +67,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             result = await ((IService)this).CallAsync(new ServiceCall
             {
                 Method = method,
-                Args = [.. ArgsOf(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
+                Args = [.. WireRead.Items(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
                 Kwargs = nested.Items.Count > 2 ? nested.Items[2] : PyNone.Instance,
                 Session = call.Session,
                 CallId = call.CallId,
@@ -703,9 +703,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 var type = inventoryTypes[change.After.TypeId];
                 try
                 {
-                    ShipNotifications.SendItemChange(changedSession, change, item => new ItemRow(
-                        item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                        item.Singleton ? -1 : item.Quantity, type.GroupId, type.CategoryId));
+                    ShipNotifications.SendItemChange(changedSession, change, item => ItemRows.Of(item, type));
                 }
                 catch (Exception error)
                 {
@@ -994,13 +992,6 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         .Select(h => h is PyTuple { Items.Count: >= 3 } head
             ? new Head((int)(Integral(head.Items[0]) ?? 0), Number(head.Items[1]), Number(head.Items[2]))
             : new Head(0, 0, 0)).ToList();
-
-    private static IEnumerable<PyValue> ArgsOf(PyValue value) => value switch
-    {
-        PyTuple t => t.Items,
-        PyList l => l.Items,
-        _ => [],
-    };
 
     // ----- the rowset descriptors (CRowset) of the planetMgr lists -----
 

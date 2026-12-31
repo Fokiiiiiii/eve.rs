@@ -109,7 +109,7 @@ public sealed class RWManagerService(RwManagerRpcCallbacks? callbacks = null) : 
         {
             if (call.Args.Count != 1)
                 throw MachoErrors.ThrowUserError("RESOURCE_WARS_ARGUMENTS_INVALID");
-            var requested = PositiveWireSystemId(call.Arg(0));
+            var requested = WireRead.Positive(call.Arg(0));
             if (requested <= 0)
                 throw MachoErrors.ThrowUserError("RESOURCE_WARS_SYSTEM_ID_INVALID");
             return requested;
@@ -119,13 +119,6 @@ public sealed class RWManagerService(RwManagerRpcCallbacks? callbacks = null) : 
             throw MachoErrors.ThrowUserError("RESOURCE_WARS_ARGUMENTS_INVALID");
         return call.Session.GetInt("solarsystemid2") ?? call.Session.GetInt("solarsystemid") ?? 0;
     }
-
-    private static long PositiveWireSystemId(PyValue? value) => value switch
-    {
-        PyInt number when number.Value > 0 => number.Value,
-        PyLong number when number.Value > 0 => number.Value,
-        _ => 0,
-    };
 
     internal static long PositiveInteger(PyValue? value) => value switch
     {

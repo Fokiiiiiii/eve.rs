@@ -134,7 +134,7 @@ public sealed partial class CharacterHostTests
         Assert.True(await logos.ChangeEntitlementAsync(character, merlinType, 1, true, CancellationToken.None));
         Assert.NotEmpty((await ShipAppearanceGatewayAsync(rig, character, entitlement, [])).Payload);
         var identifier = new ProtoWriter();
-        identifier.Message(1, SkillPlanWire.EncodeTypeId(ship));
+        identifier.Message(1, ProtoWriter.Identifier(ship));
         // The client omits the proto3 default index for corporation slot zero.
         var display = new ProtoWriter();
         display.Message(1, identifier.ToArray());
@@ -194,7 +194,7 @@ public sealed partial class CharacterHostTests
         async Task AssertSkinStateAsync(long? expected)
         {
             var payload = new ProtoWriter();
-            payload.Message(1, SkillPlanWire.EncodeTypeId(hull));
+            payload.Message(1, ProtoWriter.Identifier(hull));
             var response = await ShipAppearanceGatewayAsync(rig, character, "eve_public.cosmetic.ship.api.Get", payload.ToArray());
             var state = SkillPlanWire.Message(response.Payload, 1)!.Value;
             var active = SkillPlanWire.Message(state, 3)!.Value;

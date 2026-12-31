@@ -67,7 +67,7 @@ public sealed partial class EssMgrService
     [Method("GetDataForClientSolarSystem")]
     public async ValueTask<PyValue> GetDataForClientSolarSystem(ServiceCall call)
     {
-        var systemId = call.Args.Count == 0 ? SessionSystemId(call.Session) : PositiveInteger(call.Arg(0));
+        var systemId = call.Args.Count == 0 ? SessionSystemId(call.Session) : WireRead.Positive(call.Arg(0));
         var state = await ReadStateAsync(call, systemId).ConfigureAwait(false);
         return state is null ? PyNone.Instance : DataPayload(state);
     }
@@ -112,7 +112,7 @@ public sealed partial class EssMgrService
 
     private async ValueTask<PyValue> ReadTheftsAsync(ServiceCall call, bool reserve)
     {
-        var systemId = call.Args.Count == 0 ? SessionSystemId(call.Session) : PositiveInteger(call.Arg(0));
+        var systemId = call.Args.Count == 0 ? SessionSystemId(call.Session) : WireRead.Positive(call.Arg(0));
         return new PyList(systemId > 0 && _callbacks.ReadTheftsAsync is { } read
             ? await read(systemId, reserve, call.Cancellation).ConfigureAwait(false)
             : []);
@@ -219,7 +219,7 @@ public sealed partial class EssMgrService
     {
         var systemId = session.GetInt("solarsystemid2");
         return systemId is null or 0
-            ? PositiveInteger(session.Get("solarsystemid"))
+            ? WireRead.Positive(session.Get("solarsystemid"))
             : Math.Max(0, systemId.Value);
     }
 
@@ -229,13 +229,6 @@ public sealed partial class EssMgrService
         PyLong number => number.Value,
         PyReal number when double.IsFinite(number.Value) && number.Value == Math.Truncate(number.Value) &&
             number.Value >= long.MinValue && number.Value <= long.MaxValue => (long)number.Value,
-        _ => 0,
-    };
-
-    private static long PositiveInteger(PyValue? value) => value switch
-    {
-        PyInt number when number.Value > 0 => number.Value,
-        PyLong number when number.Value > 0 => number.Value,
         _ => 0,
     };
 }

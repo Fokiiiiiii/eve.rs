@@ -99,7 +99,7 @@ public sealed class NeedlejackActivation(
     public async ValueTask<PyValue?> ReplayAsync(ServiceCall call, long itemId, CancellationToken cancellationToken)
     {
         var characterId = call.Session.CharacterId ?? 0;
-        var callId = CallId(call.CallId);
+        var callId = WireRead.IntegerOrZero(call.CallId);
         if (itemId <= 0 || characterId <= 0 || callId <= 0)
             return null;
 
@@ -115,9 +115,9 @@ public sealed class NeedlejackActivation(
     public async ValueTask<PyValue?> ActivateAsync(ServiceCall call, SpaceRpcItem advertisedItem, CancellationToken cancellationToken)
     {
         var characterId = call.Session.CharacterId ?? 0;
-        var callId = CallId(call.CallId);
+        var callId = WireRead.IntegerOrZero(call.CallId);
         if (characterId <= 0 || advertisedItem.ItemId <= 0 || callId <= 0 ||
-            Integer(call.Arg(0)) != advertisedItem.ItemId)
+            WireRead.IntegerOrZero(call.Arg(0)) != advertisedItem.ItemId)
             throw ErrorList(22);
 
         var sessionKey = SessionKey(call.Session);
@@ -597,20 +597,6 @@ public sealed class NeedlejackActivation(
     }
 
     private static string SessionKey(ClientSession session) => session.SessionId.ToString(CultureInfo.InvariantCulture);
-
-    private static long Integer(PyValue? value) => value switch
-    {
-        PyInt integer => integer.Value,
-        PyLong integer => integer.Value,
-        _ => 0,
-    };
-
-    private static long CallId(PyValue value) => value switch
-    {
-        PyInt integer => integer.Value,
-        PyLong integer => integer.Value,
-        _ => 0,
-    };
 
     private static string MoveOperationId(string sessionKey, long callId, long characterId)
     {

@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -66,14 +67,14 @@ internal sealed partial class PersistenceSovHubGateway(
         var seed = generation.ToString("N");
         var recovered = new List<(int TypeId, long Quantity)>();
         var upgrades = system[Configuration] as JsonArray ?? hub?["installedUpgrades"] as JsonArray ?? [];
-        foreach (var typeId in upgrades.OfType<JsonObject>().Select(row => Integer(row["typeID"])).Distinct())
+        foreach (var typeId in upgrades.OfType<JsonObject>().Select(row => StoredJson.Integer(row["typeID"])).Distinct())
             Recover(typeId, 1);
 
         var ledger = system[Fuel] as JsonObject;
         foreach (var (key, value) in ledger ?? hub?["fuelByTypeID"] as JsonObject ?? new JsonObject())
         {
             if (int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var typeId))
-                Recover(typeId, Integer(ledger is null ? (value as JsonObject)?["amount"] : value));
+                Recover(typeId, StoredJson.Integer(ledger is null ? (value as JsonObject)?["amount"] : value));
         }
 
         return recovered;
@@ -138,11 +139,11 @@ internal sealed partial class PersistenceSovHubGateway(
         if (FindSystem(request.HubId) is not { } hub)
             return new(404, "sovereignty hub not found");
         var (systemId, system) = hub;
-        var corporation = Integer(system["corporationID"]);
-        var alliance = Integer(system["allianceID"]);
+        var corporation = StoredJson.Integer(system["corporationID"]);
+        var alliance = StoredJson.Integer(system["allianceID"]);
         var who = await affiliationOf(request.CharacterId, token);
         var canRead = corporation > 0 && who.Corporation == corporation || alliance > 0 && who.Alliance == alliance;
-        var acl = Integer(system["fuelAccessGroupID"]);
+        var acl = StoredJson.Integer(system["fuelAccessGroupID"]);
         var fuelAccess = (request.Action == SovHubAction.AddFuel && (acl > 0 || !canRead) ||
                           request.Action == SovHubAction.ReadFuel && !canRead) &&
             await hasFuelAccess(request.CharacterId, corporation, acl > 0 ? acl : null, token);
@@ -216,9 +217,9 @@ internal sealed partial class PersistenceSovHubGateway(
         var hooks = cache.Read(Table, "/skyhooks").Data as JsonObject
             ?? throw new InvalidOperationException("The sovereignty Skyhook projection is missing.");
         var key = Key(before.ItemId);
-        if (hooks[key] is not JsonObject existing || Integer(existing["typeID"]) != SkyhookRules.TypeId ||
-            Integer(existing["solarSystemID"]) != before.SolarSystemId ||
-            Integer(existing["corporationID"] ?? existing["ownerCorpID"]) != before.CorporationId ||
+        if (hooks[key] is not JsonObject existing || StoredJson.Integer(existing["typeID"]) != SkyhookRules.TypeId ||
+            StoredJson.Integer(existing["solarSystemID"]) != before.SolarSystemId ||
+            StoredJson.Integer(existing["corporationID"] ?? existing["ownerCorpID"]) != before.CorporationId ||
             existing["destroyed"]?.ToString() is "true" or "True" or "1")
             throw new InvalidOperationException("The sovereignty Skyhook projection changed.");
 
@@ -255,11 +256,11 @@ internal sealed partial class PersistenceSovHubGateway(
             if (node is not JsonObject system ||
                 !long.TryParse(systemKey, NumberStyles.None, CultureInfo.InvariantCulture, out var systemId))
                 continue;
-            var hub = Integer(system["infrastructureHubID"]);
+            var hub = StoredJson.Integer(system["infrastructureHubID"]);
             if (hub <= 0)
                 continue;
             var sources = (system["workforceConfiguration"] as JsonObject)?["sourceSystemIDs"] as JsonArray;
-            if (systemId != solarSystemId && !(sources?.Any(source => Integer(source) == solarSystemId) ?? false))
+            if (systemId != solarSystemId && !(sources?.Any(source => StoredJson.Integer(source) == solarSystemId) ?? false))
                 continue;
             if (definitions.Count == 0 && system[Configuration] is JsonArray { Count: > 0 })
                 throw new InvalidOperationException("Sovereignty upgrade definitions are unavailable.");
@@ -310,8 +311,8 @@ internal sealed partial class PersistenceSovHubGateway(
         var initialized = false;
         foreach (var (key, node) in cache.Read(Table, "/systems").Data as JsonObject ?? [])
         {
-            if (node is not JsonObject system || Integer(system["infrastructureHubID"]) <= 0 ||
-                Integer(system[FuelSettled]) > 0 || (system[Fuel] is null && system[Configuration] is null))
+            if (node is not JsonObject system || StoredJson.Integer(system["infrastructureHubID"]) <= 0 ||
+                StoredJson.Integer(system[FuelSettled]) > 0 || (system[Fuel] is null && system[Configuration] is null))
                 continue;
 
             // Old update times recorded deposits or configuration changes, before hourly upkeep was tracked.
@@ -333,14 +334,14 @@ internal sealed partial class PersistenceSovHubGateway(
         var found = new List<(int, int)>();
         foreach (var (key, node) in cache.Read(Table, "/systems").Data as JsonObject ?? [])
         {
-            if (node is JsonObject system && int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && Installed(system).Any(row => types.Contains((int)Integer(row["typeID"]))))
+            if (node is JsonObject system && int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && Installed(system).Any(row => types.Contains((int)StoredJson.Integer(row["typeID"]))))
                 found.AddRange(OnlineUpgrades(id, system).Where(types.Contains).Select(type => (id, type)));
         }
         return found;
     }
 
     private int[] OnlineUpgrades(int solarSystemId, JsonObject system) =>
-        Integer(system["infrastructureHubID"]) is > 0 and var hub
+        StoredJson.Integer(system["infrastructureHubID"]) is > 0 and var hub
             ? [.. ReadView(hub, solarSystemId, system).Upgrades.Where(upgrade => upgrade.PowerState == SovUpgradeBudget.PowerStateOnline).Select(upgrade => upgrade.Definition.TypeId)]
             : [];
 
@@ -350,19 +351,19 @@ internal sealed partial class PersistenceSovHubGateway(
     private SovWorkforce ReadWorkforce((long Id, JsonObject Row) hub, JsonObject? skyhooks = null, JsonObject? systems = null,
         Func<long, IReadOnlyDictionary<long, long>?>? workforceTaken = null)
     {
-        var alliance = Integer(hub.Row["allianceID"]);
+        var alliance = StoredJson.Integer(hub.Row["allianceID"]);
         systems ??= cache.Read(Table, "/systems").Data as JsonObject;
         var hooks = skyhooks ?? cache.Read(Table, "/skyhooks").Data as JsonObject;
 
         JsonObject? Peer(long id) => alliance > 0 && systems?[Key(id)] is JsonObject row &&
-            Integer(row["allianceID"]) == alliance && Integer(row["infrastructureHubID"]) > 0
+            StoredJson.Integer(row["allianceID"]) == alliance && StoredJson.Integer(row["infrastructureHubID"]) > 0
             ? row["workforceConfiguration"] as JsonObject : null;
-        static long Destination(JsonObject? config) => Integer(config?["destinationSystemID"] ?? config?["destinationSolarSystemID"]);
+        static long Destination(JsonObject? config) => StoredJson.Integer(config?["destinationSystemID"] ?? config?["destinationSolarSystemID"]);
         static string Mode(JsonObject? config) => config?["mode"]?.ToString() ??
             (Destination(config) > 0 ? "export" : config?["sourceSystemIDs"] is JsonArray ? "import" : "inactive");
         static IEnumerable<long> Sources(JsonObject? config) =>
-            (config?["sourceSystemIDs"] as JsonArray ?? []).Select(Integer).Where(id => id > 0).Distinct();
-        ulong Reserve(long id, JsonObject? config) => (ulong)Math.Min(Math.Max(0, Integer(config?["amount"])),
+            (config?["sourceSystemIDs"] as JsonArray ?? []).Select(id => StoredJson.Integer(id)).Where(id => id > 0).Distinct();
+        ulong Reserve(long id, JsonObject? config) => (ulong)Math.Min(Math.Max(0, StoredJson.Integer(config?["amount"])),
             PersistenceSovFwReadModel.ActiveSkyhookWorkforce(hooks, id, (workforceTaken ?? denWorkforceOf)?.Invoke(id)));
 
         // Only transit hubs may relay a link. The destination must also accept this source.
@@ -393,25 +394,25 @@ internal sealed partial class PersistenceSovHubGateway(
                 imports[id] = Mode(exporter) == "export" && Destination(exporter) == hub.Id && Linked(id, hub.Id)
                     ? Reserve(id, exporter) : 0;
             }
-        return new(mode, destination > 0 ? destination : null, (ulong)Math.Max(0, Integer(config?["amount"])),
+        return new(mode, destination > 0 ? destination : null, (ulong)Math.Max(0, StoredJson.Integer(config?["amount"])),
             mode == "export" && Linked(hub.Id, destination), Reserve(hub.Id, config), imports);
     }
 
     internal SovHubView? ReadSystem(long solarSystemId) =>
         cache.Read(Table, $"/systems/{Key(solarSystemId)}").Data is JsonObject system
-            && Integer(system["infrastructureHubID"]) is > 0 and var hub
+            && StoredJson.Integer(system["infrastructureHubID"]) is > 0 and var hub
             ? ReadView(hub, solarSystemId, system)
             : null;
 
     private (long Id, JsonObject Row)? FindSystem(long hubId)
     {
-        var indexed = Integer(cache.Read(Table, $"/hubs/{Key(hubId)}/solarSystemID").Data);
+        var indexed = StoredJson.Integer(cache.Read(Table, $"/hubs/{Key(hubId)}/solarSystemID").Data);
         if (indexed > 0 && cache.Read(Table, $"/systems/{Key(indexed)}").Data is JsonObject row &&
-            Integer(row["infrastructureHubID"]) == hubId)
+            StoredJson.Integer(row["infrastructureHubID"]) == hubId)
             return (indexed, row);
         if (cache.Read(Table, "/systems").Data is JsonObject systems)
             foreach (var (key, node) in systems)
-                if (node is JsonObject system && Integer(system["infrastructureHubID"]) == hubId &&
+                if (node is JsonObject system && StoredJson.Integer(system["infrastructureHubID"]) == hubId &&
                     long.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
                     return (id, system);
         return null;
@@ -420,10 +421,10 @@ internal sealed partial class PersistenceSovHubGateway(
     private async Task<SovHubResult?> ConfigureAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SovHubCommand request,
         JsonObject system, long systemId, long ship, List<ItemChanged> changes, CancellationToken token)
     {
-        var installed = Installed(system).ToDictionary(row => Integer(row["typeID"]));
+        var installed = Installed(system).ToDictionary(row => StoredJson.Integer(row["typeID"]));
         var debits = new List<Item>();
-        var paid = installed.Values.Where(row => Integer(row[Installer]) == request.CharacterId)
-            .Select(row => Integer(row["itemID"])).ToHashSet();
+        var paid = installed.Values.Where(row => StoredJson.Integer(row[Installer]) == request.CharacterId)
+            .Select(row => StoredJson.Integer(row["itemID"])).ToHashSet();
         var sources = request.NewItems.Distinct().Where(id => !paid.Contains(id)).Order().ToArray();
         if (sources.Length > 0 && !await IsActiveShipAsync(connection, transaction, request.CharacterId, systemId, ship, token))
             return new(403, "ship is out of transfer range");
@@ -461,7 +462,7 @@ internal sealed partial class PersistenceSovHubGateway(
         rows.AddRange(installed.Where(pair => !order.Contains(pair.Key)).Select(pair => pair.Value));
         var groups = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in rows)
-            if (IsOnline(row) && definitions.TryGetValue((int)Integer(row["typeID"]), out var definition) &&
+            if (IsOnline(row) && definitions.TryGetValue((int)StoredJson.Integer(row["typeID"]), out var definition) &&
                 definition.ExclusiveGroup.Length != 0 && !groups.Add(definition.ExclusiveGroup))
                 return new(409, "conflicting online upgrades");
 
@@ -495,7 +496,7 @@ internal sealed partial class PersistenceSovHubGateway(
             system[Fuel] = ledger;
         }
         var key = Key(item.TypeId);
-        var balance = Integer(ledger[key]) + request.FuelAmount;
+        var balance = StoredJson.Integer(ledger[key]) + request.FuelAmount;
         if (balance > uint.MaxValue)
             return new(400, "fuel balance does not fit the client quantity");
         changes.Add(await ConsumeAsync(connection, transaction, item, request.FuelAmount, token));
@@ -527,14 +528,14 @@ internal sealed partial class PersistenceSovHubGateway(
     internal SovHubView ReadView(long hub, long systemId, JsonObject system, long? at = null, JsonObject? skyhooks = null,
         JsonObject? systems = null, IReadOnlyCollection<MercenaryDen>? denSnapshot = null)
     {
-        var last = Integer(system[FuelSettled]);
+        var last = StoredJson.Integer(system[FuelSettled]);
         var stop = Math.Max(last, at ?? now());
         denSnapshot ??= ReadDens?.Invoke();
         var hooks = skyhooks ?? cache.Read(Table, "/skyhooks").Data as JsonObject;
         var configuration = system["workforceConfiguration"] as JsonObject;
         if (denSnapshot is { Count: > 0 } && last > 0 && last < stop)
         {
-            var sources = (configuration?["sourceSystemIDs"] as JsonArray ?? []).Select(Integer).ToHashSet();
+            var sources = (configuration?["sourceSystemIDs"] as JsonArray ?? []).Select(id => StoredJson.Integer(id)).ToHashSet();
             var boundaries = denSnapshot.Where(den => den.SolarSystemId == systemId || sources.Contains(den.SolarSystemId))
                 .SelectMany(den => MercenaryDenRules.WorkforceChanges(den, last, stop)).Distinct().Order();
             foreach (var boundary in boundaries)
@@ -549,7 +550,7 @@ internal sealed partial class PersistenceSovHubGateway(
                 : MercenaryDenRules.WorkforceBySkyhook(denSnapshot, id, supplyAt);
             var local = (ulong)PersistenceSovFwReadModel.ActiveSkyhookWorkforce(hooks, systemId, Taken(systemId));
             var workforce = local;
-            if (Integer(system["allianceID"]) > 0 && configuration is not null)
+            if (StoredJson.Integer(system["allianceID"]) > 0 && configuration is not null)
             {
                 var transfer = ReadWorkforce((systemId, system), hooks, systems, Taken);
                 if (transfer.Mode == "export")
@@ -572,15 +573,15 @@ internal sealed partial class PersistenceSovHubGateway(
         var fuel = new Dictionary<int, uint>();
         foreach (var (key, node) in ledger)
             if (int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var type) &&
-                Integer(node) is > 0 and <= uint.MaxValue and var amount)
+                StoredJson.Integer(node) is > 0 and <= uint.MaxValue and var amount)
                 fuel.Add(type, (uint)amount);
 
-        var last = Integer(system[FuelSettled]);
+        var last = StoredJson.Integer(system[FuelSettled]);
         at = Math.Max(at, last);
         var elapsed = last > 0 ? at - last : 0;
         var installed = (system[Configuration] as JsonArray ?? []).OfType<JsonObject>().ToArray();
-        var paid = (system[StartupPaid] as JsonArray ?? []).Select(Integer).ToHashSet();
-        paid.IntersectWith(installed.Where(IsOnline).Select(row => Integer(row["typeID"])));
+        var paid = (system[StartupPaid] as JsonArray ?? []).Select(id => StoredJson.Integer(id)).ToHashSet();
+        paid.IntersectWith(installed.Where(IsOnline).Select(row => StoredJson.Integer(row["typeID"])));
         while (true)
         {
             var power = localPower;
@@ -592,7 +593,7 @@ internal sealed partial class PersistenceSovHubGateway(
             var reserved = new Dictionary<int, uint>();
             foreach (var row in installed)
             {
-                if (!definitions.TryGetValue((int)Integer(row["typeID"]), out var definition))
+                if (!definitions.TryGetValue((int)StoredJson.Integer(row["typeID"]), out var definition))
                     continue;
                 var state = SovUpgradeBudget.PowerStateOffline;
                 if (!IsOnline(row))
@@ -641,8 +642,8 @@ internal sealed partial class PersistenceSovHubGateway(
                 if (paid.Count == 0) system.Remove(StartupPaid);
                 else system[StartupPaid] = new JsonArray(paid.Order().Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
                 system[FuelSettled] = at;
-                return new(hub, systemId, Integer(system["corporationID"]), Integer(system["allianceID"]),
-                    upgrades, Integer(system[UpgradesUpdated]), fuel, at,
+                return new(hub, systemId, StoredJson.Integer(system["corporationID"]), StoredJson.Integer(system["allianceID"]),
+                    upgrades, StoredJson.Integer(system[UpgradesUpdated]), fuel, at,
                     localPower, localWorkforce, power, workforce, allocatedPower, allocatedWorkforce);
             }
 
@@ -651,13 +652,13 @@ internal sealed partial class PersistenceSovHubGateway(
             var step = elapsed;
             foreach (var (type, rate) in rates)
             {
-                var untilShort = (fuel[type] - reserved[type] + 1L) * hour - Integer(remainders[Key(type)]);
+                var untilShort = (fuel[type] - reserved[type] + 1L) * hour - StoredJson.Integer(remainders[Key(type)]);
                 step = Math.Min(step, (untilShort + rate - 1) / rate);
             }
             foreach (var (type, rate) in rates)
             {
                 var key = Key(type);
-                var burned = checked(Integer(remainders[key]) + rate * step);
+                var burned = checked(StoredJson.Integer(remainders[key]) + rate * step);
                 if (burned / hour >= fuel[type])
                 {
                     fuel.Remove(type);
@@ -681,7 +682,7 @@ internal sealed partial class PersistenceSovHubGateway(
         var removed = false;
         for (var index = installed.Count - 1; index >= 0; index--)
         {
-            if (installed[index] is not JsonObject row || Integer(row["typeID"]) != typeId)
+            if (installed[index] is not JsonObject row || StoredJson.Integer(row["typeID"]) != typeId)
                 continue;
             installed.RemoveAt(index);
             removed = true;
@@ -699,6 +700,4 @@ internal sealed partial class PersistenceSovHubGateway(
         row["online"] is JsonValue value && value.TryGetValue(out bool online) && online;
 
     private static string Key(long id) => id.ToString(CultureInfo.InvariantCulture);
-    private static long Integer(JsonNode? value) =>
-        long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer) ? integer : 0;
 }

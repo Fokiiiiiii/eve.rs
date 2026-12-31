@@ -9,14 +9,6 @@ namespace Eve.Host.PublicGateway;
 /// </summary>
 internal static class SkillPlanWire
 {
-    /// <summary>The skill plan requirement's skill type, a skilltype.Identifier (sequential 1).</summary>
-    public static byte[] EncodeTypeId(long typeId)
-    {
-        var writer = new ProtoWriter();
-        writer.Uint(1, (ulong)typeId);
-        return writer.ToArray();
-    }
-
     /// <summary>skill.plan.Identifier and milestone.Identifier: uuid 1, bytes, big-endian as uuid.UUID.bytes.</summary>
     public static byte[] EncodeIdentifier(Guid id)
     {
@@ -113,7 +105,7 @@ internal static class SkillPlanWire
     public static byte[] EncodeRequirement(long skillTypeId, int level)
     {
         var writer = new ProtoWriter();
-        writer.Message(1, EncodeTypeId(skillTypeId));
+        writer.Message(1, ProtoWriter.Identifier(skillTypeId));
         writer.Uint(2, (ulong)level);
         return writer.ToArray();
     }
@@ -151,7 +143,7 @@ internal static class SkillPlanWire
         data.Message(1, EncodeIdentifier(milestone.PlanId));
         if (milestone.TrainToTypeId is { } target)
         {
-            data.Message(2, EncodeTypeId(target));
+            data.Message(2, ProtoWriter.Identifier(target));
         }
         else if (milestone.SkillTypeId is { } skillType)
         {

@@ -1,3 +1,4 @@
+using Eve.Services;
 using Eve.Marshal;
 using Eve.Services.CharacterInfo;
 using Eve.Services.Core;
@@ -27,7 +28,7 @@ public sealed class CharacterSettingsActivityMgrStateStore(
         {
             var state = update(ReadState(current.CharacterSettings));
             var settings = current.CharacterSettings.ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
-            settings[SeenKey] = new PyList([.. state.SeenActivityIds.Order().Select(WireId)]);
+            settings[SeenKey] = new PyList([.. state.SeenActivityIds.Order().Select(InventoryWire.Id)]);
             settings[PopStateKey] = new PyInt(state.PopState);
             return current with { CharacterSettings = settings };
         }, cancellationToken);
@@ -60,8 +61,4 @@ public sealed class CharacterSettingsActivityMgrStateStore(
         PyLong integer => integer.Value,
         _ => fallback,
     };
-
-    private static PyValue WireId(long value) => value <= int.MaxValue
-        ? new PyInt((int)value)
-        : new PyLong(value);
 }

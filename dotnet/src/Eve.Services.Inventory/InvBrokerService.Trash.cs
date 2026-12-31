@@ -28,17 +28,17 @@ public sealed partial class InvBrokerService
         var ids = new HashSet<long>();
         foreach (var value in selection)
         {
-            if (IdOf(value) is not { } id || id <= 0) return Refusals(1);
+            if (WireRead.Integer(value) is not { } id || id <= 0) return Refusals(1);
             ids.Add(id);
         }
 
         var session = call.Session;
-        if (session.CharacterId is not { } character || IdOf(call.Arg(1)) is not { } requested || requested <= 0)
+        if (session.CharacterId is not { } character || WireRead.Integer(call.Arg(1)) is not { } requested || requested <= 0)
             return Refusals(ids.Count);
 
         space?.RequirePublicMoveSettled(session);
         var docked = DockedLocationOf(session);
-        var corporation = CorporationIdOf(session);
+        var corporation = session.CorporationId;
         NpcCorporationOffice? office = null;
         async ValueTask<bool> CanTrashCorporationItem(Item item, CancellationToken token)
         {

@@ -51,8 +51,8 @@ internal sealed class StructureCoreInventoryAuthority(
     {
         // The client opens the deed bay only while docked at this structure; a retained binding is not access.
         if (!IsDockedAt(session, structureId) || session.CharacterId is not { } characterId || characterId <= 0)
-            throw Notify("You must be docked at the structure to install a Quantum Core.");
-        var corporationId = CorporationOf(session);
+            throw MachoErrors.Notice("You must be docked at the structure to install a Quantum Core.");
+        var corporationId = session.CorporationId;
 
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -61,15 +61,14 @@ internal sealed class StructureCoreInventoryAuthority(
             || !IsLive(structure))
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
         if (corporationId <= 0 || structure.OwnerCorporationId != corporationId)
-            throw MachoErrors.ThrowUserError("CrpAccessDenied",
-                ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+            throw MachoErrors.CorporationAccessDenied();
         if (structure.Snapshot.CoreInstalled || (await items.InContainerAsync(connection, transaction, structureId, cancellationToken))
                 .Any(item => item.Flag == ItemFlags.StructureDeed))
-            throw Notify("This structure already has a Quantum Core installed.");
+            throw MachoErrors.Notice("This structure already has a Quantum Core installed.");
 
         await statics.EnsureTypesAsync([structure.TypeId], cancellationToken);
         if (RequiredCoreType(statics.Type(structure.TypeId)) is not { } requiredType)
-            throw Notify("This structure cannot hold a Quantum Core.");
+            throw MachoErrors.Notice("This structure cannot hold a Quantum Core.");
 
         foreach (var itemId in itemIds)
         {
@@ -77,7 +76,7 @@ internal sealed class StructureCoreInventoryAuthority(
                 || item.LocationId != sourceId)
                 continue;
             if (item.Flag == ItemFlags.StructureDeed)
-                throw Notify("Installed Quantum Cores cannot be moved from a structure.");
+                throw MachoErrors.Notice("Installed Quantum Cores cannot be moved from a structure.");
             if (item.BlueprintLocked)
                 throw MachoErrors.ThrowUserError("CrpItemIsLocked");
             if (item.Quantity <= 0 || !await CanTakeAsync(connection, transaction, item, structureId, characterId, corporationId, cancellationToken))
@@ -85,9 +84,9 @@ internal sealed class StructureCoreInventoryAuthority(
 
             await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
             if (statics.Type(item.TypeId) is not { GroupId: DeedGroup } coreType)
-                throw Notify("Only a Quantum Core can be placed there.");
+                throw MachoErrors.Notice("Only a Quantum Core can be placed there.");
             if (item.TypeId != requiredType)
-                throw Notify($"This structure requires core type {requiredType}.");
+                throw MachoErrors.Notice($"This structure requires core type {requiredType}.");
 
             var installed = item;
             if (item.Singleton)
@@ -103,8 +102,8 @@ internal sealed class StructureCoreInventoryAuthority(
             if (await timers.ApplyAsync(connection, transaction, structureId, new CoreInserted(), cancellationToken) is not { Changed: true, Refusal: null })
                 throw new InvalidOperationException("The structure state did not accept the locked Quantum Core installation.");
             if (!IsDockedAt(session, structureId))
-                throw Notify("You must be docked at the structure to install a Quantum Core.");
-            if (session.CharacterId != characterId || CorporationOf(session) != corporationId)
+                throw MachoErrors.Notice("You must be docked at the structure to install a Quantum Core.");
+            if (session.CharacterId != characterId || session.CorporationId != corporationId)
                 throw MachoErrors.ThrowUserError("FakeItemNotFound");
 
             await transaction.CommitAsync(cancellationToken);
@@ -159,10 +158,4 @@ internal sealed class StructureCoreInventoryAuthority(
         return ItemFlags.IsCorporationHangar(root.Flag) && hangarAccess is not null
             && await hangarAccess(characterId, corporationId, structureId, root.Flag, CorporationHangarOperation.Take, cancellationToken);
     }
-
-    private static MachoWrappedException Notify(string message) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
-
-    private static long CorporationOf(ClientSession session) => session.GetInt("corporationID") is { } corporation and not 0
-        ? corporation : session.GetInt("corpid") ?? 0;
 }

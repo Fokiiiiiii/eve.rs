@@ -94,14 +94,14 @@ public sealed class PersistenceWeaponTargetContextReadModel(
         foreach (var node in state)
         {
             if (node.Value is not JsonObject row ||
-                !string.Equals(Text(row["kind"]), "limitedEngagement", StringComparison.Ordinal))
+                !string.Equals(StoredJson.Text(row["kind"]), "limitedEngagement", StringComparison.Ordinal))
                 continue;
-            var first = Integer(row["firstCharacterID"]);
-            var second = Integer(row["secondCharacterID"]);
+            var first = StoredJson.Integer(row["firstCharacterID"]);
+            var second = StoredJson.Integer(row["secondCharacterID"]);
             if (Math.Min(first, second) != low || Math.Max(first, second) != high)
                 continue;
             var engagement = row["engagement"] as JsonObject;
-            var expiresAtMs = Integer(engagement?["expiresAtMs"]);
+            var expiresAtMs = StoredJson.Integer(engagement?["expiresAtMs"]);
             if (expiresAtMs > nowUnixMs)
                 return true;
         }
@@ -168,7 +168,7 @@ public async Task<Eve.Services.Space.WeaponTargetContext> ReadStructureCorporati
         if (corporations?[corporationId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonObject corporation)
             return false;
         if (corporation["aggressionSettings"] is not JsonObject settings)
-            return Integer(corporation["friendlyFire"]) == 1;
+            return StoredJson.Integer(corporation["friendlyFire"]) == 1;
 
         var nowFileTime = checked((nowUnixMs + 11_644_473_600_000L) * 10_000L);
         var enableAfter = NullableInteger(settings["enableAfter"]);
@@ -187,11 +187,4 @@ public async Task<Eve.Services.Space.WeaponTargetContext> ReadStructureCorporati
     private static long? NullableInteger(JsonNode? value) =>
         long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
             System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : null;
-
-    private static long Integer(JsonNode? value) =>
-        long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : 0;
-
-    private static string Text(JsonNode? value) =>
-        value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : "";
 }

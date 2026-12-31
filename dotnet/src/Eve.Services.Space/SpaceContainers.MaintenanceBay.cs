@@ -31,11 +31,11 @@ public sealed partial class SpaceContainers
             _deployed is null || await _deployed.GetAsync(item.Id, token) is not { } module ||
             module.TypeId != item.TypeId || module.SolarSystemId != item.LocationId ||
             await _deployed.GetAsync(module.ControlTowerId, token) is not { } tower)
-            throw MaintenanceBayRefuse(PosMaintenanceTowerUnavailable);
+            throw MachoErrors.Notice(PosMaintenanceTowerUnavailable);
         if (_space.IsWarping(session))
             throw MachoErrors.ThrowUserError("ShipInWarp");
         if (await PosMaintenanceArrayErrorAsync(session, module, tower, null, null, token) is { } error)
-            throw MaintenanceBayRefuse(error);
+            throw MachoErrors.Notice(error);
 
         var range = PosMaintenanceArrayRange(_statics.Type(item.TypeId)!);
         double distance;
@@ -52,7 +52,7 @@ public sealed partial class SpaceContainers
             throw;
         }
         if (distance > range && !await IsWithinMaintenanceTowerShieldAsync(session, shipId, tower, module.SolarSystemId, token))
-            throw MaintenanceBayRefuse(PosMaintenanceArrayTooFar);
+            throw MachoErrors.Notice(PosMaintenanceArrayTooFar);
         return true;
     }
 
@@ -96,11 +96,11 @@ public sealed partial class SpaceContainers
             session.CharacterId is not { } characterId ||
             session.GetInt("shipid") is not { } activeShipId || activeShipId <= 0 ||
             !_space.IsInSpace(session) || _space.SolarSystemOf(session) is not { } systemId)
-            throw MaintenanceBayRefuse("Unable to launch this ship from the maintenance bay.");
+            throw MachoErrors.Notice("Unable to launch this ship from the maintenance bay.");
         if (_space.IsWarping(session))
             throw MachoErrors.ThrowUserError("ShipInWarp");
         if (_space.IsInAbyssalRun(session))
-            throw MaintenanceBayRefuse("You cannot eject, board, launch, or store ships inside Abyssal Deadspace.");
+            throw MachoErrors.Notice("You cannot eject, board, launch, or store ships inside Abyssal Deadspace.");
         if (_source is null)
             throw Unavailable();
 
@@ -118,7 +118,7 @@ public sealed partial class SpaceContainers
                 await _statics.EnsureTypesAsync([launched.TypeId], cancellationToken);
                 if (_statics.Type(launched.TypeId) is not { } retryType ||
                     !await EnsureLaunchedItemPlacedAsync(launched, existing, retryType, cancellationToken))
-                    throw MaintenanceBayRefuse("Unable to launch this ship from the maintenance bay.");
+                    throw MachoErrors.Notice("Unable to launch this ship from the maintenance bay.");
                 ShipNotifications.SendItemChange(session,
                     new ItemChanged(launched, sourceId, 0, launched.Quantity), RowOf);
                 return;
@@ -126,7 +126,7 @@ public sealed partial class SpaceContainers
 
             var source = await _items.GetAsync(sourceId, cancellationToken);
             if (source is not { LocationId: var sourceLocation, Flag: CharacterShips.InSpaceFlag } || sourceLocation != systemId)
-                throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
+                throw MachoErrors.Notice("That container is not a ship maintenance bay.");
 
             await _statics.EnsureTypesAsync([source.TypeId], cancellationToken);
             var sourceType = _statics.Type(source.TypeId);
@@ -139,26 +139,26 @@ public sealed partial class SpaceContainers
             var isPosMaintenanceArray = sourceType is { CategoryId: 23, GroupId: ShipMaintenanceArrayGroup or AssemblyArrayGroup } &&
                 sourceDeployment is { Kind: StarbaseModuleKind };
             if (sourceType is null || !isShipMaintenanceBay && !isPosMaintenanceArray)
-                throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
+                throw MachoErrors.Notice("That container is not a ship maintenance bay.");
 
             var insideControlTowerShield = false;
             if (isShipMaintenanceBay && !await MayUseMaintenanceBayAsync(characterId, source, cancellationToken))
-                throw MaintenanceBayRefuse("You do not have access to this ship maintenance bay.");
+                throw MachoErrors.Notice("You do not have access to this ship maintenance bay.");
             if (isPosMaintenanceArray)
             {
                 if (sourceDeployment is null || _deployed is null || _source is null)
-                    throw MaintenanceBayRefuse(PosMaintenanceTowerUnavailable);
+                    throw MachoErrors.Notice(PosMaintenanceTowerUnavailable);
                 var tower = await _deployed.GetAsync(sourceDeployment.ControlTowerId, cancellationToken);
                 if (tower is null)
-                    throw MaintenanceBayRefuse(PosMaintenanceTowerUnavailable);
+                    throw MachoErrors.Notice(PosMaintenanceTowerUnavailable);
                 if (await PosMaintenanceArrayErrorAsync(session, sourceDeployment, tower, null, null, cancellationToken) is { } accessError)
-                    throw MaintenanceBayRefuse(accessError);
+                    throw MachoErrors.Notice(accessError);
                 if (await _space.PositionOfAsync(session, sourceId, cancellationToken) is not { } sourcePosition ||
                     await _space.PositionOfAsync(session, activeShipId, cancellationToken) is not { } activePosition ||
                     await _space.PositionOfAsync(session, tower.DeployableId, cancellationToken) is not { } towerPosition ||
                     sourcePosition.SolarSystemId != systemId ||
                     activePosition.SolarSystemId != systemId || towerPosition.SolarSystemId != systemId)
-                    throw MaintenanceBayRefuse("Unable to launch this ship from the maintenance bay.");
+                    throw MachoErrors.Notice("Unable to launch this ship from the maintenance bay.");
                 await _statics.EnsureTypesAsync([tower.TypeId], cancellationToken);
                 var shieldRadiusAttribute = _statics.AttributeId("shieldRadius") ?? 680;
                 var shieldRadius = _statics.Type(tower.TypeId)?.Attributes.GetValueOrDefault(shieldRadiusAttribute) ?? 0;
@@ -177,24 +177,24 @@ public sealed partial class SpaceContainers
                 throw Unavailable();
             }
             if (!insideControlTowerShield && (!measure.Accepted || measure.Distance is not { } distance || !double.IsFinite(distance)))
-                throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
+                throw MachoErrors.Notice("That container is not a ship maintenance bay.");
             var maximumDistance = isPosMaintenanceArray
                 ? PosMaintenanceArrayRange(sourceType)
                 : MaintenanceBayUseRange;
             if (!insideControlTowerShield && measure.Distance > maximumDistance)
-                throw MaintenanceBayRefuse(isPosMaintenanceArray ? PosMaintenanceArrayTooFar : "You are too far away from the ship maintenance bay.");
+                throw MachoErrors.Notice(isPosMaintenanceArray ? PosMaintenanceArrayTooFar : "You are too far away from the ship maintenance bay.");
 
             if (await _items.GetAsync(itemId, cancellationToken) is not { } before || before.LocationId != sourceId)
-                throw MaintenanceBayRefuse("That ship is not in the ship maintenance bay.");
+                throw MachoErrors.Notice("That ship is not in the ship maintenance bay.");
             await _statics.EnsureTypesAsync([before.TypeId], cancellationToken);
             var type = _statics.Type(before.TypeId)
                 ?? throw new InvalidOperationException($"SDE type {before.TypeId} for ship {itemId} is missing.");
             if (_statics.CategoryName(type.CategoryId) != "Ship")
-                throw MaintenanceBayRefuse("Unable to launch this ship from the maintenance bay.");
+                throw MachoErrors.Notice("Unable to launch this ship from the maintenance bay.");
             if (!before.Singleton || before.Quantity != 1)
-                throw MaintenanceBayRefuse("Only assembled ships can be launched from a maintenance bay.");
+                throw MachoErrors.Notice("Only assembled ships can be launched from a maintenance bay.");
             if (isShipMaintenanceBay && before.Flag != CharacterShips.ShipMaintenanceBayFlag)
-                throw MaintenanceBayRefuse("That ship is not in the ship maintenance bay.");
+                throw MachoErrors.Notice("That ship is not in the ship maintenance bay.");
 
             CommandReply pose;
             try
@@ -207,7 +207,7 @@ public sealed partial class SpaceContainers
             }
             if (!pose.Accepted || pose.Position.Count < 3 || !isPosMaintenanceArray && pose.Direction.Count < 3 ||
                 pose.Position.Take(3).Any(value => !double.IsFinite(value)))
-                throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
+                throw MachoErrors.Notice("That container is not a ship maintenance bay.");
 
             var direction = pose.Direction.Count < 3 ? [1d, 0, 0] : pose.Direction.Take(3).ToArray();
             var directionLength = Math.Sqrt(direction.Sum(value => value * value));
@@ -238,13 +238,13 @@ public sealed partial class SpaceContainers
                 var lockedSource = await _items.LockAndGetAsync(connection, transaction, sourceId, cancellationToken);
                 if (lockedSource is null || lockedSource.LocationId != systemId ||
                     lockedSource.Flag != CharacterShips.InSpaceFlag || lockedSource.TypeId != source.TypeId)
-                    throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
+                    throw MachoErrors.Notice("That container is not a ship maintenance bay.");
                 await _items.LockContainerAsync(connection, transaction, sourceId, cancellationToken);
                 var locked = await _items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
                 if (locked is null || locked.LocationId != sourceId || locked.OwnerId != before.OwnerId ||
                     locked.TypeId != before.TypeId || locked.Quantity != 1 || !locked.Singleton ||
                     isShipMaintenanceBay && locked.Flag != CharacterShips.ShipMaintenanceBayFlag)
-                    throw MaintenanceBayRefuse("That ship is not in the ship maintenance bay.");
+                    throw MachoErrors.Notice("That ship is not in the ship maintenance bay.");
                 if (isPosMaintenanceArray)
                 {
                     var lockedTower = await _deployed!.LockAndGetAsync(
@@ -252,10 +252,10 @@ public sealed partial class SpaceContainers
                     var lockedModule = lockedTower is null ? null : await _deployed.LockAndGetAsync(
                         connection, transaction, sourceId, cancellationToken);
                     if (lockedModule is null || lockedTower is null || lockedModule.ControlTowerId != lockedTower.DeployableId)
-                        throw MaintenanceBayRefuse(PosMaintenanceTowerUnavailable);
+                        throw MachoErrors.Notice(PosMaintenanceTowerUnavailable);
                     if (await PosMaintenanceArrayErrorAsync(session, lockedModule, lockedTower,
                         connection, transaction, cancellationToken) is { } accessError)
-                        throw MaintenanceBayRefuse(accessError);
+                        throw MachoErrors.Notice(accessError);
                 }
 
                 await _items.MoveAsync(connection, transaction, itemId, systemId, CharacterShips.InSpaceFlag, cancellationToken);
@@ -265,7 +265,7 @@ public sealed partial class SpaceContainers
 
             var launchedItem = before with { LocationId = systemId, Flag = CharacterShips.InSpaceFlag };
             if (!await EnsureLaunchedItemPlacedAsync(launchedItem, spaceItem, type, cancellationToken))
-                throw MaintenanceBayRefuse("Unable to launch this ship from the maintenance bay.");
+                throw MachoErrors.Notice("Unable to launch this ship from the maintenance bay.");
 
             ShipNotifications.SendItemChange(session,
                 new ItemChanged(launchedItem, sourceId, 0, launchedItem.Quantity), RowOf);
@@ -327,20 +327,20 @@ public sealed partial class SpaceContainers
         if (sourceId <= 0 || shipId <= 0 || sourceId == shipId || session.CharacterId is not { } characterId ||
             session.GetInt("shipid") is not { } activeShipId || activeShipId <= 0 || !_space.IsInSpace(session) ||
             _space.SolarSystemOf(session) is not { } systemId || _source is null)
-            throw MaintenanceBayRefuse("Unable to use this ship maintenance bay.");
+            throw MachoErrors.Notice("Unable to use this ship maintenance bay.");
         if (sourceId == activeShipId)
-            throw MaintenanceBayRefuse("You cannot use your active ship as the target maintenance bay.");
+            throw MachoErrors.Notice("You cannot use your active ship as the target maintenance bay.");
         if (_space.IsWarping(session))
             throw MachoErrors.ThrowUserError("ShipInWarp");
         if (_space.IsInAbyssalRun(session))
-            throw MaintenanceBayRefuse("You cannot eject, board, launch, or store ships inside Abyssal Deadspace.");
+            throw MachoErrors.Notice("You cannot eject, board, launch, or store ships inside Abyssal Deadspace.");
         _space.RequirePublicMoveSettled(session);
         await _space.RequireBoardingSkillsAsync(characterId, shipId, cancellationToken);
         await _space.RequireShipLifecycleAsync(ShipLifecycleAction.Board, session, shipId, cancellationToken);
 
         var source = await _items.GetAsync(sourceId, cancellationToken);
         if (source is not { LocationId: var sourceLocation, Flag: CharacterShips.InSpaceFlag } || sourceLocation != systemId)
-            throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
+            throw MachoErrors.Notice("That container is not a ship maintenance bay.");
         await _statics.EnsureTypesAsync([source.TypeId], cancellationToken);
         var sourceType = _statics.Type(source.TypeId);
         var hasMaintenanceBay = _statics.AttributeId("hasShipMaintenanceBay");
@@ -352,24 +352,24 @@ public sealed partial class SpaceContainers
         var isPosArray = sourceType is { CategoryId: 23, GroupId: ShipMaintenanceArrayGroup or AssemblyArrayGroup } &&
             deployment is { Kind: StarbaseModuleKind };
         if (sourceType is null || !isShipBay && !isPosArray)
-            throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
+            throw MachoErrors.Notice("That container is not a ship maintenance bay.");
         if (isShipBay && !await MayUseMaintenanceBayAsync(characterId, source, cancellationToken))
-            throw MaintenanceBayRefuse("You do not have access to this ship maintenance bay.");
+            throw MachoErrors.Notice("You do not have access to this ship maintenance bay.");
 
         DeployedRecord? tower = null;
         var currentShip = await _items.GetAsync(activeShipId, cancellationToken);
         if (currentShip is null)
-            throw MaintenanceBayRefuse("Unable to board this ship from the maintenance bay.");
+            throw MachoErrors.Notice("Unable to board this ship from the maintenance bay.");
         var currentShipNeedsPut = currentShip.TypeId != CharacterShips.CapsuleTypeId;
         if (isPosArray)
         {
             if (deployment is null || _deployed is null ||
                 await _deployed.GetAsync(deployment.ControlTowerId, cancellationToken) is not { } foundTower)
-                throw MaintenanceBayRefuse(PosMaintenanceTowerUnavailable);
+                throw MachoErrors.Notice(PosMaintenanceTowerUnavailable);
             tower = foundTower;
             if (await PosMaintenanceArrayErrorAsync(session, deployment, tower, null, null, cancellationToken,
                 requireViewPut: currentShipNeedsPut) is { } accessError)
-                throw MaintenanceBayRefuse(accessError);
+                throw MachoErrors.Notice(accessError);
         }
 
         CommandReply measure;
@@ -385,7 +385,7 @@ public sealed partial class SpaceContainers
         }
         if (!pose.Accepted || pose.Position.Count < 3 || !isPosArray && pose.Direction.Count < 3 ||
             pose.Position.Take(3).Any(value => !double.IsFinite(value)))
-            throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
+            throw MachoErrors.Notice("That container is not a ship maintenance bay.");
 
         var withinTowerShield = false;
         if (isPosArray && tower is not null)
@@ -393,7 +393,7 @@ public sealed partial class SpaceContainers
             var activePosition = await _space.PositionOfAsync(session, activeShipId, cancellationToken);
             var towerPosition = await _space.PositionOfAsync(session, tower.DeployableId, cancellationToken);
             if (activePosition is null || towerPosition is null || activePosition.Value.SolarSystemId != systemId || towerPosition.Value.SolarSystemId != systemId)
-                throw MaintenanceBayRefuse("Unable to board the ship from this maintenance array.");
+                throw MachoErrors.Notice("Unable to board the ship from this maintenance array.");
             await _statics.EnsureTypesAsync([tower.TypeId], cancellationToken);
             var shieldRadiusAttribute = _statics.AttributeId("shieldRadius") ?? 680;
             var shieldRadius = _statics.Type(tower.TypeId)?.Attributes.GetValueOrDefault(shieldRadiusAttribute) ?? 0;
@@ -405,9 +405,9 @@ public sealed partial class SpaceContainers
             ? PosMaintenanceArrayRange(sourceType)
             : MaintenanceBayUseRange;
         if (!withinTowerShield && (!measure.Accepted || measure.Distance is not { } distance || !double.IsFinite(distance)))
-            throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
+            throw MachoErrors.Notice("That container is not a ship maintenance bay.");
         if (!withinTowerShield && measure.Distance > maximumDistance)
-            throw MaintenanceBayRefuse(isPosArray ? PosMaintenanceArrayTooFar : "You are too far away from the ship maintenance bay.");
+            throw MachoErrors.Notice(isPosArray ? PosMaintenanceArrayTooFar : "You are too far away from the ship maintenance bay.");
 
         var direction = pose.Direction.Count < 3 ? [1d, 0, 0] : pose.Direction.Take(3).ToArray();
         var length = Math.Sqrt(direction.Sum(value => value * value));
@@ -451,7 +451,7 @@ public sealed partial class SpaceContainers
             characterId, systemId, activeShipId, sourceId, shipId, isShipBay, mayTakeForeignShip: true,
             cancellationToken, authorizeSource, _spaceItems);
         if (storedBoarding is null)
-            throw MaintenanceBayRefuse("Unable to board this ship from the maintenance bay.");
+            throw MachoErrors.Notice("Unable to board this ship from the maintenance bay.");
         return await _space.ApplyStoredShipBoardingAsync(session, storedBoarding, position, direction, cancellationToken);
     }
 
@@ -560,7 +560,4 @@ public sealed partial class SpaceContainers
 
     /// <summary>The live alliance of a corporation, as EVE.js resolves a tower owner's alliance: its alliance while it is in one that is not deleted, else 0. Set by the host from the corporation store. Null in a rig without one: the alliance the tower record saved is then taken.</summary>
     public Func<long, CancellationToken, Task<long>>? AllianceOfCorporationAsync { get; set; }
-
-    private static MachoWrappedException MaintenanceBayRefuse(string message) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
 }

@@ -136,12 +136,11 @@ public sealed class StructureControlBackend
     {
         // The integrated services are installed by the corresponding structure lifecycle.
         if (type.TypeId is 35912 or 35913 or 35914 or 82941)
-            throw FitDenied("This service module is integrated into its structure.");
+            throw MachoErrors.Notice("This service module is integrated into its structure.");
         if (flag == ItemFlags.Hangar)
         {
             if (((session.GetInt("corprole") ?? 0) & Eve.Corporations.CorporationRoles.StationManager) == 0)
-                throw MachoErrors.ThrowUserError("CrpAccessDenied",
-                    ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+                throw MachoErrors.CorporationAccessDenied();
             return;
         }
         var system = systems.Get(checked((int)structure.Ship.LocationId));
@@ -153,15 +152,12 @@ public sealed class StructureControlBackend
             && services.Any(id => id is >= StructureServiceIds.ReactionsComposite and <= StructureServiceIds.ReactionsHybrid)
             && (system is not { Security: < 0.45 }
                 || _statics.Type(structure.Ship.TypeId) is not { } hull || _statics.GroupName(hull.GroupId) != "Refinery"))
-            throw FitDenied("Reaction service modules require a refinery outside high security space.");
+            throw MachoErrors.Notice("Reaction service modules require a refinery outside high security space.");
         // A moon drill needs a verified moon mining location before it can be fitted.
         if (type.TypeId == 45009 &&
             (await _structures.GetAsync(structure.Ship.Id, token) is not { } record || _moonProfiles?.MoonAt(record) is null))
-            throw FitDenied("A verified moon mining location is required to fit a moon drill.");
+            throw MachoErrors.Notice("A verified moon mining location is required to fit a moon drill.");
     }
-
-    private static MachoWrappedException FitDenied(string reason) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(reason)));
 
     private async ValueTask ControlAsync(ServiceCall call, long structureId, bool fromSpace)
     {

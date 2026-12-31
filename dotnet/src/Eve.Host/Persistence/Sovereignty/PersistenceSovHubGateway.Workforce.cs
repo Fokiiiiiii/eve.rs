@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Eve.GameStore;
@@ -22,7 +23,7 @@ internal sealed partial class PersistenceSovHubGateway
             foreach (var next in gates.Neighbors(system))
             {
                 if (!visited.Add(next) || systems[Key(next)] is not JsonObject row ||
-                    Integer(row["allianceID"]) != alliance || Integer(row["infrastructureHubID"]) is not (> 0 and var hub))
+                    StoredJson.Integer(row["allianceID"]) != alliance || StoredJson.Integer(row["infrastructureHubID"]) is not (> 0 and var hub))
                     continue;
                 var workforce = ReadWorkforce((next, row), systems: systems);
                 found.Add(new(hub, next, workforce));
@@ -38,12 +39,12 @@ internal sealed partial class PersistenceSovHubGateway
     {
         if (request.Workforce is not { } configuration || alliance <= 0 ||
             cache.Read(Table, "/systems").Data is not JsonObject systems || systems[Key(systemId)] is not JsonObject root ||
-            Integer(root["infrastructureHubID"]) != request.HubId)
+            StoredJson.Integer(root["infrastructureHubID"]) != request.HubId)
             return new(400, "invalid sovereignty hub request");
 
         var targets = configuration.Destination is { } destination ? configuration.Sources.Append(destination) : configuration.Sources;
         if (targets.Any(id => id == systemId || systems[Key(id)] is not JsonObject peer ||
-            Integer(peer["allianceID"]) != alliance || Integer(peer["infrastructureHubID"]) <= 0))
+            StoredJson.Integer(peer["allianceID"]) != alliance || StoredJson.Integer(peer["infrastructureHubID"]) <= 0))
             return new(400, "invalid sovereignty hub request");
 
         await using var connection = await source.OpenConnectionAsync(token);
@@ -70,8 +71,8 @@ internal sealed partial class PersistenceSovHubGateway
         var jammerChanges = new List<CynoSuppressionChanged>();
         foreach (var (key, node) in systems.OrderBy(row => row.Key, StringComparer.Ordinal))
         {
-            if (node is not JsonObject previous || Integer(previous["allianceID"]) != alliance ||
-                Integer(previous["infrastructureHubID"]) is not (> 0 and var hub) ||
+            if (node is not JsonObject previous || StoredJson.Integer(previous["allianceID"]) != alliance ||
+                StoredJson.Integer(previous["infrastructureHubID"]) is not (> 0 and var hub) ||
                 !long.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
                 continue;
             var afterRow = (JsonObject)changedSystems[key]!;

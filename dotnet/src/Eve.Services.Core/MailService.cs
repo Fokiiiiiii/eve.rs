@@ -73,7 +73,7 @@ public sealed class MailService(
         }
         if (call.Method == "MarkAsRead")
         {
-            var requestedIds = Items(call.Arg(0));
+            var requestedIds = WireRead.Items(call.Arg(0));
             var requestingCharacterId = call.Session.CharacterId.GetValueOrDefault();
             if (requestingCharacterId > 0)
                 foreach (var id in requestedIds.Select(PositiveId).Where(id => id > 0).Distinct())
@@ -109,7 +109,7 @@ public sealed class MailService(
                 return SyncMail(messages, statuses, call.Arg(0), call.Arg(1));
             case "GetMailHeaders":
             {
-                var requestedIds = Items(call.Arg(0));
+                var requestedIds = WireRead.Items(call.Arg(0));
                 var headers = new List<PyValue>();
                 foreach (var id in requestedIds.Select(PositiveId).Where(id => id > 0).Distinct())
                     if (Entry(messages, statuses, id) is { } entry)
@@ -328,13 +328,6 @@ private static IReadOnlyList<long>? OptionalRecipientIds(PyValue value)
         var text = StringArgument(value).Trim();
         return text.Length > maximumCharacters ? text[..maximumCharacters] : text;
     }
-
-    private static IReadOnlyList<PyValue> Items(PyValue value) => value switch
-    {
-        PyList list => list.Items,
-        PyTuple tuple => tuple.Items,
-        _ => [],
-    };
 
     private static string Key(long id) => id.ToString(CultureInfo.InvariantCulture);
 

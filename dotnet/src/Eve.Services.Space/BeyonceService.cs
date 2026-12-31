@@ -21,14 +21,6 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
 
     public void OnBoundObjectReleased(string oid, ClientSession? session) => _binding.Release(oid);
 
-    private static double? Number(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        PyReal number => number.Value,
-        _ => null,
-    };
-
     /// <summary>
     /// The activity of a <c>DungeonInstanceIdentifier</c> of the mode "external activity": an object whose state holds the mode and, as its value, a <c>uuid.UUID</c>,
     /// whose own state is one whole number. Null for anything else.
@@ -109,16 +101,16 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             return Coordinates(objectValue.Args);
         }
         if (value is PyTuple tuple && tuple.Items.Count >= 3
-            && Number(tuple.Items[0]) is { } tx
-            && Number(tuple.Items[1]) is { } ty
-            && Number(tuple.Items[2]) is { } tz)
+            && WireRead.Number(tuple.Items[0]) is { } tx
+            && WireRead.Number(tuple.Items[1]) is { } ty
+            && WireRead.Number(tuple.Items[2]) is { } tz)
         {
             return new WarpCoordinates(0, tx, ty, tz);
         }
         if (value is PyList list && list.Items.Count >= 3
-            && Number(list.Items[0]) is { } lx
-            && Number(list.Items[1]) is { } ly
-            && Number(list.Items[2]) is { } lz)
+            && WireRead.Number(list.Items[0]) is { } lx
+            && WireRead.Number(list.Items[1]) is { } ly
+            && WireRead.Number(list.Items[2]) is { } lz)
         {
             return new WarpCoordinates(0, lx, ly, lz);
         }
@@ -140,7 +132,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             {
                 if (JsSemantics.PlainText(entry.Key) == name)
                 {
-                    return Number(entry.Value);
+                    return WireRead.Number(entry.Value);
                 }
             }
             return null;
@@ -186,9 +178,9 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("BookmarkLocation")]
     public async ValueTask<PyValue> BookmarkLocation(ServiceCall call)
     {
-        var itemId = BookmarkInteger(call.Arg(0));
-        var folderId = BookmarkInteger(call.Arg(1));
-        var expiry = BookmarkInteger(call.Arg(4));
+        var itemId = WireRead.Integer(call.Arg(0));
+        var folderId = WireRead.Integer(call.Arg(1));
+        var expiry = WireRead.Integer(call.Arg(4));
         var name = BookmarkText(call.Arg(2));
         var note = BookmarkText(call.Arg(3));
         if (call.Session.CharacterId is not > 0 || itemId is not > 0 || folderId is not > 0
@@ -213,9 +205,9 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("BookmarkScanResult")]
     public async ValueTask<PyValue> BookmarkScanResult(ServiceCall call)
     {
-        var locationId = BookmarkInteger(call.Arg(0));
-        var folderId = BookmarkInteger(call.Arg(4));
-        var expiryValue = BookmarkInteger(call.Arg(5));
+        var locationId = WireRead.Integer(call.Arg(0));
+        var folderId = WireRead.Integer(call.Arg(4));
+        var expiryValue = WireRead.Integer(call.Arg(5));
         var name = BookmarkText(call.Arg(1));
         var note = BookmarkText(call.Arg(2));
         if (call.Session.CharacterId is not > 0 || locationId is not > 0 or > int.MaxValue
@@ -254,13 +246,6 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             folderId.Value, name, note, (int)expiryValue.Value, subfolderId);
     }
 
-    private static long? BookmarkInteger(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
-
     private static long? BookmarkSubfolderId(ServiceCall call)
     {
         var value = call.Kwarg("subfolderID");
@@ -268,7 +253,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         {
             return null;
         }
-        var id = BookmarkInteger(value);
+        var id = WireRead.Integer(value);
         if (id is not > 0)
         {
             throw Eve.Services.MachoErrors.ThrowUserError("BookmarkSubfolderNoLongerThere");
@@ -281,7 +266,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
 
     private static (long? Id, string? Code) ScanSiteId(PyValue value)
     {
-        if (BookmarkInteger(value) is { } number)
+        if (WireRead.Integer(value) is { } number)
         {
             return (number, null);
         }
@@ -373,7 +358,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("CmdSetSpeedFraction")]
     public async ValueTask<PyValue> CmdSetSpeedFraction(ServiceCall call)
     {
-        if (_binding.Owns(call) && Number(call.Arg(0)) is { } fraction)
+        if (_binding.Owns(call) && WireRead.Number(call.Arg(0)) is { } fraction)
         {
             await space.QueueCommandAsync(call.Session, SimCommands.SetSpeedFraction, call.Cancellation, fraction);
         }
@@ -384,7 +369,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("CmdGotoDirection")]
     public async ValueTask<PyValue> CmdGotoDirection(ServiceCall call)
     {
-        if (_binding.Owns(call) && Number(call.Arg(0)) is { } x && Number(call.Arg(1)) is { } y && Number(call.Arg(2)) is { } z)
+        if (_binding.Owns(call) && WireRead.Number(call.Arg(0)) is { } x && WireRead.Number(call.Arg(1)) is { } y && WireRead.Number(call.Arg(2)) is { } z)
         {
             await space.QueueCommandAsync(call.Session, SimCommands.GotoDirection, call.Cancellation, x, y, z);
         }
@@ -395,7 +380,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     public async ValueTask<PyValue> CmdGotoPoint(ServiceCall call)
     {
         if (_binding.Owns(call) && !space.IsStructureObserver(call.Session) &&
-            Number(call.Arg(0)) is { } x && Number(call.Arg(1)) is { } y && Number(call.Arg(2)) is { } z &&
+            WireRead.Number(call.Arg(0)) is { } x && WireRead.Number(call.Arg(1)) is { } y && WireRead.Number(call.Arg(2)) is { } z &&
             double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z))
         {
             await space.QueueCommandAsync(call.Session, SimCommands.ApproachBookmark, call.Cancellation, x, y, z);
@@ -407,7 +392,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("CmdSteerDirection")]
     public ValueTask<PyValue> CmdSteerDirection(ServiceCall call)
     {
-        if (Number(call.Arg(0)) is not { } x || Number(call.Arg(1)) is not { } y || Number(call.Arg(2)) is not { } z
+        if (WireRead.Number(call.Arg(0)) is not { } x || WireRead.Number(call.Arg(1)) is not { } y || WireRead.Number(call.Arg(2)) is not { } z
             || !double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z) || (x == 0 && y == 0 && z == 0))
             return ValueTask.FromResult(None);
 
@@ -429,9 +414,9 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("CmdFollowBall")]
     public async ValueTask<PyValue> CmdFollowBall(ServiceCall call)
     {
-        if (_binding.Owns(call) && Number(call.Arg(0)) is { } target)
+        if (_binding.Owns(call) && WireRead.Number(call.Arg(0)) is { } target)
         {
-            await space.QueueCommandAsync(call.Session, SimCommands.FollowBall, call.Cancellation, target, Number(call.Arg(1)) ?? 0);
+            await space.QueueCommandAsync(call.Session, SimCommands.FollowBall, call.Cancellation, target, WireRead.Number(call.Arg(1)) ?? 0);
         }
         return None;
     }
@@ -539,9 +524,9 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("CmdOrbit")]
     public async ValueTask<PyValue> CmdOrbit(ServiceCall call)
     {
-        if (_binding.Owns(call) && Number(call.Arg(0)) is { } target)
+        if (_binding.Owns(call) && WireRead.Number(call.Arg(0)) is { } target)
         {
-            await space.QueueCommandAsync(call.Session, SimCommands.Orbit, call.Cancellation, target, Number(call.Arg(1)) ?? 0);
+            await space.QueueCommandAsync(call.Session, SimCommands.Orbit, call.Cancellation, target, WireRead.Number(call.Arg(1)) ?? 0);
         }
         return None;
     }
@@ -550,9 +535,9 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("CmdAlignTo")]
     public async ValueTask<PyValue> CmdAlignTo(ServiceCall call)
     {
-        var target = Number(call.Arg(0)) is { } positional && positional != 0
+        var target = WireRead.Number(call.Arg(0)) is { } positional && positional != 0
             ? positional
-            : call.Kwarg("dstID") is { } named ? Number(named) : null;
+            : call.Kwarg("dstID") is { } named ? WireRead.Number(named) : null;
         if (!_binding.Owns(call))
         {
             return None;
@@ -563,7 +548,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             return None;
         }
 
-        if (call.Kwarg("bookmarkID") is not { } rawBookmarkId || Number(rawBookmarkId) is not { } bookmarkId || bookmarkId <= 0
+        if (call.Kwarg("bookmarkID") is not { } rawBookmarkId || WireRead.Number(rawBookmarkId) is not { } bookmarkId || bookmarkId <= 0
             || BookmarkTargetForCharacter is not { } resolveBookmark
             || await resolveBookmark(call, (long)bookmarkId, call.Cancellation) is not { } bookmark
             || bookmark.SolarSystemId != space.SolarSystemOf(call.Session))
@@ -610,7 +595,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         var ownerOnly = false;
 
         var scanCode = type == "scan" ? JsSemantics.StringValue(call.Arg(1)) : null;
-        var requestedTarget = coordinateSubject || scanCode is not null || activity is not null ? null : Number(call.Arg(1));
+        var requestedTarget = coordinateSubject || scanCode is not null || activity is not null ? null : WireRead.Number(call.Arg(1));
         if (coordinateSubject)
         {
             if (coordinate is not { } parsedPoint
@@ -637,7 +622,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             throw WarpRefusal();
         }
         var targetId = requestedTarget is { } number ? (long)number : 0;
-        var range = call.Kwarg("minRange") is { } named ? Number(named) ?? 0 : 0;
+        var range = call.Kwarg("minRange") is { } named ? WireRead.Number(named) ?? 0 : 0;
         if (!double.IsFinite(range) || range < 0)
         {
             throw WarpRefusal();
@@ -967,7 +952,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         {
             return None;
         }
-        var target = Number(call.Arg(0)) ?? 0;
+        var target = WireRead.Number(call.Arg(0)) ?? 0;
         return await space.AutopilotWarpAsync(call.Session, (long)target, call.Cancellation);
     }
 
@@ -977,9 +962,9 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("CmdStargateJump")]
     public async ValueTask<PyValue> CmdStargateJump(ServiceCall call)
     {
-        if (!_binding.Owns(call) || Number(call.Arg(0)) is not { } gate)
+        if (!_binding.Owns(call) || WireRead.Number(call.Arg(0)) is not { } gate)
             return None;
-        await space.JumpAsync(call.Session, (long)gate, (long)(Number(call.Arg(1)) ?? 0), (long)(Number(call.Arg(2)) ?? 0), call.BoundObjectId, call.Cancellation);
+        await space.JumpAsync(call.Session, (long)gate, (long)(WireRead.Number(call.Arg(1)) ?? 0), (long)(WireRead.Number(call.Arg(2)) ?? 0), call.BoundObjectId, call.Cancellation);
         return None;
     }
 
@@ -989,7 +974,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     /// </summary>
     [Method("CmdJumpToFleetModuleBeacon")]
     public async ValueTask<PyValue> CmdJumpToFleetModuleBeacon(ServiceCall call) =>
-        _binding.Owns(call) && space.JumpDrive is { } drive && Number(call.Arg(0)) is { } lighter && Number(call.Arg(1)) is { } beacon && Number(call.Arg(2)) is { } system
+        _binding.Owns(call) && space.JumpDrive is { } drive && WireRead.Number(call.Arg(0)) is { } lighter && WireRead.Number(call.Arg(1)) is { } beacon && WireRead.Number(call.Arg(2)) is { } system
             ? await drive.JumpToFieldAsync(call.Session, (long)beacon, (long)lighter, (int)system, call.BoundObjectId, call.Cancellation)
             : None;
 
@@ -998,7 +983,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     /// </summary>
     [Method("CmdJumpToFleetDeployableBeacon")]
     public async ValueTask<PyValue> CmdJumpToFleetDeployableBeacon(ServiceCall call) =>
-        _binding.Owns(call) && space.JumpDrive is { } drive && Number(call.Arg(0)) is { } field && Number(call.Arg(1)) is { } system
+        _binding.Owns(call) && space.JumpDrive is { } drive && WireRead.Number(call.Arg(0)) is { } field && WireRead.Number(call.Arg(1)) is { } system
             ? await drive.JumpToFieldAsync(call.Session, (long)field, 0, (int)system, call.BoundObjectId, call.Cancellation)
             : None;
 
@@ -1009,7 +994,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("CmdBridgeToFleetModuleBeacon")]
     public async ValueTask<PyValue> CmdBridgeToFleetModuleBeacon(ServiceCall call)
     {
-        if (_binding.Owns(call) && space.Bridges is { } bridges && Number(call.Arg(1)) is { } beacon && Number(call.Arg(2)) is { } system)
+        if (_binding.Owns(call) && space.Bridges is { } bridges && WireRead.Number(call.Arg(1)) is { } beacon && WireRead.Number(call.Arg(2)) is { } system)
         {
             await bridges.OpenAsync(call.Session, (long)beacon, (int)system, call.Cancellation);
         }
@@ -1022,7 +1007,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("CmdBridgeToFleetDeployableBeacon")]
     public async ValueTask<PyValue> CmdBridgeToFleetDeployableBeacon(ServiceCall call)
     {
-        if (_binding.Owns(call) && space.Bridges is { } bridges && Number(call.Arg(0)) is { } field && Number(call.Arg(1)) is { } system)
+        if (_binding.Owns(call) && space.Bridges is { } bridges && WireRead.Number(call.Arg(0)) is { } field && WireRead.Number(call.Arg(1)) is { } system)
         {
             await bridges.OpenAsync(call.Session, (long)field, (int)system, call.Cancellation);
         }
@@ -1035,7 +1020,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     /// </summary>
     [Method("CmdGroupJumpToFleetModuleBeacon")]
     public async ValueTask<PyValue> CmdGroupJumpToFleetModuleBeacon(ServiceCall call) =>
-        _binding.Owns(call) && space.Conduits is { } conduits && Number(call.Arg(0)) is { } lighter && Number(call.Arg(1)) is { } beacon && Number(call.Arg(2)) is { } system
+        _binding.Owns(call) && space.Conduits is { } conduits && WireRead.Number(call.Arg(0)) is { } lighter && WireRead.Number(call.Arg(1)) is { } beacon && WireRead.Number(call.Arg(2)) is { } system
             ? await conduits.GroupJumpAsync(call.Session, (long)beacon, (int)system, call.BoundObjectId, call.Cancellation, (long)lighter)
             : None;
 
@@ -1044,7 +1029,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     /// </summary>
     [Method("CmdGroupJumpToFleetDeployableBeacon")]
     public async ValueTask<PyValue> CmdGroupJumpToFleetDeployableBeacon(ServiceCall call) =>
-        _binding.Owns(call) && space.Conduits is { } conduits && Number(call.Arg(0)) is { } field && Number(call.Arg(1)) is { } system
+        _binding.Owns(call) && space.Conduits is { } conduits && WireRead.Number(call.Arg(0)) is { } field && WireRead.Number(call.Arg(1)) is { } system
             ? await conduits.GroupJumpAsync(call.Session, (long)field, (int)system, call.BoundObjectId, call.Cancellation)
             : None;
 
@@ -1054,7 +1039,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     /// </summary>
     [Method("CmdJumpThroughFleet")]
     public async ValueTask<PyValue> CmdJumpThroughFleet(ServiceCall call) =>
-        _binding.Owns(call) && space.Bridges is { } bridges && Number(call.Arg(1)) is { } bridgeShip && Number(call.Arg(2)) is { } beacon && Number(call.Arg(3)) is { } system
+        _binding.Owns(call) && space.Bridges is { } bridges && WireRead.Number(call.Arg(1)) is { } bridgeShip && WireRead.Number(call.Arg(2)) is { } beacon && WireRead.Number(call.Arg(3)) is { } system
             ? await bridges.JumpThroughAsync(call.Session, (long)bridgeShip, (long)beacon, (int)system, call.BoundObjectId, call.Cancellation)
             : None;
 
@@ -1124,7 +1109,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("CmdDock")]
     public async ValueTask<PyValue> CmdDock(ServiceCall call)
     {
-        if (_binding.Owns(call) && Number(call.Arg(0)) is { } station)
+        if (_binding.Owns(call) && WireRead.Number(call.Arg(0)) is { } station)
         {
             return await space.DockAsync(call.Session, (long)station, call.Cancellation);
         }

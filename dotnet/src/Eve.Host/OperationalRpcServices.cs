@@ -78,8 +78,8 @@ public sealed partial class EjectRpcService(
     [Method("LaunchShipOrContainerFromWreckOrContainer")]
     public async ValueTask<PyValue> LaunchShipOrContainerFromWreckOrContainer(ServiceCall call)
     {
-        var sourceId = OperationalRpcIds.Of(call.Arg(0));
-        var itemId = OperationalRpcIds.Of(call.Arg(1));
+        var sourceId = WireRead.Integer(call.Arg(0));
+        var itemId = WireRead.Integer(call.Arg(1));
         if (call.Session.GetInt("charid") is not > 0 || sourceId is not > 0 || itemId is not > 0)
         {
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
@@ -103,7 +103,7 @@ public sealed partial class EncodedItemsRpcService(
     [Method("DecodeItem")]
     public async ValueTask<PyValue> DecodeItem(ServiceCall call)
     {
-        var itemId = OperationalRpcIds.Of(call.Arg(0));
+        var itemId = WireRead.Integer(call.Arg(0));
         if (itemId is not > 0 or > 9_000_000_000_000_000_000L)
         {
             return PyNone.Instance;
@@ -189,8 +189,8 @@ public sealed partial class InSpaceCompressionMgrRpcService(
     [Method("CompressItemInSpace")]
     public async ValueTask<PyValue> CompressItemInSpace(ServiceCall call)
     {
-        var itemId = OperationalRpcIds.Of(call.Arg(0));
-        var facilityId = OperationalRpcIds.Of(call.Arg(1));
+        var itemId = WireRead.Integer(call.Arg(0));
+        var facilityId = WireRead.Integer(call.Arg(1));
         var characterId = call.Session.GetInt("charid") ?? 0;
         var shipId = call.Session.GetInt("shipid") ?? 0;
         var systemId = call.Session.GetInt("solarsystemid2") ??
@@ -235,10 +235,4 @@ public sealed partial class InSpaceCompressionMgrRpcService(
 
 internal static class OperationalRpcIds
 {
-    public static long? Of(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
 }

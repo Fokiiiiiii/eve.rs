@@ -359,8 +359,7 @@ private static double RelationshipValue(PyValue value)
     private static readonly Descriptor ApplicationDescriptor = CorporationWire.DescriptorOf(
         ("allianceID",3),("corporationID",3),("applicationText",130),("state",3),("applicationDateTime",64));
 
-    private static Exception AllianceAccessDenied() => MachoErrors.ThrowUserError("CrpAccessDenied",
-        ("reason",Py.List(new PyInt(101),new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+    private static Exception AllianceAccessDenied() => MachoErrors.CorporationAccessDenied();
 
     private Task<(long Actor,long Alliance)> RequireAllianceExecutorDirector(ServiceCall call) =>
         RequireAllianceExecutorRole(call,CorporationRoles.Director);
@@ -643,7 +642,7 @@ private static double RelationshipValue(PyValue value)
         var authority = await RequireAllianceRole(call,
             CorporationRoles.Accountant | CorporationRoles.JuniorAccountant,false);
         return Py.List((await store.AllianceBillsAsync(authority.Alliance,call.Cancellation))
-            .Select(AllianceBill).ToArray());
+            .Select(BillMgrService.WireBill).ToArray());
     }
 
     [Method("GetBillsReceivable")]
@@ -652,7 +651,7 @@ private static double RelationshipValue(PyValue value)
         var authority = await RequireAllianceRole(call,
             CorporationRoles.Accountant | CorporationRoles.JuniorAccountant,false);
         return Py.List((await store.AllianceBillsReceivableAsync(authority.Alliance,call.Cancellation))
-            .Select(AllianceBill).ToArray());
+            .Select(BillMgrService.WireBill).ToArray());
     }
 
     [Method("GetBillBalance")]
@@ -756,20 +755,6 @@ private static double RelationshipValue(PyValue value)
         if (!result.Replayed) CorporationNotificationAdapter.WarChanged(characterSessions,call,allianceId,againstId,warRecord);
         return warRecord;
     }
-
-    private static PyValue AllianceBill(CorporationBill bill) => Py.KeyVal(
-        ("billID",Py.Number(bill.BillId)),
-        ("billTypeID",new PyInt(bill.BillTypeId)),
-        ("amount",Py.Number((double)bill.AmountIsk)),
-        ("interest",Py.Number((double)bill.Interest)),
-        ("debtorID",Py.Number(bill.DebtorId)),
-        ("creditorID",Py.Number(bill.CreditorId)),
-        ("dueDateTime",new PyLong(bill.DueFiletime)),
-        ("paid",new PyInt(bill.Paid ? 1 : 0)),
-        ("paidDateTime",bill.PaidFiletime is { } paidAt ? new PyLong(paidAt) : PyNone.Instance),
-        ("paidByOwnerID",Py.Number(bill.PaidByOwnerId ?? 0)),
-        ("externalID",Py.Number(bill.ExternalId)),
-        ("externalID2",Py.Number(bill.ExternalId2)));
 
     [Method("GMForceAcceptApplication")]
     public async ValueTask<PyValue> GMForceAcceptApplication(ServiceCall call)

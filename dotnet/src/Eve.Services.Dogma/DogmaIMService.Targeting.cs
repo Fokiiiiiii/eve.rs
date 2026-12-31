@@ -54,7 +54,7 @@ public sealed partial class DogmaIMService
     [Method("AddTarget")]
     public async ValueTask<PyValue> AddTarget(ServiceCall call)
     {
-        var result = await OrderAsync(call, TargetingOrder.Lock, [IdOf(call.Arg(0)) ?? 0]);
+        var result = await OrderAsync(call, TargetingOrder.Lock, [WireRead.Integer(call.Arg(0)) ?? 0]);
         return Py.Tuple(new PyInt(result.Pending ? 1 : 0), Ids(result.Targets));
     }
 
@@ -62,7 +62,7 @@ public sealed partial class DogmaIMService
     [Method("CancelAddTarget")]
     public async ValueTask<PyValue> CancelAddTarget(ServiceCall call)
     {
-        await OrderAsync(call, TargetingOrder.Cancel, [IdOf(call.Arg(0)) ?? 0]);
+        await OrderAsync(call, TargetingOrder.Cancel, [WireRead.Integer(call.Arg(0)) ?? 0]);
         return None;
     }
 
@@ -70,7 +70,7 @@ public sealed partial class DogmaIMService
     [Method("RemoveTarget")]
     public async ValueTask<PyValue> RemoveTarget(ServiceCall call)
     {
-        await OrderAsync(call, TargetingOrder.Remove, [IdOf(call.Arg(0)) ?? 0]);
+        await OrderAsync(call, TargetingOrder.Remove, [WireRead.Integer(call.Arg(0)) ?? 0]);
         return None;
     }
 
@@ -79,7 +79,7 @@ public sealed partial class DogmaIMService
     public async ValueTask<PyValue> RemoveTargets(ServiceCall call)
     {
         var items = call.Arg(0) switch { PyList list => list.Items, PyTuple tuple => tuple.Items, _ => [] };
-        await OrderAsync(call, TargetingOrder.Remove, [.. items.Select(item => IdOf(item) ?? 0).Where(id => id > 0)]);
+        await OrderAsync(call, TargetingOrder.Remove, [.. items.Select(item => WireRead.Integer(item) ?? 0).Where(id => id > 0)]);
         return None;
     }
 
@@ -106,7 +106,7 @@ public sealed partial class DogmaIMService
     [Method("AddTargetOBO")]
     public async ValueTask<PyValue> AddTargetOBO(ServiceCall call)
     {
-        var result = await BatteryOrderAsync(call, TargetingOrder.Lock, IdOf(call.Arg(0)) ?? 0, IdOf(call.Arg(1)) ?? 0);
+        var result = await BatteryOrderAsync(call, TargetingOrder.Lock, WireRead.Integer(call.Arg(0)) ?? 0, WireRead.Integer(call.Arg(1)) ?? 0);
         return Py.Tuple(new PyInt(result.Pending ? 1 : 0), Ids(result.Targets));
     }
 
@@ -114,7 +114,7 @@ public sealed partial class DogmaIMService
     [Method("RemoveTargetOBO")]
     public async ValueTask<PyValue> RemoveTargetOBO(ServiceCall call)
     {
-        await BatteryOrderAsync(call, TargetingOrder.Remove, IdOf(call.Arg(0)) ?? 0, IdOf(call.Arg(1)) ?? 0);
+        await BatteryOrderAsync(call, TargetingOrder.Remove, WireRead.Integer(call.Arg(0)) ?? 0, WireRead.Integer(call.Arg(1)) ?? 0);
         return None;
     }
 

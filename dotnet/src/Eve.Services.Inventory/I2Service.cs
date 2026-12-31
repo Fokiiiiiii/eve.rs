@@ -1,3 +1,4 @@
+using Eve.Services.Ships;
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
@@ -84,9 +85,7 @@ public sealed partial class I2Service(PgItemStore items, ItemTypeCatalog itemTyp
         if (await itemTypes.GetAsync(item.TypeId, call.Cancellation) is not { } type)
             return PyNone.Instance;
 
-        return InventoryWire.Row(new ItemRow(
-            item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Quantity,
-            type.GroupId, type.CategoryId));
+        return InventoryWire.Row(ItemRows.Of(item, type));
     }
 
     private Task<bool> CanReadAsync(ServiceCall call, Item item) =>

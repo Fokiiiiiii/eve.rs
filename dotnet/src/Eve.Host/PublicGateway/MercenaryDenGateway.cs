@@ -40,7 +40,7 @@ internal static class MercenaryDenGateway
             infomorphs.Message(2, contents.ToArray());
             writer.Message(4, infomorphs.ToArray());
             writer.Bool(5, await dens.CanExtractAsync(den));
-            writer.Message(6, SkillPlanWire.EncodeTypeId(skyhook.CorporationId));
+            writer.Message(6, ProtoWriter.Identifier(skyhook.CorporationId));
             return (200, writer.ToArray());
         });
 
@@ -48,7 +48,7 @@ internal static class MercenaryDenGateway
         {
             var writer = new ProtoWriter();
             foreach (var den in dens.OwnedBy(character))
-                writer.Message(1, SkillPlanWire.EncodeTypeId(den.ItemId));
+                writer.Message(1, ProtoWriter.Identifier(den.ItemId));
             return Task.FromResult((200, writer.ToArray()));
         });
 
@@ -118,7 +118,7 @@ internal static class MercenaryDenGateway
         var id = SkillPlanWire.EncodeIdentifier(activity.Id);
         if (change is DenActivityChange.Completed or DenActivityChange.Removed)
         {
-            writer.Message(1, SkillPlanWire.EncodeTypeId(den.ItemId));
+            writer.Message(1, ProtoWriter.Identifier(den.ItemId));
             writer.Message(2, id);
             if (applied is not null)
             {
@@ -132,7 +132,7 @@ internal static class MercenaryDenGateway
             writer.Message(1, id);
             writer.Message(2, ActivityAttributes(dens, den, activity));
             if (change == DenActivityChange.Added)
-                writer.Message(3, SkillPlanWire.EncodeTypeId(den.SolarSystemId));
+                writer.Message(3, ProtoWriter.Identifier(den.SolarSystemId));
             else if (change == DenActivityChange.ExpiryChanged)
                 writer.Message(3, Timestamp(previousExpiryMs));
         }
@@ -142,7 +142,7 @@ internal static class MercenaryDenGateway
     public static void PublishEvolution(NoticeHub notices, MercenaryDen den)
     {
         var writer = new ProtoWriter();
-        writer.Message(1, SkillPlanWire.EncodeTypeId(den.ItemId));
+        writer.Message(1, ProtoWriter.Identifier(den.ItemId));
         writer.Message(2, Simulation(den));
         notices.Publish(DenPrefix + "EvolutionStateChangedNotice", writer.ToArray(), den.CharacterId);
     }
@@ -152,11 +152,11 @@ internal static class MercenaryDenGateway
     private static byte[] Attributes(MercenaryDen den)
     {
         var writer = new ProtoWriter();
-        writer.Message(1, SkillPlanWire.EncodeTypeId(den.CharacterId));
-        writer.Message(2, SkillPlanWire.EncodeTypeId(den.SkyhookId));
-        writer.Message(3, SkillPlanWire.EncodeTypeId(den.SolarSystemId));
-        writer.Message(4, SkillPlanWire.EncodeTypeId(den.PlanetId));
-        writer.Message(5, SkillPlanWire.EncodeTypeId(den.TypeId));
+        writer.Message(1, ProtoWriter.Identifier(den.CharacterId));
+        writer.Message(2, ProtoWriter.Identifier(den.SkyhookId));
+        writer.Message(3, ProtoWriter.Identifier(den.SolarSystemId));
+        writer.Message(4, ProtoWriter.Identifier(den.PlanetId));
+        writer.Message(5, ProtoWriter.Identifier(den.TypeId));
         return writer.ToArray();
     }
 
@@ -212,7 +212,7 @@ internal static class MercenaryDenGateway
     private static byte[] InfomorphDefinition()
     {
         var writer = new ProtoWriter();
-        writer.Message(1, SkillPlanWire.EncodeTypeId(MercenaryDenRules.InfomorphTypeId));
+        writer.Message(1, ProtoWriter.Identifier(MercenaryDenRules.InfomorphTypeId));
         writer.Uint(2, MercenaryDenRules.InfomorphTickSeconds);
         foreach (var stage in MercenaryDenRules.Stages)
         {
@@ -239,18 +239,18 @@ internal static class MercenaryDenGateway
         var operation = dens.Operations.First(operation => operation.DungeonId == activity.DungeonId);
         var (name, description) = Texts.GetValueOrDefault(activity.DungeonId);
         var template = new ProtoWriter();
-        template.Message(1, SkillPlanWire.EncodeTypeId(name));
-        template.Message(2, SkillPlanWire.EncodeTypeId(description));
-        template.Message(3, SkillPlanWire.EncodeTypeId(activity.DungeonId));
+        template.Message(1, ProtoWriter.Identifier(name));
+        template.Message(2, ProtoWriter.Identifier(description));
+        template.Message(3, ProtoWriter.Identifier(activity.DungeonId));
         template.Uint(4, unchecked((ulong)operation.DevelopmentImpact));
         template.Uint(5, unchecked((ulong)operation.AnarchyImpact)); // int32: a negative one is ten bytes
         template.Uint(6, (ulong)operation.InfomorphBonus);
         var writer = new ProtoWriter();
         writer.Message(1, template.ToArray());
-        writer.Message(2, SkillPlanWire.EncodeTypeId(den.ItemId));
+        writer.Message(2, ProtoWriter.Identifier(den.ItemId));
         writer.Bool(3, activity.Started);
         writer.Message(4, Timestamp(activity.ExpiresMs));
-        writer.Message(5, SkillPlanWire.EncodeTypeId(den.SolarSystemId));
+        writer.Message(5, ProtoWriter.Identifier(den.SolarSystemId));
         return writer.ToArray();
     }
 

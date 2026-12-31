@@ -104,7 +104,7 @@ public sealed class StructureDeliveryBackend(
         var characterID = RequireCharacter(call);
         RequireDocked(call, characterID, structureID);
         if (recipientCharacterID <= 0 || await characters.GetAsync(recipientCharacterID, call.Cancellation) is null)
-            throw Notify("Choose a capsuleer to receive the delivered items.");
+            throw MachoErrors.Notice("Choose a capsuleer to receive the delivered items.");
         await RequireDeployedAsync(structureID, call.Cancellation);
         var inboxWriter = persistDeliveryInboxAsync ??
             throw new InvalidOperationException("The structure delivery inbox provider is missing.");
@@ -118,7 +118,7 @@ public sealed class StructureDeliveryBackend(
             var structure = await structures.GetAsync(connection, transaction, structureID, true, call.Cancellation);
             if (structure is not null) await dogma.EnsureTypesAsync([structure.TypeId], call.Cancellation);
             if (SizeOf(structure) is not { } size || size == StructureSize.Flex)
-                throw Notify("That structure cannot accept personal deliveries.");
+                throw MachoErrors.Notice("That structure cannot accept personal deliveries.");
             // Personal and corporation hangars contribute roots only. Recheck eligibility on the locked item.
             var candidates = await items.GetManyAsync(connection, transaction, ids, forUpdate: false, call.Cancellation);
             var rootIds = candidates.Where(item => PersonalRoot(item) || OfficeCandidate(item)).Select(item => item.Id).ToArray();
@@ -198,15 +198,15 @@ public sealed class StructureDeliveryBackend(
         var solarSystemID = RequireInSpace(call, characterID, shipID);
         var character = await characters.GetAsync(characterID, call.Cancellation);
         if (character is null || character.ShipId != shipID || character.SolarSystemId != solarSystemID)
-            throw Notify("Cargo Deposit is only available for your active ship.");
+            throw MachoErrors.Notice("Cargo Deposit is only available for your active ship.");
         await RequireDeployedAsync(structureID, call.Cancellation);
         var preflight = await structures.GetAsync(structureID, call.Cancellation);
         if (preflight is not null) await dogma.EnsureTypesAsync([preflight.TypeId], call.Cancellation);
         if (preflight is null || SizeOf(preflight) is null || preflight.SolarSystemId != solarSystemID)
-            throw Notify("You are not in the same solar system as that structure.");
+            throw MachoErrors.Notice("You are not in the same solar system as that structure.");
         var distance = await cargoDepositSurfaceDistanceAsync(call, shipID, structureID, call.Cancellation);
         if (distance is not { } metres || !double.IsFinite(metres) || metres < 0 || metres > CargoDepositRangeMeters)
-            throw Notify("That structure is not reachable within Cargo Deposit range.");
+            throw MachoErrors.Notice("That structure is not reachable within Cargo Deposit range.");
 
         var ids = Normalize(itemIDs);
         var changes = new List<Move>();
@@ -216,7 +216,7 @@ public sealed class StructureDeliveryBackend(
             var structure = await structures.GetAsync(connection, transaction, structureID, true, call.Cancellation);
             var size = SizeOf(structure);
             if (structure is null || size is null || structure.SolarSystemId != solarSystemID || structure.TypeId != preflight.TypeId)
-                throw Notify("That structure is no longer available.");
+                throw MachoErrors.Notice("That structure is no longer available.");
             var dockable = size != StructureSize.Flex;
             if (!dockable)
                 await items.LockStructureFuelBayAsync(connection, transaction, structureID, call.Cancellation);
@@ -224,13 +224,13 @@ public sealed class StructureDeliveryBackend(
             if (ship is not null) await dogma.EnsureTypesAsync([ship.TypeId], call.Cancellation);
             if (ship is null || ship.OwnerId != characterID || ship.LocationId != solarSystemID ||
                 dogma.Type(ship.TypeId) is not { } shipType || dogma.CategoryName(shipType.CategoryId) != "Ship")
-                throw Notify("Cargo Deposit could not find your active ship in space.");
+                throw MachoErrors.Notice("Cargo Deposit could not find your active ship in space.");
             var locked = await LockItemsAsync(connection, transaction, ids, call.Cancellation);
             if (RequireInSpace(call, characterID, shipID) != solarSystemID)
-                throw Notify("Your active ship has changed solar systems.");
+                throw MachoErrors.Notice("Your active ship has changed solar systems.");
             var ownerID = dockable ? characterID : structure.OwnerCorporationId;
             if (ownerID <= 0)
-                throw Notify("That structure has no valid fuel-bay owner.");
+                throw MachoErrors.Notice("That structure has no valid fuel-bay owner.");
             // the client's window says "Drop items here to deposit to your Item Hangar" and confirms with ItemsTransferredtoHangar (dropboxController.py)
             var flag = dockable ? ItemFlags.Hangar : StructureFuelBayFlag;
             var used = 0d;
@@ -269,7 +269,7 @@ public sealed class StructureDeliveryBackend(
     private async Task RequireDeployedAsync(long structureID, CancellationToken token)
     {
         if (structureID <= 0 || await structureInfoAsync(structureID, token) is not { PersistentlyDeployed: true })
-            throw Notify("That structure is no longer available.");
+            throw MachoErrors.Notice("That structure is no longer available.");
     }
 
     private StructureSize? SizeOf(StructureRecord? structure)
@@ -344,12 +344,12 @@ public sealed class StructureDeliveryBackend(
     private static long[] Normalize(IReadOnlyList<long> ids) => ids.Where(id => id > 0).Distinct().ToArray();
 
     private static long RequireCharacter(ServiceCall call) =>
-        call.Session.CharacterId is { } id && id > 0 ? id : throw Notify("You need an active character to deliver items.");
+        call.Session.CharacterId is { } id && id > 0 ? id : throw MachoErrors.Notice("You need an active character to deliver items.");
 
     private static void RequireDocked(ServiceCall call, long characterID, long structureID)
     {
         if (call.Session.CharacterId != characterID || structureID <= 0 || call.Session.GetInt("structureid") != structureID)
-            throw Notify("You must be inside the structure to deliver items.");
+            throw MachoErrors.Notice("You must be inside the structure to deliver items.");
     }
 
     private static int RequireInSpace(ServiceCall call, long characterID, long shipID)
@@ -358,10 +358,7 @@ public sealed class StructureDeliveryBackend(
         if (call.Session.CharacterId != characterID || call.Session.DockedLocationId is > 0 ||
             shipID <= 0 || call.Session.GetInt("shipid") != shipID ||
             solarSystemID is not { } currentSystem || currentSystem <= 0 || currentSystem > int.MaxValue)
-            throw Notify("Cargo Deposit is only available for your active ship in space.");
+            throw MachoErrors.Notice("Cargo Deposit is only available for your active ship in space.");
         return (int)currentSystem;
     }
-
-    private static Exception Notify(string text) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
 }

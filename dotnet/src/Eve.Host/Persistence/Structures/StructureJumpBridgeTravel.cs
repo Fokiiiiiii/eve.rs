@@ -183,7 +183,7 @@ internal sealed class StructureJumpBridgeTravel(
             _ => 0,
         };
         if (structureId <= 0)
-            throw Notify("That jump bridge is no longer available.");
+            throw MachoErrors.Notice("That jump bridge is no longer available.");
 
         // A lost RPC reply may be retried while the simulation is still completing the accepted jump. Replay
         // the successful session-change result for this session/source instead of charging again or exposing
@@ -198,7 +198,7 @@ internal sealed class StructureJumpBridgeTravel(
                 {
                     if (accepted.SourceStructureId == structureId)
                         return accepted.Result;
-                    throw Notify("Another jump bridge activation is still pending.");
+                    throw MachoErrors.Notice("Another jump bridge activation is still pending.");
                 }
 
                 sessionJump.Accepted = null;
@@ -216,14 +216,14 @@ internal sealed class StructureJumpBridgeTravel(
     {
         if (space is null || call.Session.CharacterId is not { } characterId ||
             space.ShipIdOf(call.Session) is not { } shipId || !space.IsInSpace(call.Session))
-            throw Notify("You need an active ship to use a jump bridge.");
+            throw MachoErrors.Notice("You need an active ship to use a jump bridge.");
 
         var travel = await directory.GetJumpBridgeTravelStateAsync(call, structureId, call.Cancellation);
         if (travel is null)
             throw MachoErrors.ThrowUserError("NoLinkToDestination");
         var currentSystem = space.SolarSystemOf(call.Session);
         if (currentSystem != travel.SolarSystemId)
-            throw Notify("You are not in the same solar system as that jump bridge.");
+            throw MachoErrors.Notice("You are not in the same solar system as that jump bridge.");
         // Restoration may wait for damage from an earlier simulation link to commit.
         if (travel is { SourceServiceOnline: true, DestinationServiceOnline: true, CharacterHasAccess: true, DestinationStructureId: > 0 })
             await space.RestoreJumpDestinationAsync(travel.DestinationSolarSystemId, call.Cancellation);
@@ -234,7 +234,7 @@ internal sealed class StructureJumpBridgeTravel(
         {
             var record = await structures.GetAsync(connection, transaction, id, true, call.Cancellation);
             if (record is null || record.Snapshot.DestroyedMs > 0 || record.TypeId != AnsiblexTypeId)
-                throw Notify("That jump bridge is no longer available.");
+                throw MachoErrors.Notice("That jump bridge is no longer available.");
             locked.Add(id, record);
         }
 
@@ -263,20 +263,20 @@ internal sealed class StructureJumpBridgeTravel(
         var shipPosition = await space.PositionOfAsync(call.Session, shipId, call.Cancellation);
         if (sourcePosition is not { } sourceAt || shipPosition is not { } shipAt ||
             sourceAt.SolarSystemId != currentSystem || shipAt.SolarSystemId != currentSystem)
-            throw Notify("That jump bridge is not reachable from your current location.");
+            throw MachoErrors.Notice("That jump bridge is not reachable from your current location.");
         var surfaceDistance = Distance(sourceAt.X, sourceAt.Y, sourceAt.Z,
             shipAt.X, shipAt.Y, shipAt.Z) - Math.Max(0, sourceAt.Radius ?? 0) - Math.Max(0, shipAt.Radius ?? 0);
         if (Math.Max(0, surfaceDistance) > SpaceSessions.StructureJumpRangeMeters)
             throw MachoErrors.ThrowUserError("NotCloseEnoughToJump", ("maxdist", new PyInt(SpaceSessions.StructureJumpRangeMeters)));
         if (await space.IsWarpScrambledAsync(call.Session, call.Cancellation))
-            throw Notify("You cannot use an Ansiblex while warp disrupted.");
+            throw MachoErrors.Notice("You cannot use an Ansiblex while warp disrupted.");
 
         var distanceLy = systems.LightYearsBetween(sourceRecord.SolarSystemId, destination.SolarSystemId);
         if (!IsWithinRange(distanceLy))
-            throw Notify("That jump bridge connection is beyond the maximum Ansiblex range.");
+            throw MachoErrors.Notice("That jump bridge connection is beyond the maximum Ansiblex range.");
         var shipMass = await space.ActiveShipMassAsync(call.Session, call.Cancellation);
         if (shipMass is not { } mass || !double.IsFinite(mass) || mass <= 0)
-            throw Notify("You need an active ship to use a jump bridge.");
+            throw MachoErrors.Notice("You need an active ship to use a jump bridge.");
         if (mass > MaximumShipMassKg)
             throw MachoErrors.ThrowUserError("CannotUseJumpGateShipTooHeavy",
                 ("maxMass", new PyStr(MaximumShipMassKg.ToString("N0", CultureInfo.InvariantCulture))),
@@ -290,7 +290,7 @@ internal sealed class StructureJumpBridgeTravel(
             .ToArray();
         var availableOzone = fuel.Sum(item => item.Singleton ? 1L : item.Quantity);
         if (availableOzone < ozoneRequired)
-            throw Notify("That jump bridge does not have enough Liquid Ozone.");
+            throw MachoErrors.Notice("That jump bridge does not have enough Liquid Ozone.");
 
         var rate = Math.Clamp(travel.IskPerLiquidOzone, 0m, MaximumIskPerLiquidOzone);
         var fee = decimal.Round(ozoneRequired * rate, 2, MidpointRounding.AwayFromZero);
@@ -425,7 +425,4 @@ internal sealed class StructureJumpBridgeTravel(
 
     private static MachoWrappedException ServiceUnavailable(string structureName) => MachoErrors.ThrowUserError("StructureServiceUnavailable",
         ("serviceName", new PyStr("jump bridge")), ("structureName", new PyStr(structureName)));
-
-    private static MachoWrappedException Notify(string text) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
 }

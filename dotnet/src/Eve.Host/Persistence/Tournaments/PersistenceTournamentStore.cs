@@ -91,8 +91,6 @@ public sealed class PersistenceTournamentStore(NpgsqlDataSource source, SdeReade
         await tx.CommitAsync(ct);
     }
 
-    private static PyValue Wire(long id) => id is >= int.MinValue and <= int.MaxValue ? new PyInt(id) : new PyLong(id);
-
     public async ValueTask<PyValue?> QueryAsync(TourneyQueryRequest request, CancellationToken ct)
     {
         await using var connection = await source.OpenConnectionAsync(ct);
@@ -103,18 +101,18 @@ public sealed class PersistenceTournamentStore(NpgsqlDataSource source, SdeReade
             // connection goes back to the pool, or disposing it later closes another caller's reader.
             await using (var cmd = new NpgsqlCommand(Q("SELECT id,name FROM {schema}.tournaments ORDER BY id"), connection))
             await using (var reader = await cmd.ExecuteReaderAsync(ct))
-                while (await reader.ReadAsync(ct)) entries.Add(new(Wire(reader.GetInt64(0)), new PyStr(reader.GetString(1))));
+                while (await reader.ReadAsync(ct)) entries.Add(new(InventoryWire.Id(reader.GetInt64(0)), new PyStr(reader.GetString(1))));
             var active = new List<PyValue>();
             if (includeActiveMatches)
             {
                 await using var activeCommand = new NpgsqlCommand(Q("SELECT system_id FROM {schema}.matches ORDER BY system_id"), connection);
                 await using var activeReader = await activeCommand.ExecuteReaderAsync(ct);
-                while (await activeReader.ReadAsync(ct)) active.Add(Wire(activeReader.GetInt64(0)));
+                while (await activeReader.ReadAsync(ct)) active.Add(InventoryWire.Id(activeReader.GetInt64(0)));
             }
             await connection.CloseAsync();
             IReadOnlyList<TournamentArenaSystem> arenas = readArenas is null ? [] : await readArenas(ct);
             var systems = new PyDict([.. arenas.Select(arena => new KeyValuePair<PyValue, PyValue>(
-                Wire(arena.SolarSystemId), Py.Tuple(new PyList([.. arena.BeaconIds.Select(Wire)]), new PyList([]))))]);
+                InventoryWire.Id(arena.SolarSystemId), Py.Tuple(new PyList([.. arena.BeaconIds.Select(InventoryWire.Id)]), new PyList([]))))]);
             return Py.Tuple(new PyDict(entries), systems, new PyList(active));
         }
         if (request.TournamentId is not { } id) return null;
@@ -130,9 +128,9 @@ public sealed class PersistenceTournamentStore(NpgsqlDataSource source, SdeReade
             while (await reader.ReadAsync(ct))
             {
                 PyValue value = request.Query == TourneyQuery.GetPotentialMatches
-                    ? Py.Dict(("redTeam", new PyStr(reader.GetString(1))), ("blueTeam", new PyStr(reader.GetString(2))), ("system", Wire(reader.GetInt64(3))))
+                    ? Py.Dict(("redTeam", new PyStr(reader.GetString(1))), ("blueTeam", new PyStr(reader.GetString(2))), ("system", InventoryWire.Id(reader.GetInt64(3))))
                     : Py.Tuple(new PyInt(reader.GetInt32(4)), new PyInt(reader.GetInt32(5)));
-                entries.Add(new(Wire(reader.GetInt64(0)), value));
+                entries.Add(new(InventoryWire.Id(reader.GetInt64(0)), value));
             }
             return new PyDict(entries);
         }
@@ -153,10 +151,10 @@ public sealed class PersistenceTournamentStore(NpgsqlDataSource source, SdeReade
             return names.EnumerateObject().Select(x => x.Value.GetString()).FirstOrDefault(x => !string.IsNullOrEmpty(x))
                 ?? throw new InvalidOperationException($"SDE ship {type.Key} has no localized name.");
         }
-        var ships = new PyList([.. types.Select(x => (PyValue)Py.Tuple(new PyStr(ShipName(x)), Wire(x.Key)))]);
+        var ships = new PyList([.. types.Select(x => (PyValue)Py.Tuple(new PyStr(ShipName(x)), InventoryWire.Id(x.Key)))]);
         if (request.Query == TourneyQuery.QueryShipList) return Py.Dict(("allowedShipList", ships));
         return Py.Dict(("allowedShipList", ships), ("maximumPointsMatch", new PyInt(maximum)),
             ("matchLength", new PyInt(length)), ("overtimeLength", new PyInt(overtime)),
-            ("externalRulesetID", ruleset is { } rulesetId ? Wire(rulesetId) : PyNone.Instance));
+            ("externalRulesetID", ruleset is { } rulesetId ? InventoryWire.Id(rulesetId) : PyNone.Instance));
     }
 }

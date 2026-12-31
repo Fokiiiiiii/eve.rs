@@ -163,7 +163,7 @@ public sealed class PersistenceSovFwWriteOperations(
             systemId,
             row => PersistenceSovHubGateway.RemoveUpgrade(row, typeId),
             row => row["hubUpgradeConfiguration"] is JsonArray values &&
-                !values.OfType<JsonObject>().Any(upgrade => Positive(Integer(upgrade["typeID"])) == typeId),
+                !values.OfType<JsonObject>().Any(upgrade => Positive(StoredJson.Integer(upgrade["typeID"])) == typeId),
             hub.HubId);
         return removed ? Eve.Marshal.PyBool.True : Eve.Marshal.PyBool.False;
     }
@@ -226,8 +226,8 @@ public sealed class PersistenceSovFwWriteOperations(
                     continue;
                 var key = skyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 if (rows[key] is not JsonObject row ||
-                    Positive(Integer(row["typeID"])) != 81080 ||
-                    Positive(Integer(row["solarSystemID"])) != solarSystemId)
+                    Positive(StoredJson.Integer(row["typeID"])) != 81080 ||
+                    Positive(StoredJson.Integer(row["solarSystemID"])) != solarSystemId)
                     continue;
                 if (DestroyDeployedSkyhookAsync is { } destroy &&
                     await destroy(skyhookId, call.Session.CharacterId ?? 0, call.Cancellation) is { } processed)
@@ -335,10 +335,10 @@ public sealed class PersistenceSovFwWriteOperations(
 
             if (receipt is not null &&
                 (!string.Equals(receipt["requestFingerprint"]?.ToString(), fingerprint, StringComparison.Ordinal) ||
-                 Positive(Integer(receipt["corporationID"])) != hub.CorporationId ||
-                 Positive(Integer(receipt["allianceID"])) != hub.AllianceId ||
-                 Positive(Integer(receipt["solarSystemID"])) != solarSystemId ||
-                 Positive(Integer(receipt["hubID"])) != hub.HubId ||
+                 Positive(StoredJson.Integer(receipt["corporationID"])) != hub.CorporationId ||
+                 Positive(StoredJson.Integer(receipt["allianceID"])) != hub.AllianceId ||
+                 Positive(StoredJson.Integer(receipt["solarSystemID"])) != solarSystemId ||
+                 Positive(StoredJson.Integer(receipt["hubID"])) != hub.HubId ||
                  NullablePositive(receipt["accessListID"]) != accessListId))
                 return Array.Empty<long>();
 
@@ -346,9 +346,9 @@ public sealed class PersistenceSovFwWriteOperations(
             if (receipt is null)
             {
                 if (!TrySystem(durableRoot, solarSystemId, out var system) ||
-                    Positive(Integer(system["infrastructureHubID"])) != hub.HubId ||
-                    Positive(Integer(system["corporationID"])) != hub.CorporationId ||
-                    Positive(Integer(system["allianceID"])) != hub.AllianceId ||
+                    Positive(StoredJson.Integer(system["infrastructureHubID"])) != hub.HubId ||
+                    Positive(StoredJson.Integer(system["corporationID"])) != hub.CorporationId ||
+                    Positive(StoredJson.Integer(system["allianceID"])) != hub.AllianceId ||
                     durableRoot["skyhooks"] is not JsonObject rows)
                     return Array.Empty<long>();
 
@@ -361,23 +361,23 @@ public sealed class PersistenceSovFwWriteOperations(
                 {
                     var key = skyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture);
                     if (rows[key] is not JsonObject row ||
-                        Positive(Integer(row["typeID"])) != 81080 ||
-                        Positive(Integer(row["solarSystemID"])) != solarSystemId ||
-                        Positive(Integer(row["planetID"])) <= 0 ||
+                        Positive(StoredJson.Integer(row["typeID"])) != 81080 ||
+                        Positive(StoredJson.Integer(row["solarSystemID"])) != solarSystemId ||
+                        Positive(StoredJson.Integer(row["planetID"])) <= 0 ||
                         Flag(row["destroyed"]))
                         continue;
 
-                    var owner = Positive(Integer(row["corporationID"] ?? row["ownerCorpID"]));
-                    var planetId = Positive(Integer(row["planetID"]));
+                    var owner = Positive(StoredJson.Integer(row["corporationID"] ?? row["ownerCorpID"]));
+                    var planetId = Positive(StoredJson.Integer(row["planetID"]));
                     var anotherSkyhook = rows.Any(pair => pair.Key != key && pair.Value is JsonObject other &&
-                        Positive(Integer(other["solarSystemID"])) == solarSystemId &&
-                        Positive(Integer(other["planetID"])) == planetId &&
+                        Positive(StoredJson.Integer(other["solarSystemID"])) == solarSystemId &&
+                        Positive(StoredJson.Integer(other["planetID"])) == planetId &&
                         !Flag(other["destroyed"]));
                     if (anotherSkyhook)
                         continue;
 
                     var accessMatches = NullablePositive(row["accessListID"]) == accessListId;
-                    if (owner == hub.CorporationId && Positive(Integer(row["allianceID"])) == hub.AllianceId && accessMatches)
+                    if (owner == hub.CorporationId && Positive(StoredJson.Integer(row["allianceID"])) == hub.AllianceId && accessMatches)
                     {
                         processedIds.Add(skyhookId);
                         continue;
@@ -475,7 +475,7 @@ public sealed class PersistenceSovFwWriteOperations(
 
             var receiptState = receipt["state"]?.ToString();
             var receiptIds = (receipt["processedSkyhookIDs"] as JsonArray ?? [])
-                .Select(node => Positive(Integer(node)))
+                .Select(node => Positive(StoredJson.Integer(node)))
                 .Where(id => id > 0)
                 .Distinct()
                 .ToArray();
@@ -489,7 +489,7 @@ public sealed class PersistenceSovFwWriteOperations(
             foreach (var node in receipt["charges"] as JsonArray ?? [])
             {
                 if (node is not JsonObject charge ||
-                    Positive(Integer(charge["corporationID"])) != hub.CorporationId ||
+                    Positive(StoredJson.Integer(charge["corporationID"])) != hub.CorporationId ||
                     !decimal.TryParse(charge["amountISK"]?.ToString(),
                         System.Globalization.NumberStyles.Number,
                         System.Globalization.CultureInfo.InvariantCulture, out var amount) ||
@@ -704,17 +704,17 @@ public sealed class PersistenceSovFwWriteOperations(
                 if (receipt is null || receipt["state"]?.ToString() is not ("pending" or "refunding"))
                     continue;
 
-                var corporationId = Positive(Integer(receipt["corporationID"]));
-                var allianceId = Positive(Integer(receipt["allianceID"]));
-                var systemId = Positive(Integer(receipt["solarSystemID"]));
-                var hubId = Positive(Integer(receipt["hubID"]));
+                var corporationId = Positive(StoredJson.Integer(receipt["corporationID"]));
+                var allianceId = Positive(StoredJson.Integer(receipt["allianceID"]));
+                var systemId = Positive(StoredJson.Integer(receipt["solarSystemID"]));
+                var hubId = Positive(StoredJson.Integer(receipt["hubID"]));
                 var accessListId = NullablePositive(receipt["accessListID"]);
                 var charges = new List<SovSkyhookAcquisitionCharge>();
                 var invalidReceipt = corporationId <= 0 || allianceId <= 0 || systemId <= 0 || hubId <= 0;
                 foreach (var node in receipt["charges"] as JsonArray ?? [])
                 {
                     if (node is not JsonObject charge ||
-                        Positive(Integer(charge["corporationID"])) != corporationId ||
+                        Positive(StoredJson.Integer(charge["corporationID"])) != corporationId ||
                         !decimal.TryParse(charge["amountISK"]?.ToString(),
                             System.Globalization.NumberStyles.Number,
                             System.Globalization.CultureInfo.InvariantCulture, out var amount) ||
@@ -737,9 +737,9 @@ public sealed class PersistenceSovFwWriteOperations(
                     invalidReceipt = true;
 
                 var systemIsCurrent = TrySystem(root, systemId, out var system) &&
-                    Positive(Integer(system["infrastructureHubID"])) == hubId &&
-                    Positive(Integer(system["corporationID"])) == corporationId &&
-                    Positive(Integer(system["allianceID"])) == allianceId;
+                    Positive(StoredJson.Integer(system["infrastructureHubID"])) == hubId &&
+                    Positive(StoredJson.Integer(system["corporationID"])) == corporationId &&
+                    Positive(StoredJson.Integer(system["allianceID"])) == allianceId;
                 var skyhooks = root["skyhooks"] as JsonObject;
                 var rowsAreCurrent = systemIsCurrent && !invalidReceipt && skyhooks is not null;
                 if (rowsAreCurrent)
@@ -749,26 +749,26 @@ public sealed class PersistenceSovFwWriteOperations(
                         if (node is not JsonObject desired || expectedRows![key] is not JsonObject expected ||
                             skyhooks![key] is not JsonObject current ||
                             Flag(current["destroyed"]) ||
-                            Positive(Integer(current["typeID"])) != 81080 ||
-                            Positive(Integer(current["solarSystemID"])) != systemId ||
-                            Positive(Integer(current["planetID"])) != Positive(Integer(expected["planetID"])))
+                            Positive(StoredJson.Integer(current["typeID"])) != 81080 ||
+                            Positive(StoredJson.Integer(current["solarSystemID"])) != systemId ||
+                            Positive(StoredJson.Integer(current["planetID"])) != Positive(StoredJson.Integer(expected["planetID"])))
                         {
                             rowsAreCurrent = false;
                             break;
                         }
 
-                        var currentOwner = Positive(Integer(current["corporationID"] ?? current["ownerCorpID"]));
-                        var expectedOwner = Positive(Integer(expected["corporationID"] ?? expected["ownerCorpID"]));
+                        var currentOwner = Positive(StoredJson.Integer(current["corporationID"] ?? current["ownerCorpID"]));
+                        var expectedOwner = Positive(StoredJson.Integer(expected["corporationID"] ?? expected["ownerCorpID"]));
                         if (currentOwner != expectedOwner && currentOwner != corporationId)
                         {
                             rowsAreCurrent = false;
                             break;
                         }
 
-                        var planetId = Positive(Integer(current["planetID"]));
+                        var planetId = Positive(StoredJson.Integer(current["planetID"]));
                         if (skyhooks.Any(pair => pair.Key != key && pair.Value is JsonObject other &&
-                                Positive(Integer(other["solarSystemID"])) == systemId &&
-                                Positive(Integer(other["planetID"])) == planetId &&
+                                Positive(StoredJson.Integer(other["solarSystemID"])) == systemId &&
+                                Positive(StoredJson.Integer(other["planetID"])) == planetId &&
                                 !Flag(other["destroyed"])))
                         {
                             rowsAreCurrent = false;
@@ -865,10 +865,10 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             var key = id.ToString(System.Globalization.CultureInfo.InvariantCulture);
             return rows[key] is JsonObject row &&
                 !Flag(row["destroyed"]) &&
-                Positive(Integer(row["corporationID"] ?? row["ownerCorpID"])) == hub.CorporationId &&
-                Positive(Integer(row["allianceID"])) == hub.AllianceId &&
-                Positive(Integer(row["solarSystemID"])) == solarSystemId &&
-                Positive(Integer(row["planetID"])) > 0 &&
+                Positive(StoredJson.Integer(row["corporationID"] ?? row["ownerCorpID"])) == hub.CorporationId &&
+                Positive(StoredJson.Integer(row["allianceID"])) == hub.AllianceId &&
+                Positive(StoredJson.Integer(row["solarSystemID"])) == solarSystemId &&
+                Positive(StoredJson.Integer(row["planetID"])) > 0 &&
                 NullablePositive(row["accessListID"]) == accessListId;
         }).Order().ToArray();
     }
@@ -895,31 +895,31 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             foreach (var (systemKey, node) in systems.ToArray())
             {
                 if (node is not JsonObject system ||
-                    Positive(Integer(system["allianceID"])) != allianceId)
+                    Positive(StoredJson.Integer(system["allianceID"])) != allianceId)
                     continue;
-                var systemId = Positive(Integer(system["solarSystemID"]));
+                var systemId = Positive(StoredJson.Integer(system["solarSystemID"]));
                 if (systemId <= 0 && !long.TryParse(systemKey,
                         System.Globalization.NumberStyles.Integer,
                         System.Globalization.CultureInfo.InvariantCulture, out systemId))
                     continue;
-                var claimStructureId = Positive(Integer(system["claimStructureID"]));
-                var hubId = Positive(Integer(system["infrastructureHubID"]));
+                var claimStructureId = Positive(StoredJson.Integer(system["claimStructureID"]));
+                var hubId = Positive(StoredJson.Integer(system["infrastructureHubID"]));
                 var coreIds = new HashSet<long> { claimStructureId, hubId };
                 coreIds.RemoveWhere(id => id <= 0);
                 if (coreIds.Count == 0)
                     continue;
 
-                var systemCorporationId = Positive(Integer(system["corporationID"]));
+                var systemCorporationId = Positive(StoredJson.Integer(system["corporationID"]));
                 var systemOwnershipSelected = systemCorporationId == fromCorporationId;
                 var coreStructures = (system["structures"] as JsonArray ?? [])
                     .OfType<JsonObject>()
                     .Where(structure => coreIds.Contains(
-                        Positive(Integer(structure["itemID"] ?? structure["structureID"]))))
+                        Positive(StoredJson.Integer(structure["itemID"] ?? structure["structureID"]))))
                     .ToArray();
                 var stale = false;
                 foreach (var structure in coreStructures)
                 {
-                    var structureAllianceId = Positive(Integer(structure["allianceID"]));
+                    var structureAllianceId = Positive(StoredJson.Integer(structure["allianceID"]));
                     if (structureAllianceId > 0 && structureAllianceId != allianceId)
                     {
                         stale = true;
@@ -927,8 +927,8 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
                     }
                     var explicitOwners = new[]
                     {
-                        Positive(Integer(structure["corporationID"] ?? structure["ownerCorpID"])),
-                        Positive(Integer(structure["ownerID"]))
+                        Positive(StoredJson.Integer(structure["corporationID"] ?? structure["ownerCorpID"])),
+                        Positive(StoredJson.Integer(structure["ownerID"]))
                     }.Where(ownerId => ownerId > 0).Distinct();
                     if (explicitOwners.Any(ownerId =>
                             ownerId != fromCorporationId && ownerId != toCorporationId))
@@ -942,9 +942,9 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
                         is JsonObject hubRow)
                 {
                     hub = hubRow;
-                    var hubAllianceId = Positive(Integer(hub["allianceID"]));
-                    var hubCorporationId = Positive(Integer(hub["corporationID"]));
-                    var hubOwnerId = Positive(Integer(hub["ownerID"]));
+                    var hubAllianceId = Positive(StoredJson.Integer(hub["allianceID"]));
+                    var hubCorporationId = Positive(StoredJson.Integer(hub["corporationID"]));
+                    var hubOwnerId = Positive(StoredJson.Integer(hub["ownerID"]));
                     if (hubAllianceId > 0 && hubAllianceId != allianceId ||
                         hubCorporationId > 0 &&
                             hubCorporationId != fromCorporationId && hubCorporationId != toCorporationId ||
@@ -960,7 +960,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
                     system["corporationID"] = toCorporationId;
                     if (system["currentData"] is JsonArray currentData)
                         foreach (var row in currentData.OfType<JsonObject>())
-                            if (Positive(Integer(row["corporationID"])) == fromCorporationId)
+                            if (Positive(StoredJson.Integer(row["corporationID"])) == fromCorporationId)
                                 row["corporationID"] = toCorporationId;
                     systemOwnerKeys.Add(systemKey);
                     systemChanged = true;
@@ -968,15 +968,15 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
 
                 foreach (var structure in coreStructures)
                 {
-                    var structureCorporationId = Positive(Integer(
+                    var structureCorporationId = Positive(StoredJson.Integer(
                         structure["corporationID"] ?? structure["ownerCorpID"]));
-                    var ownerId = Positive(Integer(structure["ownerID"]));
+                    var ownerId = Positive(StoredJson.Integer(structure["ownerID"]));
                     var effectiveOwnerId = structureCorporationId > 0
                         ? structureCorporationId
                         : ownerId > 0 ? ownerId : systemCorporationId;
                     if (effectiveOwnerId != fromCorporationId)
                         continue;
-                    var structureId = Positive(Integer(
+                    var structureId = Positive(StoredJson.Integer(
                         structure["itemID"] ?? structure["structureID"]));
                     structure["corporationID"] = toCorporationId;
                     structure["ownerID"] = toCorporationId;
@@ -986,8 +986,8 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
 
                 if (hub is not null)
                 {
-                    var hubCorporationId = Positive(Integer(hub["corporationID"]));
-                    var hubOwnerId = Positive(Integer(hub["ownerID"]));
+                    var hubCorporationId = Positive(StoredJson.Integer(hub["corporationID"]));
+                    var hubOwnerId = Positive(StoredJson.Integer(hub["ownerID"]));
                     var effectiveHubOwner = hubCorporationId > 0
                         ? hubCorporationId
                         : hubOwnerId > 0 ? hubOwnerId : systemCorporationId;
@@ -1014,18 +1014,18 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             var savedSystems = persisted["systems"] as JsonObject;
             foreach (var systemKey in systemOwnerKeys)
                 if (savedSystems?[systemKey] is not JsonObject system ||
-                    Positive(Integer(system["corporationID"])) != toCorporationId)
+                    Positive(StoredJson.Integer(system["corporationID"])) != toCorporationId)
                     return false;
             foreach (var (systemKey, structureId) in structureOwnerKeys)
             {
                 var structure = (savedSystems?[systemKey]?["structures"] as JsonArray ?? [])
                     .OfType<JsonObject>()
-                    .FirstOrDefault(row => Positive(Integer(
+                    .FirstOrDefault(row => Positive(StoredJson.Integer(
                         row["itemID"] ?? row["structureID"])) == structureId);
                 if (structure is null ||
-                    Positive(Integer(structure["corporationID"])) != toCorporationId ||
+                    Positive(StoredJson.Integer(structure["corporationID"])) != toCorporationId ||
                     structure.ContainsKey("ownerID") &&
-                        Positive(Integer(structure["ownerID"])) != toCorporationId)
+                        Positive(StoredJson.Integer(structure["ownerID"])) != toCorporationId)
                     return false;
             }
             var savedHubs = persisted["hubs"] as JsonObject;
@@ -1033,8 +1033,8 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             {
                 if (savedHubs?[hubId.ToString(System.Globalization.CultureInfo.InvariantCulture)]
                     is not JsonObject hub ||
-                    Positive(Integer(hub["corporationID"])) != toCorporationId ||
-                    hub.ContainsKey("ownerID") && Positive(Integer(hub["ownerID"])) != toCorporationId)
+                    Positive(StoredJson.Integer(hub["corporationID"])) != toCorporationId ||
+                    hub.ContainsKey("ownerID") && Positive(StoredJson.Integer(hub["ownerID"])) != toCorporationId)
                     return false;
             }
             return true;
@@ -1064,9 +1064,9 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             var root = (JsonObject)readCacheTable("sovereignty").DeepClone();
             if (root["systems"] is not JsonObject systems || systems[systemKey] is not JsonObject system)
                 return false;
-            if (Positive(Integer(system["infrastructureHubID"])) != hubId)
+            if (Positive(StoredJson.Integer(system["infrastructureHubID"])) != hubId)
                 return false;
-            var owner = Positive(Integer(system["allianceID"]));
+            var owner = Positive(StoredJson.Integer(system["allianceID"]));
             if (owner == allianceId)
                 return true;
             if (owner > 0)
@@ -1080,7 +1080,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             {
                 foreach (var structure in structures.OfType<JsonObject>())
                 {
-                    if (Positive(Integer(structure["itemID"] ?? structure["structureID"])) != hubId)
+                    if (Positive(StoredJson.Integer(structure["itemID"] ?? structure["structureID"])) != hubId)
                         continue;
                     structure["corporationID"] = corporationId;
                     structure["ownerID"] = corporationId;
@@ -1101,9 +1101,9 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             await flushTableAsync("sovereignty", cancellationToken);
             var persisted = await readPersistedTableAsync("sovereignty", cancellationToken);
             return persisted["systems"] is JsonObject savedSystems && savedSystems[systemKey] is JsonObject saved
-                && Positive(Integer(saved["allianceID"])) == allianceId
-                && Positive(Integer(saved["corporationID"])) == corporationId
-                && Positive(Integer(saved["claimTime"])) == claimFileTime;
+                && Positive(StoredJson.Integer(saved["allianceID"])) == allianceId
+                && Positive(StoredJson.Integer(saved["corporationID"])) == corporationId
+                && Positive(StoredJson.Integer(saved["claimTime"])) == claimFileTime;
         }
         finally
         {
@@ -1129,7 +1129,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             var root = (JsonObject)readCacheTable("sovereignty").DeepClone();
             if (root["systems"] is not JsonObject systems || systems[systemKey] is not JsonObject system)
                 return false;
-            if (Positive(Integer(system["infrastructureHubID"])) != hubId || Positive(Integer(system["allianceID"])) != allianceId)
+            if (Positive(StoredJson.Integer(system["infrastructureHubID"])) != hubId || Positive(StoredJson.Integer(system["allianceID"])) != allianceId)
                 return true;
 
             ApplyHubLoss(system, solarSystemId, hubId, allianceId, lossFileTime);
@@ -1142,7 +1142,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             await flushTableAsync("sovereignty", cancellationToken);
             var persisted = await readPersistedTableAsync("sovereignty", cancellationToken);
             return persisted["systems"] is JsonObject savedSystems && savedSystems[systemKey] is JsonObject saved
-                && Positive(Integer(saved["allianceID"])) == 0 && Positive(Integer(saved["infrastructureHubID"])) == 0;
+                && Positive(StoredJson.Integer(saved["allianceID"])) == 0 && Positive(StoredJson.Integer(saved["infrastructureHubID"])) == 0;
         }
         finally
         {
@@ -1153,7 +1153,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
     internal static void ApplyHubLoss(JsonObject system, long solarSystemId, long hubId, long allianceId, long lossFileTime,
         bool preserveOtherClaim = false)
     {
-        var claimId = Positive(Integer(system["claimStructureID"]));
+        var claimId = Positive(StoredJson.Integer(system["claimStructureID"]));
         if (!preserveOtherClaim || claimId == 0 || claimId == hubId)
         {
             system["allianceID"] = null;
@@ -1168,7 +1168,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
         else if (system["currentData"] is JsonArray claims)
         {
             foreach (var claim in claims.OfType<JsonObject>())
-                if (Positive(Integer(claim["infrastructureHubID"])) == hubId)
+                if (Positive(StoredJson.Integer(claim["infrastructureHubID"])) == hubId)
                     claim["infrastructureHubID"] = null;
         }
         system["infrastructureHubID"] = null;
@@ -1180,7 +1180,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             var kept = new JsonArray();
             foreach (var node in structures)
             {
-                if (node is JsonObject structure && Positive(Integer(structure["itemID"] ?? structure["structureID"])) == hubId)
+                if (node is JsonObject structure && Positive(StoredJson.Integer(structure["itemID"] ?? structure["structureID"])) == hubId)
                     continue;
                 kept.Add(node?.DeepClone());
             }
@@ -1219,24 +1219,24 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             var changed = false;
             foreach (var (key, node) in systems.ToArray())
             {
-                if (node is not JsonObject system || Positive(Integer(system["allianceID"])) != allianceId)
+                if (node is not JsonObject system || Positive(StoredJson.Integer(system["allianceID"])) != allianceId)
                     continue;
                 if (!long.TryParse(key, System.Globalization.NumberStyles.Integer,
                         System.Globalization.CultureInfo.InvariantCulture, out var solarSystemId) ||
                     solarSystemId <= 0)
-                    solarSystemId = Positive(Integer(system["solarSystemID"]));
+                    solarSystemId = Positive(StoredJson.Integer(system["solarSystemID"]));
                 if (solarSystemId <= 0)
                     continue;
 
-                var claimStructureId = Positive(Integer(system["claimStructureID"]));
-                var hubId = Positive(Integer(system["infrastructureHubID"]));
+                var claimStructureId = Positive(StoredJson.Integer(system["claimStructureID"]));
+                var hubId = Positive(StoredJson.Integer(system["infrastructureHubID"]));
                 if (hubId > 0) removedHubIds.Add(hubId);
                 var removedStructureIds = new HashSet<long>([claimStructureId, hubId]);
                 removedStructureIds.RemoveWhere(id => id <= 0);
                 if (system["structures"] is JsonArray structures)
                     system["structures"] = new JsonArray(structures
                         .Where(structure => structure is not JsonObject row ||
-                            !removedStructureIds.Contains(Positive(Integer(row["itemID"] ?? row["structureID"]))))
+                            !removedStructureIds.Contains(Positive(StoredJson.Integer(row["itemID"] ?? row["structureID"]))))
                         .Select(structure => structure?.DeepClone()).ToArray());
 
                 system["allianceID"] = null;
@@ -1259,8 +1259,8 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             if (root["hubs"] is JsonObject hubs)
                 foreach (var (key, node) in hubs.ToArray())
                 {
-                    var hubId = Positive(Integer((node as JsonObject)?["hubID"]));
-                    var hubAllianceId = Positive(Integer((node as JsonObject)?["allianceID"]));
+                    var hubId = Positive(StoredJson.Integer((node as JsonObject)?["hubID"]));
+                    var hubAllianceId = Positive(StoredJson.Integer((node as JsonObject)?["allianceID"]));
                     if (removedHubIds.Contains(hubId) || hubAllianceId == allianceId)
                     {
                         hubs.Remove(key);
@@ -1273,9 +1273,9 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
                 alliances[allianceKey] is JsonObject alliance &&
                 alliance["capitalInfo"] is JsonObject capital)
             {
-                if (droppedSystems.Contains(Positive(Integer(capital["currentCapitalSystem"]))))
+                if (droppedSystems.Contains(Positive(StoredJson.Integer(capital["currentCapitalSystem"]))))
                     capital["currentCapitalSystem"] = null;
-                if (droppedSystems.Contains(Positive(Integer(capital["newCapitalSystem"]))))
+                if (droppedSystems.Contains(Positive(StoredJson.Integer(capital["newCapitalSystem"]))))
                 {
                     capital["newCapitalSystem"] = null;
                     capital["newCapitalSystemValidAfter"] = "0";
@@ -1289,9 +1289,9 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             await flushTableAsync("sovereignty", cancellationToken);
             var persisted = await readPersistedTableAsync("sovereignty", cancellationToken);
             var claimsRemain = (persisted["systems"] as JsonObject)?.Any(entry =>
-                entry.Value is JsonObject system && Positive(Integer(system["allianceID"])) == allianceId) == true;
+                entry.Value is JsonObject system && Positive(StoredJson.Integer(system["allianceID"])) == allianceId) == true;
             var hubsRemain = (persisted["hubs"] as JsonObject)?.Any(entry =>
-                entry.Value is JsonObject hub && Positive(Integer(hub["allianceID"])) == allianceId) == true;
+                entry.Value is JsonObject hub && Positive(StoredJson.Integer(hub["allianceID"])) == allianceId) == true;
             return !claimsRemain && !hubsRemain;
         }
         finally
@@ -1349,7 +1349,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             return 0;
         foreach (var (key, node) in systems)
         {
-            if (node is not JsonObject system || Positive(Integer(system["infrastructureHubID"])) != hubId)
+            if (node is not JsonObject system || Positive(StoredJson.Integer(system["infrastructureHubID"])) != hubId)
                 continue;
             return long.TryParse(key, System.Globalization.NumberStyles.Integer,
                 System.Globalization.CultureInfo.InvariantCulture, out var id) ? id : 0;
@@ -1367,7 +1367,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
 
     private static bool TryHub(JsonObject system, out Eve.Services.Core.SovHubRecord hub)
     {
-        var id = Positive(Integer(system["infrastructureHubID"]));
+        var id = Positive(StoredJson.Integer(system["infrastructureHubID"]));
         if (id <= 0)
         {
             hub = null!;
@@ -1398,7 +1398,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
                         if (!long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
                                 System.Globalization.CultureInfo.InvariantCulture, out var targetId) || targetId <= 0 ||
                             systems[targetId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonObject target ||
-                            Positive(Integer(target["allianceID"])) != allianceId)
+                            Positive(StoredJson.Integer(target["allianceID"])) != allianceId)
                             return false;
                     }
                     else if (value is not null && !Visit(value))
@@ -1446,18 +1446,14 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
         return result;
     }
 
-    private static long Integer(JsonNode? node) =>
-        long.TryParse(node?.ToString(), System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out var value) ? value : 0;
-
     private static long Positive(long value) => value > 0 ? value : 0;
 
     private static long? NullablePositive(JsonNode? node)
     {
-        var value = Integer(node);
+        var value = StoredJson.Integer(node);
         return value > 0 ? value : null;
     }
 
     private static bool Flag(JsonNode? node) =>
-        bool.TryParse(node?.ToString(), out var value) ? value : Integer(node) != 0;
+        bool.TryParse(node?.ToString(), out var value) ? value : StoredJson.Integer(node) != 0;
 }

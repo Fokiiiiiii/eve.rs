@@ -113,7 +113,10 @@ public sealed record SimAbyssalTrace(
     int SolarSystemId, long ItemId, int TypeId, int GroupId, int CategoryId, long OwnerId, double Radius,
     IReadOnlyList<double> Position, IReadOnlyList<double> Velocity, IReadOnlyList<double> Direction,
     IReadOnlyList<double>? TargetPoint, double SpeedFraction, int GameModeId, int FilamentTypeId,
-    int DifficultyTier, long ExpiresAtMs);
+    int DifficultyTier, long ExpiresAtMs)
+{
+    public bool IsValid => SimCodec.IsAbyssalTrace(this);
+}
 
 public enum SimAbyssalTraceStatus : byte
 {

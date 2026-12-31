@@ -20,7 +20,7 @@ public sealed partial class InvBrokerService
     private const int PasswordToReadAuditLog = 8;
     private const long EquipmentConfigRoles = (1L << 41) | 1L;
 
-    private static int PasswordType(PyValue value) => IdOf(value) switch
+    private static int PasswordType(PyValue value) => WireRead.Integer(value) switch
     {
         GeneralPassword => GeneralPassword,
         ConfigurationPassword => ConfigurationPassword,
@@ -43,7 +43,7 @@ public sealed partial class InvBrokerService
 
     private bool CanManageSecureContainer(ClientSession session, Item item) =>
         item.OwnerId == session.CharacterId ||
-        item.OwnerId == CorporationIdOf(session) && ((session.GetInt("corprole") ?? 0) & EquipmentConfigRoles) != 0;
+        item.OwnerId == session.CorporationId && ((session.GetInt("corprole") ?? 0) & EquipmentConfigRoles) != 0;
 
     private async Task<IReadOnlyList<Item>> VisibleOwnedItemsAsync(ClientSession session, long character, CancellationToken token)
     {
@@ -111,7 +111,7 @@ public sealed partial class InvBrokerService
     [Method("ALSCConfigSet")]
     public async ValueTask<PyValue> AlscConfigSet(ServiceCall call)
     {
-        if (IdOf(call.Arg(0)) is not { } value || value is < 0 or > 31)
+        if (WireRead.Integer(call.Arg(0)) is not { } value || value is < 0 or > 31)
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
         return await SecureContainerCallAsync(call, auditOnly: true, manage: true, async (connection, transaction, item, _) =>
         {
@@ -135,8 +135,8 @@ public sealed partial class InvBrokerService
     private async ValueTask<PyValue> ChangeSecureLocksAsync(ServiceCall call, bool locked)
     {
         var arguments = call.Arg(0) switch { PyList list => list.Items, PyTuple tuple => tuple.Items, _ => [] };
-        var ids = arguments.Select(IdOf).OfType<long>().Distinct().Order().ToArray();
-        if (ids.Length == 0 || arguments.Any(argument => IdOf(argument) is not > 0))
+        var ids = arguments.Select(WireRead.Integer).OfType<long>().Distinct().Order().ToArray();
+        if (ids.Length == 0 || arguments.Any(argument => WireRead.Integer(argument) is not > 0))
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
         var token = call.Cancellation;
         var changed = await SecureContainerCallAsync(call, auditOnly: true, manage: true, async (connection, transaction, container, _) =>
@@ -170,9 +170,9 @@ public sealed partial class InvBrokerService
     [Method("ALSCLogGet")]
     public async ValueTask<PyValue> AlscLogGet(ServiceCall call)
     {
-        var date = IdOf(call.Arg(0));
-        var fromId = IdOf(call.Arg(1));
-        var forward = call.Arg(2) is not PyBool { Value: false } && IdOf(call.Arg(2)) != 0;
+        var date = WireRead.Integer(call.Arg(0));
+        var fromId = WireRead.Integer(call.Arg(1));
+        var forward = call.Arg(2) is not PyBool { Value: false } && WireRead.Integer(call.Arg(2)) != 0;
         var fromMs = date is > 0 ? (date - Py.FileTimeFromUnixMs(0)) / TimeSpan.TicksPerMillisecond : null;
         var logs = await SecureContainerCallAsync(call, auditOnly: true, manage: false, async (connection, transaction, item, _) =>
         {

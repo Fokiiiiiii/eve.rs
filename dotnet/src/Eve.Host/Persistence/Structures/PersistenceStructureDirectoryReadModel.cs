@@ -134,12 +134,12 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
 
         var profiles = await readTable("structureProfiles", cancellationToken);
         var groups = await ReadStructureAccessGroupsAsync(profiles, access, cancellationToken);
-        var ownerCorporationId = Integer(source.Value["ownerCorpID"]);
+        var ownerCorporationId = StoredJson.Integer(source.Value["ownerCorpID"]);
         if (ownerCorporationId <= 0)
-            ownerCorporationId = Integer(source.Value["ownerID"]);
+            ownerCorporationId = StoredJson.Integer(source.Value["ownerID"]);
         var sovereignty = await readTable("sovereignty", cancellationToken);
         var systemKey = source.SolarSystemId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var sovereignAlliance = Integer(((sovereignty["systems"] as JsonObject)?[systemKey] as JsonObject)?["allianceID"]);
+        var sovereignAlliance = StoredJson.Integer(((sovereignty["systems"] as JsonObject)?[systemKey] as JsonObject)?["allianceID"]);
 
         return new JumpBridgeTravelState(
             source.Id,
@@ -204,7 +204,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
             return new PyStr("");
         var structures = await readTable("structures", call.Cancellation);
         return structures[structureId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is JsonObject structure
-            ? new PyStr(Text(structure["description"])[..Math.Min(1000, Text(structure["description"]).Length)])
+            ? new PyStr(StoredJson.Text(structure["description"])[..Math.Min(1000, StoredJson.Text(structure["description"]).Length)])
             : new PyStr("");
     }
 
@@ -212,7 +212,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
         await ReadDeployedStructureAsync(structureId, cancellationToken) is not null;
 
     internal async Task<int?> DeployedSystemAsync(long structureId, CancellationToken cancellationToken) =>
-        await ReadDeployedStructureAsync(structureId, cancellationToken) is { } structure ? (int)Integer(structure["solarSystemID"]) : null;
+        await ReadDeployedStructureAsync(structureId, cancellationToken) is { } structure ? (int)StoredJson.Integer(structure["solarSystemID"]) : null;
 
     private async Task<JsonObject?> ReadDeployedStructureAsync(long structureId, CancellationToken cancellationToken)
     {
@@ -239,9 +239,9 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
         return new Eve.Services.Core.PersistedStructureInfo(
             structureId,
             true,
-            StructureInfoPayload(structureId, structure, typeRows.GetValueOrDefault(Positive(Integer(structure["typeID"]))),
+            StructureInfoPayload(structureId, structure, typeRows.GetValueOrDefault(Positive(StoredJson.Integer(structure["typeID"]))),
                 headquartersWars: wars?[structureId]),
-            Text(structure["itemName"] ?? structure["name"]));
+            StoredJson.Text(structure["itemName"] ?? structure["name"]));
     }
 
 public async ValueTask<IReadOnlyDictionary<long, Eve.Services.Core.PersistedStructureInfo>> GetStructureInfosAsync(
@@ -266,9 +266,9 @@ public async ValueTask<IReadOnlyDictionary<long, Eve.Services.Core.PersistedStru
         result[id] = new Eve.Services.Core.PersistedStructureInfo(
             id,
             true,
-            StructureInfoPayload(id, row, typeRows.GetValueOrDefault(Positive(Integer(row["typeID"]))),
+            StructureInfoPayload(id, row, typeRows.GetValueOrDefault(Positive(StoredJson.Integer(row["typeID"]))),
                 headquartersWars: wars?[id]),
-            Text(row["itemName"] ?? row["name"]));
+            StoredJson.Text(row["itemName"] ?? row["name"]));
     }
     return result;
 }
@@ -286,7 +286,7 @@ public async ValueTask<IReadOnlyDictionary<long, Eve.Services.Core.PersistedStru
             return null;
 
         var typeRows = await ReadStructureTypesAsync([structure], cancellationToken);
-        var typeRow = typeRows.GetValueOrDefault(Positive(Integer(structure["typeID"])));
+        var typeRow = typeRows.GetValueOrDefault(Positive(StoredJson.Integer(structure["typeID"])));
         var wars = await ReadHeadquartersWarsAsync([structureId], cancellationToken);
         var info = StructureInfoPayload(structureId, structure, typeRow, headquartersWars: wars?[structureId]);
         if (characterId <= 0)
@@ -294,7 +294,7 @@ public async ValueTask<IReadOnlyDictionary<long, Eve.Services.Core.PersistedStru
         else
         {
             var affiliation = await affiliationOf(characterId, cancellationToken);
-            var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
+            var ownerCorporationId = Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
             if (affiliation.Corporation == ownerCorporationId)
             {
                 var profiles = await readTable("structureProfiles", cancellationToken);
@@ -316,7 +316,7 @@ public async ValueTask<IReadOnlyDictionary<long, Eve.Services.Core.PersistedStru
             structureId,
             true,
             info,
-            Text(structure["itemName"] ?? structure["name"]));
+            StoredJson.Text(structure["itemName"] ?? structure["name"]));
     }
 
 public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSnapshot>> GetDockingAccessSnapshotsAsync(
@@ -370,7 +370,7 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
                 !IsPersistentlyDeployedStructure(structure, structureId))
                 continue;
 
-            var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
+            var ownerCorporationId = Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
             if (ownerCorporationId <= 0)
                 continue;
 
@@ -378,7 +378,7 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
             result.Add(new Eve.Services.Core.StructureDockingAccessSnapshot(
                 structureId,
                 ownerCorporationId,
-                Math.Max(0, Integer(structure["allianceID"])),
+                Math.Max(0, StoredJson.Integer(structure["allianceID"])),
                 PersistentlyDeployed: true,
                 access.ProfileResolved,
                 access.DockingSettingResolved,
@@ -454,18 +454,18 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
         {
             if (!dockableIds.Contains(structureId))
                 continue;
-            var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
+            var ownerCorporationId = Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
             var services = CharacterDirectoryServices(structure, ownerCorporationId, access, profiles, accessGroups,
-                typeRows.GetValueOrDefault(Integer(structure["typeID"])), includeSettingValues: true);
+                typeRows.GetValueOrDefault(StoredJson.Integer(structure["typeID"])), includeSettingValues: true);
             entries.Add(new KeyValuePair<PyValue, PyValue>(
                 InventoryWire.Id(structureId),
                 Py.KeyVal(
-                    ("typeID", InventoryWire.Id(Positive(Integer(structure["typeID"])))),
+                    ("typeID", InventoryWire.Id(Positive(StoredJson.Integer(structure["typeID"])))),
                     ("structureID", InventoryWire.Id(structureId)),
                     ("wars", StructureWars(structure["wars"], wars?[structureId])),
                     ("services", services),
-                    ("ownerID", InventoryWire.Id(Positive(Integer(structure["ownerID"], ownerCorporationId)))),
-                    ("solarSystemID", InventoryWire.Id(Positive(Integer(structure["solarSystemID"])))))));
+                    ("ownerID", InventoryWire.Id(Positive(StoredJson.Integer(structure["ownerID"], ownerCorporationId)))),
+                    ("solarSystemID", InventoryWire.Id(Positive(StoredJson.Integer(structure["solarSystemID"])))))));
         }
 
         if (regionId > 0 && stationCatalog is not null)
@@ -498,12 +498,7 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
     }
 
     private static Eve.Services.MachoWrappedException CorporationStructureDirectoryDenied() =>
-        Eve.Services.MachoErrors.ThrowUserError(
-            "CrpAccessDenied",
-            ("reason", new PyList([
-                new PyInt(101),
-                new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"),
-            ])));
+        MachoErrors.CorporationAccessDenied();
 
     private async ValueTask<PyDict> ReadStructuresForCorporationAsync(
         long corporationId,
@@ -517,13 +512,13 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
                     System.Globalization.CultureInfo.InvariantCulture, out var structureId) &&
                 IsPersistentlyDeployedStructure(structure, structureId) &&
                 (structureIds is null || structureIds.Contains(structureId)) &&
-                Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"])) == corporationId)
+                Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["corporationID"])) == corporationId)
             .Select(entry => (Id: long.Parse(entry.Key, System.Globalization.CultureInfo.InvariantCulture), Row: (JsonObject)entry.Value!))
             .OrderBy(entry => entry.Id)
             .ToArray();
         var typeRows = await ReadStructureTypesAsync(rows.Select(entry => entry.Row), cancellationToken);
         var fuel = readFuelStatus is not null && rows.Length > 0
-            ? await readFuelStatus(rows.ToDictionary(entry => entry.Id, entry => checked((int)Integer(entry.Row["typeID"]))), cancellationToken)
+            ? await readFuelStatus(rows.ToDictionary(entry => entry.Id, entry => checked((int)StoredJson.Integer(entry.Row["typeID"]))), cancellationToken)
             : null;
         var wars = await ReadHeadquartersWarsAsync(rows.Select(entry => entry.Id), cancellationToken);
         return new PyDict(rows.Select(entry => new KeyValuePair<PyValue, PyValue>(
@@ -531,7 +526,7 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
             StructureInfoPayload(
                 entry.Id,
                 entry.Row,
-                typeRows.GetValueOrDefault(Positive(Integer(entry.Row["typeID"]))),
+                typeRows.GetValueOrDefault(Positive(StoredJson.Integer(entry.Row["typeID"]))),
                 fuel: fuel?.GetValueOrDefault(entry.Id),
                 headquartersWars: wars?[entry.Id]))).ToArray());
     }
@@ -563,7 +558,7 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
         if (sde is null)
             return new Dictionary<long, Eve.Sde.SdeRow>();
         var typeIds = structures
-            .Select(structure => Positive(Integer(structure["typeID"])))
+            .Select(structure => Positive(StoredJson.Integer(structure["typeID"])))
             .Where(typeId => typeId > 0)
             .Distinct()
             .ToArray();
@@ -593,13 +588,13 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
                 !long.TryParse(key, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out var structureId) ||
                 !IsPersistentlyDeployedStructure(row, structureId) ||
-                Integer(row["solarSystemID"]) != solarSystemId)
+                StoredJson.Integer(row["solarSystemID"]) != solarSystemId)
                 continue;
             structures.Add((structureId, row));
         }
         structures.Sort(static (left, right) => left.Id.CompareTo(right.Id));
 
-        var typeIds = structures.Select(entry => (long)Positive(Integer(entry.Row["typeID"]))).Distinct().ToArray();
+        var typeIds = structures.Select(entry => (long)Positive(StoredJson.Integer(entry.Row["typeID"]))).Distinct().ToArray();
         var types = (typeIds.Length == 0 ? [] : await sde.ReadAsync("types", typeIds, cancellationToken))
             .ToDictionary(row => row.Key);
 
@@ -632,13 +627,13 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
         var rows = new List<PyValue>(structures.Count);
         foreach (var (structureId, row) in structures)
         {
-            var typeId = Positive(Integer(row["typeID"]));
+            var typeId = Positive(StoredJson.Integer(row["typeID"]));
             var groupId = types.TryGetValue(typeId, out var typeRow)
                 ? Positive(SdeInteger(typeRow, "groupID"))
                 : 0;
-            var ownerId = Positive(Integer(row["ownerID"], Positive(Integer(row["ownerCorpID"] ?? row["corporationID"]))));
+            var ownerId = Positive(StoredJson.Integer(row["ownerID"], Positive(StoredJson.Integer(row["ownerCorpID"] ?? row["corporationID"]))));
             var position = row["position"] as JsonObject;
-            var name = Text(row["itemName"] ?? row["name"]);
+            var name = StoredJson.Text(row["itemName"] ?? row["name"]);
             rows.Add(new PyPackedRow(descriptor, [
                 new PyInt(groupId),
                 new PyInt(typeId),
@@ -680,11 +675,11 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
                 !long.TryParse(key, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out var structureId) ||
                 !IsPersistentlyDeployedStructure(structure, structureId) ||
-                Integer(structure["typeID"]) != 35840 ||
-                Integer((structure["serviceStates"] as JsonObject)?["16"]) != 1)
+                StoredJson.Integer(structure["typeID"]) != 35840 ||
+                StoredJson.Integer((structure["serviceStates"] as JsonObject)?["16"]) != 1)
                 continue;
 
-            var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
+            var ownerCorporationId = Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
             if (ownerCorporationId <= 0 ||
                 !ProfileSettingAllows(
                     structure,
@@ -695,19 +690,19 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
                     35))
                 continue;
 
-            var solarSystemId = Positive(Integer(structure["solarSystemID"]));
+            var solarSystemId = Positive(StoredJson.Integer(structure["solarSystemID"]));
             if (solarSystemId <= 0 ||
                 (cynoJammedAsync is not null && await cynoJammedAsync(solarSystemId, call.Cancellation)))
                 continue;
 
-            var ownerId = Positive(Integer(structure["ownerID"], ownerCorporationId));
-            var stateId = Integer(structure["state"]);
-            var name = Text(structure["itemName"] ?? structure["name"]);
+            var ownerId = Positive(StoredJson.Integer(structure["ownerID"], ownerCorporationId));
+            var stateId = StoredJson.Integer(structure["state"]);
+            var name = StoredJson.Text(structure["itemName"] ?? structure["name"]);
             if (name.Length == 0)
                 name = $"Structure {structureId}";
             rows.Add((structureId, new PyList([
                 new PyInt(structureId),
-                new PyInt(Positive(Integer(structure["typeID"]))),
+                new PyInt(Positive(StoredJson.Integer(structure["typeID"]))),
                 new PyInt(ownerId),
                 new PyInt(solarSystemId),
                 new PyInt(stateId),
@@ -732,10 +727,10 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
                 !long.TryParse(key, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out var structureId) ||
                 !IsPersistentlyDeployedStructure(structure, structureId) ||
-                Integer(structure["typeID"]) != 35840 ||
-                Integer((structure["serviceStates"] as JsonObject)?["16"]) != 1)
+                StoredJson.Integer(structure["typeID"]) != 35840 ||
+                StoredJson.Integer((structure["serviceStates"] as JsonObject)?["16"]) != 1)
                 continue;
-            var solarSystemId = Positive(Integer(structure["solarSystemID"]));
+            var solarSystemId = Positive(StoredJson.Integer(structure["solarSystemID"]));
             if (solarSystemId <= 0)
                 continue;
             if (cynoJammedAsync is not null)
@@ -794,8 +789,8 @@ public async ValueTask<bool> IsValidWarHQAsync(
                 (requestedStructureId.HasValue && requestedStructureId.Value != structureId) ||
                 !IsPersistentlyDeployedStructure(structure, structureId))
                 continue;
-            var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["ownerID"]));
-            var ownerAllianceId = Positive(Integer(structure["allianceID"]));
+            var ownerCorporationId = Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["ownerID"]));
+            var ownerAllianceId = Positive(StoredJson.Integer(structure["allianceID"]));
             if (readWarHeadquarters is null && ownerCorporationId != ownerId && ownerAllianceId != ownerId)
                 continue;
             structures.Add((structureId, structure));
@@ -805,13 +800,13 @@ public async ValueTask<bool> IsValidWarHQAsync(
             return [];
 
         var typeRows = await sde.ReadAsync(
-            "types", structures.Select(entry => (long)Positive(Integer(entry.Row["typeID"]))).Distinct(), cancellationToken);
+            "types", structures.Select(entry => (long)Positive(StoredJson.Integer(entry.Row["typeID"]))).Distinct(), cancellationToken);
         var types = typeRows.ToDictionary(row => row.Key);
         var groupRows = await sde.ReadAsync("groups", typeRows.Select(row => (long)SdeInteger(row, "groupID"))
             .Where(id => id > 0).Distinct(), cancellationToken);
         var groups = groupRows.ToDictionary(row => row.Key);
         var systemRows = await sde.ReadAsync(
-            "mapSolarSystems", structures.Select(entry => (long)Positive(Integer(entry.Row["solarSystemID"]))).Distinct(), cancellationToken);
+            "mapSolarSystems", structures.Select(entry => (long)Positive(StoredJson.Integer(entry.Row["solarSystemID"]))).Distinct(), cancellationToken);
         var systems = systemRows.ToDictionary(row => row.Key);
 
         var headquartersWars = requestedStructureId is null
@@ -820,8 +815,8 @@ public async ValueTask<bool> IsValidWarHQAsync(
         var valid = new List<(long Id, PyValue Payload)>();
         foreach (var (structureId, structure) in structures)
         {
-            var typeId = Positive(Integer(structure["typeID"]));
-            var solarSystemId = Positive(Integer(structure["solarSystemID"]));
+            var typeId = Positive(StoredJson.Integer(structure["typeID"]));
+            var solarSystemId = Positive(StoredJson.Integer(structure["solarSystemID"]));
             if (!types.TryGetValue(typeId, out var type)) continue;
             var groupId = SdeInteger(type, "groupID");
             // The published SDE puts category on groups; citadels, engineering complexes and refineries are dockable.
@@ -833,12 +828,12 @@ public async ValueTask<bool> IsValidWarHQAsync(
                 (system.Doc.TryGetProperty("securityStatus", out _) ? SdeDouble(system, "securityStatus") : SdeDouble(system, "security")) < 0.45)
                 continue;
 
-            var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["ownerID"]));
-            var ownerIdForPayload = Positive(Integer(structure["ownerID"], ownerCorporationId));
-            var itemName = Text(structure["itemName"] ?? structure["name"]);
+            var ownerCorporationId = Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["ownerID"]));
+            var ownerIdForPayload = Positive(StoredJson.Integer(structure["ownerID"], ownerCorporationId));
+            var itemName = StoredJson.Text(structure["itemName"] ?? structure["name"]);
             if (itemName.Length == 0)
                 itemName = $"Structure {structureId}";
-            var upkeepState = Positive(Integer(structure["upkeepState"], 1));
+            var upkeepState = Positive(StoredJson.Integer(structure["upkeepState"], 1));
             var inSpace = structure["inSpace"] is JsonValue inSpaceValue &&
                 inSpaceValue.TryGetValue<bool>(out var isInSpace) && !isInSpace
                     ? new PyInt(0)
@@ -885,7 +880,7 @@ public async ValueTask<bool> IsValidWarHQAsync(
         var key = structureId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (state[key] is not JsonObject structure ||
             !IsPersistentlyDeployedStructure(structure, structureId) ||
-            Positive(Integer(structure["ownerCorpID"] ?? structure["ownerID"])) != corporationId)
+            Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["ownerID"])) != corporationId)
             return false;
 
         var text = call.Arg(1) switch
@@ -921,9 +916,9 @@ public async ValueTask<bool> IsValidWarHQAsync(
                 long.TryParse(key, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out var structureId) &&
                 IsPersistentlyDeployedStructure(structure, structureId) &&
-                Integer(structure["solarSystemID"]) == solarSystemId &&
-                (Integer((structure["serviceStates"] as JsonObject)?["1"],
-                    HasBuiltInDocking(Integer(structure["typeID"]), Integer(structure["unanchoring"])) ? ServiceState.Online : 0) == ServiceState.Online))
+                StoredJson.Integer(structure["solarSystemID"]) == solarSystemId &&
+                (StoredJson.Integer((structure["serviceStates"] as JsonObject)?["1"],
+                    HasBuiltInDocking(StoredJson.Integer(structure["typeID"]), StoredJson.Integer(structure["unanchoring"])) ? ServiceState.Online : 0) == ServiceState.Online))
                 ids.Add(structureId);
         }
 
@@ -964,7 +959,7 @@ public async ValueTask<bool> IsValidWarHQAsync(
             if (structures[id.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonObject row) continue;
             var context = await ReadStructureSettingsContextAsync(characterId, id, token, row, shared);
             if (context is { } access && HasService(access, StructureServiceIds.Market, null,
-                HasStandardHullServices(Integer(row["typeID"]))))
+                HasStandardHullServices(StoredJson.Integer(row["typeID"]))))
                 visible.Add(id);
         }
         return visible;
@@ -982,7 +977,7 @@ public async ValueTask<bool> IsValidWarHQAsync(
             .Select(profile => profile["settingsBySettingID"]).OfType<JsonObject>()
             .SelectMany(settings => settings.Select(pair => pair.Value).OfType<JsonArray>())
             .SelectMany(entries => entries.OfType<JsonObject>())
-            .Select(entry => Integer(entry["groupID"])).Where(id => id > 0).Distinct().ToArray();
+            .Select(entry => StoredJson.Integer(entry["groupID"])).Where(id => id > 0).Distinct().ToArray();
         var members = await dockingAccessGroups.ApplicableMembersAsync(
             new Eve.AccessGroups.Affiliation(access.CharacterId, access.Affiliation.Corporation ?? 0, access.Affiliation.Alliance ?? 0),
             groupIds, cancellationToken, includeDeleted: true);
@@ -1018,12 +1013,12 @@ public async ValueTask<bool> IsValidWarHQAsync(
         if (structure is null || !IsPersistentlyDeployedStructure(structure, structureId))
             return null;
 
-        var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
+        var ownerCorporationId = Positive(StoredJson.Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
         if (ownerCorporationId <= 0)
             return null;
-        var ownerAllianceId = Math.Max(0, Integer(structure["allianceID"]));
+        var ownerAllianceId = Math.Max(0, StoredJson.Integer(structure["allianceID"]));
 
-        var profileId = Integer(structure["profileID"]);
+        var profileId = StoredJson.Integer(structure["profileID"]);
         if (profileId < 0)
             return null;
         var profileState = shared?.Profiles ?? await readTable("structureProfiles", cancellationToken);
@@ -1033,12 +1028,12 @@ public async ValueTask<bool> IsValidWarHQAsync(
             : profiles.Select(pair => pair.Value)
                 .OfType<JsonObject>()
                 .FirstOrDefault(candidate =>
-                    Integer(candidate["corporationID"]) == ownerCorporationId && Truthy(candidate["isDefault"]));
+                    StoredJson.Integer(candidate["corporationID"]) == ownerCorporationId && Truthy(candidate["isDefault"]));
 
         if (profileId > 0 &&
-            (profile is null || Integer(profile["corporationID"]) != ownerCorporationId))
+            (profile is null || StoredJson.Integer(profile["corporationID"]) != ownerCorporationId))
             return null;
-        if (profile is not null && Integer(profile["corporationID"]) != ownerCorporationId)
+        if (profile is not null && StoredJson.Integer(profile["corporationID"]) != ownerCorporationId)
             return null;
         if (profile is null)
         {
@@ -1083,28 +1078,28 @@ public async ValueTask<bool> IsValidWarHQAsync(
 
     private static bool AllowedMembership(JsonObject member)
     {
-        var membership = Integer(member["membershipType"], 0);
+        var membership = StoredJson.Integer(member["membershipType"], 0);
         return membership is 0 or 1 or 2;
     }
 
     private static PyValue BridgeMapPayload(Bridge bridge)
     {
-        var owner = Integer(bridge.Value["ownerCorpID"]);
+        var owner = StoredJson.Integer(bridge.Value["ownerCorpID"]);
         if (owner <= 0)
-            owner = Integer(bridge.Value["ownerID"]);
-        var name = Text(bridge.Value["itemName"]);
+            owner = StoredJson.Integer(bridge.Value["ownerID"]);
+        var name = StoredJson.Text(bridge.Value["itemName"]);
         if (name.Length == 0)
-            name = Text(bridge.Value["name"]);
+            name = StoredJson.Text(bridge.Value["name"]);
         if (name.Length == 0)
             name = "Ansiblex Jump Bridge";
         return Py.KeyVal(
             ("structureID", new PyInt(bridge.Id)),
             ("itemID", new PyInt(bridge.Id)),
-            ("typeID", new PyInt(Integer(bridge.Value["typeID"]))),
+            ("typeID", new PyInt(StoredJson.Integer(bridge.Value["typeID"]))),
             ("solarSystemID", new PyInt(bridge.SolarSystemId)),
             ("ownerID", owner > 0 ? new PyInt(owner) : PyNone.Instance),
             ("corporationID", owner > 0 ? new PyInt(owner) : PyNone.Instance),
-            ("allianceID", Integer(bridge.Value["allianceID"]) > 0 ? new PyInt(Integer(bridge.Value["allianceID"])) : PyNone.Instance),
+            ("allianceID", StoredJson.Integer(bridge.Value["allianceID"]) > 0 ? new PyInt(StoredJson.Integer(bridge.Value["allianceID"])) : PyNone.Instance),
             ("itemName", new PyStr(name)),
             ("structureName", new PyStr(name)),
             ("destinationSolarsystemID", bridge.DestinationSolarSystemId > 0 ? new PyInt(bridge.DestinationSolarSystemId) : PyNone.Instance));
@@ -1112,17 +1107,17 @@ public async ValueTask<bool> IsValidWarHQAsync(
 
     private static PyValue NearbyBridgePayload(Bridge bridge, long currentSystem)
     {
-        var owner = Integer(bridge.Value["ownerCorpID"]);
+        var owner = StoredJson.Integer(bridge.Value["ownerCorpID"]);
         if (owner <= 0)
-            owner = Integer(bridge.Value["ownerID"]);
-        var name = Text(bridge.Value["itemName"]);
+            owner = StoredJson.Integer(bridge.Value["ownerID"]);
+        var name = StoredJson.Text(bridge.Value["itemName"]);
         if (name.Length == 0)
-            name = Text(bridge.Value["name"]);
+            name = StoredJson.Text(bridge.Value["name"]);
         if (name.Length == 0)
             name = "Ansiblex Jump Bridge";
         return Py.KeyVal(
             ("structureID", new PyInt(bridge.Id)),
-            ("typeID", new PyInt(Integer(bridge.Value["typeID"]))),
+            ("typeID", new PyInt(StoredJson.Integer(bridge.Value["typeID"]))),
             ("solarSystemID", new PyInt(bridge.SolarSystemId)),
             ("ownerID", owner > 0 ? new PyInt(owner) : PyNone.Instance),
             ("structureName", new PyStr(name)),
@@ -1134,11 +1129,6 @@ public async ValueTask<bool> IsValidWarHQAsync(
         new PyTuple([new PyList([]), new PyList([]), new PyList([])]);
 
     private static long Positive(long value) => value > 0 ? value : 0;
-    private static long Integer(JsonNode? value, long fallback = 0) =>
-        long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : fallback;
-    private static string Text(JsonNode? value) =>
-        value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : "";
     private static bool Truthy(JsonNode? value)
     {
         if (value is null)

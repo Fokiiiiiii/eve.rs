@@ -151,7 +151,7 @@ public sealed class CorporationProjectGatewayTests
                 w.Message(5, Time(rig.NowUnixMs + 3_600_000));
                 w.Message(6, config);
                 w.Message(8, Write(r => r.Uint(2, 10)));
-                if (broadcast) w.Message(9, Write(b => b.Message(1, EncodeTypeId(system))));
+                if (broadcast) w.Message(9, Write(b => b.Message(1, ProtoWriter.Identifier(system))));
                 w.Message(10, Write(r => r.Message(1, Money(1_000_000m))));
                 w.Message(11, Write(c =>
                 {
@@ -170,8 +170,8 @@ public sealed class CorporationProjectGatewayTests
             const int otherSystem = 30000143;
             var response = await Request("GetAllBroadcasted", character, Write(w =>
             {
-                w.Message(1, EncodeTypeId(system));
-                w.Message(1, EncodeTypeId(otherSystem));
+                w.Message(1, ProtoWriter.Identifier(system));
+                w.Message(1, ProtoWriter.Identifier(otherSystem));
             }));
             var bySystem = Messages(response, 1).ToDictionary(group => VarintOf(Field(group, 1), 1),
                 group => Messages(group, 2).Select(IdentifierOf).ToArray());
@@ -207,7 +207,7 @@ public sealed class CorporationProjectGatewayTests
         Assert.Equal(balance + 2_000_000m, await wallet.AccountBalanceAsync(new(corporation)));
         Assert.Equal(unlisted, Assert.Single(await Managed()));
         var corporationList = await Request("GetAllActiveForCorporation", viewer,
-            Write(w => w.Message(1, EncodeTypeId(corporation))));
+            Write(w => w.Message(1, ProtoWriter.Identifier(corporation))));
         Assert.Equal(unlisted, IdentifierOf(Assert.Single(Messages(corporationList, 1))));
         Assert.Empty(await Broadcast(viewer));
         var closed = await Request("GetForManager", issuer, Project(listed));
@@ -292,8 +292,8 @@ public sealed class CorporationProjectGatewayTests
             w.Uint(3, 10);
             w.Message(4, Write(config => config.Message(2, Write(delivery => delivery.Message(1, Write(filter =>
             {
-                filter.Message(1, EncodeTypeId(34));
-                filter.Message(3, EncodeTypeId(office));
+                filter.Message(1, ProtoWriter.Identifier(34));
+                filter.Message(3, ProtoWriter.Identifier(office));
             }))))));
             w.Uint(6, 1);
         }));
@@ -334,7 +334,7 @@ public sealed class CorporationProjectGatewayTests
         var config = Write(w => w.Message(25, Write(m =>
         {
             m.Message(1, Write(s => s.Bool(1, true)));
-            m.Message(2, Write(s => s.Message(2, Write(set => set.Message(3, Write(ore => ore.Message(2, EncodeTypeId(462))))))));
+            m.Message(2, Write(s => s.Message(2, Write(set => set.Message(3, Write(ore => ore.Message(2, ProtoWriter.Identifier(462))))))));
         })));
         var request = Write(w =>
         {
@@ -378,8 +378,8 @@ public sealed class CorporationProjectGatewayTests
         }
         var delivery = Write(w => w.Message(2, Write(m => m.Message(1, Write(item =>
         {
-            item.Message(1, EncodeTypeId(34));
-            item.Message(3, EncodeTypeId(123));
+            item.Message(1, ProtoWriter.Identifier(34));
+            item.Message(3, ProtoWriter.Identifier(123));
         })))));
         var order = draft with { Configuration = delivery };
         Assert.Equal(2, ProjectContribution.Validate(delivery));
@@ -389,7 +389,7 @@ public sealed class CorporationProjectGatewayTests
         {
             job.Message(2, Write(owner => owner.Bool(2, true)));
             job.Message(3, any);
-            job.Message(4, Write(item => item.Message(2, EncodeTypeId(34))));
+            job.Message(4, Write(item => item.Message(2, ProtoWriter.Identifier(34))));
         })))));
         var jobDraft = draft with { Configuration = production };
         Assert.Equal(14, ProjectContribution.Validate(production));

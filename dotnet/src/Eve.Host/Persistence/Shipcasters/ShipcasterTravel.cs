@@ -52,12 +52,12 @@ internal sealed class ShipcasterTravel(
 
     public async ValueTask<PyValue> TravelAsync(ServiceCall call)
     {
-        var launcherId = PositiveId(call.Arg(0));
+        var launcherId = WireRead.PositiveOrNull(call.Arg(0));
         if (launcherId is null)
-            throw Notify(call.Method == "CmdJumpThroughShipcaster" ? RegularFailure : StarterFailure);
+            throw MachoErrors.Notice(call.Method == "CmdJumpThroughShipcaster" ? RegularFailure : StarterFailure);
 
         var request = call.Method == "CmdJumpThroughShipcaster"
-            ? new AcceptedJump(call.Method, launcherId.Value, PositiveSystem(call.Arg(1)), PositiveId(call.Arg(2)), 0, PyNone.Instance)
+            ? new AcceptedJump(call.Method, launcherId.Value, PositiveSystem(call.Arg(1)), WireRead.PositiveOrNull(call.Arg(2)), 0, PyNone.Instance)
             : new AcceptedJump(call.Method, launcherId.Value, null, null, 0, PyNone.Instance);
         var state = _sessionJumps.GetValue(call.Session, static _ => new SessionJumpState());
         await state.Gate.WaitAsync(call.Cancellation).ConfigureAwait(false);
@@ -72,7 +72,7 @@ internal sealed class ShipcasterTravel(
                             (accepted.DestinationSystemId == request.DestinationSystemId &&
                              accepted.DestinationLandingPadId == request.DestinationLandingPadId)))
                         return accepted.Result;
-                    throw Notify("Another shipcaster jump is still pending.");
+                    throw MachoErrors.Notice("Another shipcaster jump is still pending.");
                 }
 
                 state.Accepted = null;
@@ -92,30 +92,30 @@ internal sealed class ShipcasterTravel(
     {
         if (request.DestinationSystemId is not { } destinationSystemId ||
             request.DestinationLandingPadId is not { } destinationPadId)
-            throw Notify(RegularFailure);
+            throw MachoErrors.Notice(RegularFailure);
         var pilot = PilotOf(call, RegularFailure);
         var network = await store.TravelNetworkStateAsync(
             request.LauncherId, Py.FileTimeFromUnixMs(now()), call.Cancellation).ConfigureAwait(false);
         var launcher = network?.Launcher;
         if (launcher is null || launcher.IsStarter || launcher.SolarSystemId != pilot.SystemId)
-            throw Notify(RegularFailure);
+            throw MachoErrors.Notice(RegularFailure);
         await EnsureWithinInteractionRangeAsync(call, launcher.ItemId, RegularFailure).ConfigureAwait(false);
 
         var target = network?.ActiveTarget;
         if (target is null || target.SolarSystemId != destinationSystemId || target.LandingPadId != destinationPadId)
-            throw Notify(RegularFailure);
+            throw MachoErrors.Notice(RegularFailure);
         var pad = network?.LandingPad;
         if (pad is null || !pad.IsBuilt || pad.IsDisrupted || pad.LinkTimestamp is null ||
             pad.SolarSystemId != target.SolarSystemId || pad.FactionId != target.FactionId ||
             !FwFactions.IsWarfareFaction(target.FactionId))
-            throw Notify(RegularFailure);
+            throw MachoErrors.Notice(RegularFailure);
 
         var warFaction = await warFactionOf(pilot.CharacterId, call.Cancellation).ConfigureAwait(false);
         if (!FwFactions.IsWarfareFaction(warFaction) || warFaction != target.FactionId ||
             (launcher.FactionId != warFaction && !launcher.ExtraLinkedFactionIds.Contains((int)warFaction)))
-            throw Notify(RegularFailure);
+            throw MachoErrors.Notice(RegularFailure);
 
-        var result = await (space ?? throw Notify(RegularFailure)).StructureJumpAsync(
+        var result = await (space ?? throw MachoErrors.Notice(RegularFailure)).StructureJumpAsync(
             call.Session, launcher.ItemId, target.SolarSystemId, target.LandingPadId, call.BoundObjectId, call.Cancellation,
             shipcaster: true);
         state.Accepted = request with
@@ -136,21 +136,21 @@ internal sealed class ShipcasterTravel(
         var launcher = network?.Launcher;
         if (launcher is not { IsStarter: true, DestinationSolarSystemId: { } destinationSystemId,
                 DestinationLandingPadId: { } destinationPadId } || launcher.SolarSystemId != pilot.SystemId)
-            throw Notify(StarterFailure);
+            throw MachoErrors.Notice(StarterFailure);
         await EnsureWithinInteractionRangeAsync(call, launcher.ItemId, StarterFailure).ConfigureAwait(false);
         var pad = network?.LandingPad;
         if (pad is null || !pad.IsBuilt || pad.IsDisrupted || pad.SolarSystemId != destinationSystemId ||
             systems.Get(destinationSystemId) is null)
-            throw Notify(StarterFailure);
+            throw MachoErrors.Notice(StarterFailure);
 
         var claimId = Guid.NewGuid();
         if (!await store.ClaimStarterJumpAsync(pilot.CharacterId, launcher.ItemId, destinationSystemId,
                 destinationPadId, now(), claimId, call.Cancellation).ConfigureAwait(false))
-            throw Notify(StarterFailure);
+            throw MachoErrors.Notice(StarterFailure);
 
         try
         {
-            var result = await (space ?? throw Notify(StarterFailure)).StructureJumpAsync(
+            var result = await (space ?? throw MachoErrors.Notice(StarterFailure)).StructureJumpAsync(
                 call.Session, launcher.ItemId, destinationSystemId, destinationPadId, call.BoundObjectId,
                 call.Cancellation, complete: (connection, transaction, token) =>
                     store.CompleteStarterJumpAsync(connection, transaction, pilot.CharacterId, claimId, now(), token),
@@ -173,10 +173,10 @@ internal sealed class ShipcasterTravel(
 
     private async ValueTask EnsureWithinInteractionRangeAsync(ServiceCall call, long launcherId, string failure)
     {
-        var distance = await (space ?? throw Notify(failure))
+        var distance = await (space ?? throw MachoErrors.Notice(failure))
             .SurfaceDistanceToItemAsync(call.Session, launcherId, call.Cancellation).ConfigureAwait(false);
         if (distance is null || !double.IsFinite(distance.Value) || distance.Value > InteractionRangeMeters + 1)
-            throw Notify(failure);
+            throw MachoErrors.Notice(failure);
     }
 
     private (long CharacterId, int SystemId) PilotOf(ServiceCall call, string failure)
@@ -184,16 +184,9 @@ internal sealed class ShipcasterTravel(
         if (space is null || call.Session.CharacterId is not { } characterId || characterId <= 0 ||
             space.ShipIdOf(call.Session) is null || !space.IsInSpace(call.Session) ||
             space.SolarSystemOf(call.Session) is not { } systemId || systems.Get(systemId) is null)
-            throw Notify(failure);
+            throw MachoErrors.Notice(failure);
         return (characterId, systemId);
     }
-
-    private static long? PositiveId(PyValue value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => null,
-    };
 
     private static int? PositiveSystem(PyValue value) => value switch
     {
@@ -201,7 +194,4 @@ internal sealed class ShipcasterTravel(
         PyLong integer when integer.Value is > 0 and <= int.MaxValue => (int)integer.Value,
         _ => null,
     };
-
-    private static MachoWrappedException Notify(string text) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
 }

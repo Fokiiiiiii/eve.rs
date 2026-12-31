@@ -440,7 +440,7 @@ public sealed partial class SpaceSessions
         }
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDriveJumping, cancellationToken))
         {
-            throw Notify("You cannot jump at this time.");
+            throw MachoErrors.Notice("You cannot jump at this time.");
         }
         var policy = await MovementPolicyAsync(pilot, PolicyAction.GateJump, cancellationToken);
         if (!policy.Allowed)
@@ -506,9 +506,9 @@ public sealed partial class SpaceSessions
                     session.SendNotification("OnWormholeJumpCancel", "clientID");
                     return PyNone.Instance;
                 case WormholeJumpRejection.Polarized:
-                    throw Notify("You are polarized to this wormhole: you cannot go into it from this side yet.");
+                    throw MachoErrors.Notice("You are polarized to this wormhole: you cannot go into it from this side yet.");
                 case WormholeJumpRejection.ShipTooMassive:
-                    throw Notify("Your ship is too large for this wormhole.");
+                    throw MachoErrors.Notice("Your ship is too large for this wormhole.");
                 case WormholeJumpRejection.UnknownEnd:
                 case WormholeJumpRejection.WrongSystem:
                     throw JumpRefused("STARGATE_NOT_FOUND");

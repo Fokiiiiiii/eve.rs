@@ -1,3 +1,4 @@
+using Eve.Services.Ships;
 using System.Runtime.CompilerServices;
 using Eve.Content;
 using Eve.Marshal;
@@ -39,8 +40,7 @@ public sealed class AbyssalNotificationAdapter(CharacterSessions sessions)
         {
             Eve.Services.Ships.ShipNotifications.SendItemChange(session,
                 new Eve.Ships.ItemChanged(change.After, change.Before.LocationId, change.Before.Flag, change.Before.Quantity),
-                item => new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                    item.Singleton ? -1 : item.Quantity, change.GroupId, change.CategoryId));
+                item => ItemRows.Of(item, change.GroupId, change.CategoryId));
         }
         catch { ReleaseDelivery(session, key); throw; }
         return true;

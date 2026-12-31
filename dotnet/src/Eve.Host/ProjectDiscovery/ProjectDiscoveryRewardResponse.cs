@@ -11,7 +11,7 @@ internal static class ProjectDiscoveryRewardResponse
         bool finishedTutorial, int tutorialLevel)
     {
         var root = JsonNode.Parse(response.GetRawText()) as JsonObject ?? throw new InvalidDataException("Invalid classification response.");
-        var rank = RankFor(totalXp);
+        var rank = ScientificReplayProvider.RankFor(totalXp);
         root["XP_Reward"] = xp;
         root["ISK_Reward"] = 0;
         root["AK_Reward"] = analysisKredits;
@@ -50,13 +50,5 @@ internal static class ProjectDiscoveryRewardResponse
             root["loot_crates"] = 0; root["tier_reward"] = false; root["gotBonusXP"] = bonusXp > 0; root["bonusSamplesAfterClassification"] = remaining;
         }
         return JsonSerializer.SerializeToElement(root);
-    }
-
-    private static long RankFor(long experience)
-    {
-        var rank = Math.Max(1L, (long)Math.Floor((1 + Math.Sqrt(1 + Math.Max(0, experience) / 12.5)) / 2));
-        while (rank < long.MaxValue && (50d * rank * (rank + 1)) <= experience) rank++;
-        while (rank > 1 && (50d * (rank - 1) * rank) > experience) rank--;
-        return rank;
     }
 }

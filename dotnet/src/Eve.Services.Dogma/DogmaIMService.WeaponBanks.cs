@@ -21,7 +21,7 @@ public sealed partial class DogmaIMService
     {
         if (BoundContextOf(call) is null || call.Session.CharacterId is not { } character
             || await ReadSnapshotAsync(call.Session, call.Cancellation) is not { } snapshot
-            || IdOf(call.Arg(0)) is { } ship && ship != snapshot.Ship.Id
+            || WireRead.Integer(call.Arg(0)) is { } ship && ship != snapshot.Ship.Id
             || call.Session.GetInt("shipid") != snapshot.Ship.Id)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         return snapshot;
@@ -79,8 +79,8 @@ public sealed partial class DogmaIMService
     public async ValueTask<PyValue> LinkWeapons(ServiceCall call)
     {
         var snapshot = await WeaponBankShipAsync(call);
-        var master = IdOf(call.Arg(1)) ?? 0;
-        var source = IdOf(call.Arg(2)) ?? 0;
+        var master = WireRead.Integer(call.Arg(1)) ?? 0;
+        var source = WireRead.Integer(call.Arg(2)) ?? 0;
         var banks = snapshot.WeaponBanks;
         var targetMaster = MasterOf(banks, master);
         if (targetMaster == 0) targetMaster = master;
@@ -139,10 +139,10 @@ public sealed partial class DogmaIMService
     {
         var snapshot = await WeaponBankShipAsync(call);
         var banks = snapshot.WeaponBanks;
-        var target = MasterOf(banks, IdOf(call.Arg(1)) ?? 0);
-        if (target == 0) target = IdOf(call.Arg(1)) ?? 0;
-        var source = MasterOf(banks, IdOf(call.Arg(2)) ?? 0);
-        if (source == 0) source = IdOf(call.Arg(2)) ?? 0;
+        var target = MasterOf(banks, WireRead.Integer(call.Arg(1)) ?? 0);
+        if (target == 0) target = WireRead.Integer(call.Arg(1)) ?? 0;
+        var source = MasterOf(banks, WireRead.Integer(call.Arg(2)) ?? 0);
+        if (source == 0) source = WireRead.Integer(call.Arg(2)) ?? 0;
         if (target == source || !banks.TryGetValue(source, out var sourceSlaves))
             return WeaponBanksWire(banks);
         long[] members = [target, .. (banks.TryGetValue(target, out var targetSlaves) ? targetSlaves : []), source, .. sourceSlaves];
@@ -162,10 +162,10 @@ public sealed partial class DogmaIMService
     {
         var snapshot = await WeaponBankShipAsync(call);
         var banks = snapshot.WeaponBanks;
-        var target = MasterOf(banks, IdOf(call.Arg(1)) ?? 0);
-        if (target == 0) target = IdOf(call.Arg(1)) ?? 0;
-        var source = MasterOf(banks, IdOf(call.Arg(2)) ?? 0);
-        if (source == 0) source = IdOf(call.Arg(2)) ?? 0;
+        var target = MasterOf(banks, WireRead.Integer(call.Arg(1)) ?? 0);
+        if (target == 0) target = WireRead.Integer(call.Arg(1)) ?? 0;
+        var source = MasterOf(banks, WireRead.Integer(call.Arg(2)) ?? 0);
+        if (source == 0) source = WireRead.Integer(call.Arg(2)) ?? 0;
         if (target == source || !banks.TryGetValue(source, out var sourceSlaves) || sourceSlaves.Count == 0)
             return WeaponBanksWire(banks);
         var peeled = sourceSlaves[0];
@@ -183,7 +183,7 @@ public sealed partial class DogmaIMService
     public async ValueTask<PyValue> UnlinkModule(ServiceCall call)
     {
         var snapshot = await WeaponBankShipAsync(call);
-        var requested = IdOf(call.Arg(1)) ?? 0;
+        var requested = WireRead.Integer(call.Arg(1)) ?? 0;
         var master = MasterOf(snapshot.WeaponBanks, requested);
         if (master == 0 || !snapshot.WeaponBanks.TryGetValue(master, out var slaves) || slaves.Count == 0)
             return new PyLong(0);
@@ -218,7 +218,7 @@ public sealed partial class DogmaIMService
     public async ValueTask<PyValue> DestroyWeaponBank(ServiceCall call)
     {
         var snapshot = await WeaponBankShipAsync(call);
-        var master = MasterOf(snapshot.WeaponBanks, IdOf(call.Arg(1)) ?? 0);
+        var master = MasterOf(snapshot.WeaponBanks, WireRead.Integer(call.Arg(1)) ?? 0);
         if (master != 0)
         {
             await UpdateWeaponBanksAsync(call, snapshot, state => ReplaceBank(state, master, []));

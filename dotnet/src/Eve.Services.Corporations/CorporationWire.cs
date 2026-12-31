@@ -172,7 +172,7 @@ public static PyValue MemberTrackingCRowset(IEnumerable<PyValue[]> rows) =>
           Positive("killID"),Positive("solarSystemID"),Positive("victimCharacterID"),Positive("victimCorporationID"),
           Positive("victimAllianceID"),Positive("victimFactionID"),Positive("victimShipTypeID"),Positive("finalCharacterID"),
           Positive("finalCorporationID"),Positive("finalAllianceID"),Positive("finalFactionID"),Positive("finalShipTypeID"),
-          Positive("finalWeaponTypeID"),new PyWString(KillmailText(Value("killBlob"))),new PyLong(KillmailFiletime(Value("killTime"))),
+          Positive("finalWeaponTypeID"),new PyWString(WireRead.Text(Value("killBlob"))),new PyLong(KillmailFiletime(Value("killTime"))),
           new PyInt(KillmailDamage.WirePoints(KillmailReal(Value("victimDamageTaken")))),Py.Number(KillmailReal(Value("finalSecurityStatus"))),
           new PyInt(KillmailDamage.WirePoints(KillmailReal(Value("finalDamageDone")))),Positive("moonID"),Positive("warID"),
           Money("iskLost"),Money("bountyClaimed"),Integer("loyaltyPoints"),Money("iskDestroyed"),Positive("killRightSupplied")
@@ -199,15 +199,9 @@ public static PyValue MemberTrackingCRowset(IEnumerable<PyValue[]> rows) =>
       _ => 0
   };
 
-  private static string KillmailText(PyValue value) => value switch
-  {
-      var text when Eve.Macho.JsSemantics.StringValue(text) is not null => Eve.Macho.JsSemantics.StringValue(text)!,
-      _ => ""
-  };
-
   private static long KillmailFiletime(PyValue value)
   {
-      var text = KillmailText(value);
+      var text = WireRead.Text(value);
       var number = KillmailLong(value);
       if (number > 0)
           return number > 100_000_000_000_000L ? number : Py.FileTimeFromUnixMs(number);
@@ -419,8 +413,8 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
                 ("inEffect",new PyInt(action.InEffect ? 1 : 0)),
                 ("expires",new PyLong(action.Expires)),
                 ("actedUpon",new PyInt(action.TimeActedUpon.HasValue ? 1 : 0)),
-                ("timeActedUpon",Filetime(action.TimeActedUpon)),
-                ("timeRescended",Filetime(action.TimeRescinded)))) )]);
+                ("timeActedUpon",Py.LongOrNone(action.TimeActedUpon)),
+                ("timeRescended",Py.LongOrNone(action.TimeRescinded)))) )]);
     }
 
     [Eve.Services.Method("ActivateSanctionedAction")]
@@ -518,8 +512,6 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
         return Py.List(new PyInt(vote.VoteCaseId),new PyInt(optionId),text,Optional(parameter),Optional(parameter1),
             Optional(parameter2),new PyReal((double)weight));
     }
-
-    private static PyValue Filetime(long? value) => value is { } time ? new PyLong(time) : PyNone.Instance;
 
     private static (int Count,long? Parameter,long? Parameter1,long? Parameter2) VoteOptions(int voteType,PyValue options)
     {

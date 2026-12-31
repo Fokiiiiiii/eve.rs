@@ -1,3 +1,4 @@
+using Eve.Services.Ships;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Characters;
@@ -16,7 +17,7 @@ public sealed partial class SkillHandlerService
     [Method("InjectSkillIntoBrain")]
     public async ValueTask<PyValue> InjectSkillIntoBrain(ServiceCall call)
     {
-        var itemIds = ItemsOf(call.Arg(0)).Take(MaximumSkillOperationEntries + 1)
+        var itemIds = WireRead.Items(call.Arg(0)).Take(MaximumSkillOperationEntries + 1)
             .Select(IdOf).OfType<long>().ToArray();
         if (itemIds.Length > MaximumSkillOperationEntries)
             throw MachoErrors.ThrowUserError("SkillBulkLimitExceeded");
@@ -113,7 +114,7 @@ public sealed partial class SkillHandlerService
 
     private static void TellInjectedSkillBookChange(ClientSession session, Item before, Item after, int groupId)
     {
-        var row = new ItemRow(after.Id, after.TypeId, after.OwnerId, after.LocationId, after.Flag, after.Quantity, groupId, SkillCatalog.SkillCategoryId);
+        var row = ItemRows.Of(after, groupId, SkillCatalog.SkillCategoryId);
         var changes = new List<KeyValuePair<PyValue, PyValue>>();
         if (after.LocationId != before.LocationId)
             changes.Add(new(new PyInt(3), InventoryWire.Id(before.LocationId)));
@@ -324,8 +325,7 @@ public sealed partial class SkillHandlerService
                 await items.DeleteAsync(connection, transaction, itemId, token);
             else
                 await items.SetQuantityAsync(connection, transaction, itemId, item.Quantity - quantity, token);
-            var before = new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                item.Singleton ? -1 : item.Quantity, type.GroupId, type.CategoryId);
+            var before = ItemRows.Of(item, type);
 
             var after = item.Singleton || quantity == item.Quantity
                 ? before with { LocationId = 6 }
@@ -499,9 +499,7 @@ public sealed partial class SkillHandlerService
         await announcer.AnnounceSkillsChangedAsync(call.Session, character, updated.Before, updated.Changed);
         var extractorBefore = updated.ExtractorBefore;
         var extractorAfter = updated.ExtractorAfter ?? extractorBefore with { LocationId = 6, Flag = 0, Quantity = 1 };
-        var extractorAfterRow = new ItemRow(extractorAfter.Id, extractorAfter.TypeId, extractorAfter.OwnerId,
-            extractorAfter.LocationId, extractorAfter.Flag, extractorAfter.Singleton ? -1 : extractorAfter.Quantity,
-            extractorType.GroupId, extractorType.CategoryId);
+        var extractorAfterRow = ItemRows.Of(extractorAfter, extractorType);
         var extractorDifferences = updated.ExtractorAfter is not null
             ? new PyDict([new(new PyInt(9), InventoryWire.Id(extractorBefore.Quantity))])
             : new PyDict([
@@ -598,7 +596,7 @@ public sealed partial class SkillHandlerService
             result = await ((IService)this).CallAsync(new ServiceCall
             {
                 Method = method,
-                Args = nested.Items.Count > 1 && nested.Items[1] is PyTuple or PyList ? ItemsOf(nested.Items[1]) : [],
+                Args = nested.Items.Count > 1 && nested.Items[1] is PyTuple or PyList ? WireRead.Items(nested.Items[1]) : [],
                 Kwargs = nested.Items.Count > 2 ? nested.Items[2] : None,
                 Session = call.Session,
                 CallId = call.CallId,
@@ -607,13 +605,6 @@ public sealed partial class SkillHandlerService
         }
         return Py.Tuple(new PySubStruct(new PySubStream(oid)), result);
     }
-
-    private static IReadOnlyList<PyValue> ItemsOf(PyValue value) => value switch
-    {
-        PyTuple tuple => tuple.Items,
-        PyList list => list.Items,
-        _ => [],
-    };
 
     private static IEnumerable<(long SkillTypeId, long Points)> ExtractionTargetsOf(PyValue value)
     {
@@ -627,7 +618,7 @@ public sealed partial class SkillHandlerService
 
         if (value is PyList or PyTuple)
         {
-            var entries = ItemsOf(value);
+            var entries = WireRead.Items(value);
             if (entries.Count >= 2 && IdOf(entries[0]) is { } skillTypeId && IdOf(entries[^1]) is { } points)
             {
                 yield return (skillTypeId, points);

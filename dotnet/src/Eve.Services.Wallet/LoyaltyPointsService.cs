@@ -42,18 +42,18 @@ public sealed class LoyaltyPointsService(
 
     private async ValueTask<PyValue> ExchangeAsync(ServiceCall call)
     {
-        var characterId = call.Session.CharacterId ?? Positive(call.Session.Get("charid"));
-        var issuer = Positive(call.Arg(0));
-        var amount = Positive(call.Arg(1));
+        var characterId = call.Session.CharacterId ?? WireRead.Positive(call.Session.Get("charid"));
+        var issuer = WireRead.Positive(call.Arg(0));
+        var amount = WireRead.Positive(call.Arg(1));
         var docked = call.Session.GetInt("stationid") > 0 || call.Session.GetInt("structureid") > 0;
         if (!docked || characterId <= 0 || amount <= 0 || issuer <= 0 || issuer == LoyaltyPointStore.ConcordIssuerId ||
             concordExchangeRate is null || await concordExchangeRate(issuer, call.Cancellation) is not { } rate || rate <= 0)
-            throw ExchangeRefusal("This CONCORD loyalty point exchange could not be completed.");
+            throw MachoErrors.Notice("This CONCORD loyalty point exchange could not be completed.");
 
         var cost = decimal.Ceiling(amount / rate);
-        if (cost > long.MaxValue) throw ExchangeRefusal("You do not have enough CONCORD Loyalty Points.");
-        var reference = call.Session.SessionId > 0 && Positive(call.CallId) > 0
-            ? $"lpsvc-exchange:{call.Session.SessionId}:{Positive(call.CallId)}"
+        if (cost > long.MaxValue) throw MachoErrors.Notice("You do not have enough CONCORD Loyalty Points.");
+        var reference = call.Session.SessionId > 0 && WireRead.Positive(call.CallId) > 0
+            ? $"lpsvc-exchange:{call.Session.SessionId}:{WireRead.Positive(call.CallId)}"
             : $"lpsvc-exchange:{Guid.NewGuid():N}";
         try
         {
@@ -61,19 +61,17 @@ public sealed class LoyaltyPointsService(
         }
         catch (InsufficientLoyaltyPointsException)
         {
-            throw ExchangeRefusal("You do not have enough CONCORD Loyalty Points.");
+            throw MachoErrors.Notice("You do not have enough CONCORD Loyalty Points.");
         }
         return PyNone.Instance;
     }
 
-    private static Exception ExchangeRefusal(string message) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
-
     private async ValueTask<PyValue> TransferAsync(ServiceCall call, bool corporationWallet)
     {
-        var characterId = call.Session.CharacterId ?? Positive(call.Session.Get("charid"));
-        var destinationCorporationId = Positive(call.Arg(0));
-        var issuerCorporationId = Positive(call.Arg(1));
-        var amount = Positive(call.Arg(2));
+        var characterId = call.Session.CharacterId ?? WireRead.Positive(call.Session.Get("charid"));
+        var destinationCorporationId = WireRead.Positive(call.Arg(0));
+        var issuerCorporationId = WireRead.Positive(call.Arg(1));
+        var amount = WireRead.Positive(call.Arg(2));
         if (characterId <= 0 || destinationCorporationId <= 0 || issuerCorporationId <= 0 || amount <= 0)
             throw TransferRefusal("INVALID_TRANSFER");
         if (issuerCorporationId == EvermarkIssuerCorporationId)
@@ -102,8 +100,8 @@ public sealed class LoyaltyPointsService(
             throw TransferRefusal("DESTINATION_CORPORATION_INVALID");
 
         var destination = new LoyaltyHolder(LoyaltyHolderKind.Corporation, destinationCorporationId);
-        var reference = call.Session.SessionId > 0 && Positive(call.CallId) > 0
-            ? $"lpsvc-transfer:{call.Session.SessionId}:{Positive(call.CallId)}"
+        var reference = call.Session.SessionId > 0 && WireRead.Positive(call.CallId) > 0
+            ? $"lpsvc-transfer:{call.Session.SessionId}:{WireRead.Positive(call.CallId)}"
             : $"lpsvc-transfer:{Guid.NewGuid():N}";
         try
         {
@@ -137,14 +135,14 @@ public sealed class LoyaltyPointsService(
 
     private async ValueTask<PyValue> CharacterBalancesAsync(ServiceCall call)
     {
-        var characterId = Positive(call.Session.Get("charid"));
+        var characterId = WireRead.Positive(call.Session.Get("charid"));
         var holder = new LoyaltyHolder(LoyaltyHolderKind.Character, characterId);
         return await BalanceRowsAsync(holder, call.Cancellation);
     }
 
     private async ValueTask<PyValue> CorporationBalancesAsync(ServiceCall call)
     {
-        var characterId = call.Session.CharacterId ?? Positive(call.Session.Get("charid"));
+        var characterId = call.Session.CharacterId ?? WireRead.Positive(call.Session.Get("charid"));
         var corporationId = characterId > 0 && corporationOfCharacter is not null
             ? await corporationOfCharacter(characterId, call.Cancellation) ?? 0
             : 0;
@@ -170,13 +168,6 @@ public sealed class LoyaltyPointsService(
             new PyInt(balance.Amount),
         ])));
     }
-
-    private static long Positive(PyValue? value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
 }
 
 public sealed class LoyaltyPointAnnouncer : IDisposable

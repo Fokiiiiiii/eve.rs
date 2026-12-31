@@ -223,9 +223,7 @@ public sealed partial class PlanetMgrService
         foreach (var change in changes)
         {
             var type = dogma.Type(change.After.TypeId);
-            ShipNotifications.SendItemChange(session, change, item => new ItemRow(
-                item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0));
+            ShipNotifications.SendItemChange(session, change, item => ItemRows.Of(item, type));
         }
     }
 

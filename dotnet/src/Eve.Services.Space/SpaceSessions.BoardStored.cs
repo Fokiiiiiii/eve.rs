@@ -123,6 +123,6 @@ public sealed partial class SpaceSessions
 
         return transition is not null && !simulationFailed && activationState is not null
             ? activationState
-            : throw Notify("Unable to board this ship from the maintenance bay.");
+            : throw MachoErrors.Notice("Unable to board this ship from the maintenance bay.");
     }
 }

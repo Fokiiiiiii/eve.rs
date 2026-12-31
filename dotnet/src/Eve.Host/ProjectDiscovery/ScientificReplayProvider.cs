@@ -398,7 +398,7 @@ public sealed class ScientificReplayProvider
     }
     private static (long Actor, long Account) Identity(ClientSession session) => session.CharacterId is > 0 and var actor && session.UserId is > 0 and var account ? (actor, account) : throw new DiscoveryAssignmentException("Authenticated character and account required.");
     private static JsonElement Parse(string value) { using var doc = JsonDocument.Parse(value); return doc.RootElement.Clone(); }
-    private static long RankFor(long experience)
+    internal static long RankFor(long experience)
     {
         var rank = Math.Max(1L, (long)Math.Floor((1 + Math.Sqrt(1 + Math.Max(0, experience) / 12.5)) / 2));
         while (rank < long.MaxValue && (50d * rank * (rank + 1)) <= experience) rank++;

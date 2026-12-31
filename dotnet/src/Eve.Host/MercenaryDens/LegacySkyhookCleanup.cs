@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Eve.Inventory;
@@ -16,7 +17,7 @@ internal sealed class LegacySkyhookCleanup(NpgsqlDataSource source, PgItemStore 
 {
     internal async Task<bool> DestroyAsync(long itemId, JsonObject legacy, long aggressor, CancellationToken token)
     {
-        if (Id(legacy["typeID"]) != SkyhookRules.TypeId || Id(legacy["solarSystemID"]) is not (> 0 and <= int.MaxValue and var systemId))
+        if (StoredJson.Integer(legacy["typeID"]) != SkyhookRules.TypeId || StoredJson.Integer(legacy["solarSystemID"]) is not (> 0 and <= int.MaxValue and var systemId))
             return false;
         var system = (int)systemId;
         await using var connection = await source.OpenConnectionAsync(token);
@@ -27,7 +28,7 @@ internal sealed class LegacySkyhookCleanup(NpgsqlDataSource source, PgItemStore 
         if (placement is not null && (placement.SolarSystemId != system || placement.GroupId != SkyhookRules.GroupId))
             return false;
         var physical = item is not null || structure is { Snapshot.DestroyedMs: 0 };
-        var owner = Id(legacy["corporationID"] ?? legacy["ownerCorpID"]);
+        var owner = StoredJson.Integer(legacy["corporationID"] ?? legacy["ownerCorpID"]);
         if (owner <= 0)
             owner = item?.OwnerId ?? structure?.OwnerCorporationId ?? 0;
         if (owner <= 0 || item is not null && (item.TypeId != SkyhookRules.TypeId ||
@@ -36,7 +37,7 @@ internal sealed class LegacySkyhookCleanup(NpgsqlDataSource source, PgItemStore 
                 structure.SolarSystemId != system || structure.OwnerCorporationId != owner))
             return false;
 
-        var planetId = Id(legacy["planetID"] ?? structure?.Doc["planetID"]);
+        var planetId = StoredJson.Integer(legacy["planetID"] ?? structure?.Doc["planetID"]);
         var planet = (await planetsOf(system, token)).FirstOrDefault(body => body.PlanetId == planetId);
         if (physical && structure is null && placement is null && planet is null)
             return false;
@@ -45,7 +46,7 @@ internal sealed class LegacySkyhookCleanup(NpgsqlDataSource source, PgItemStore 
 
         var raid = legacy["raid"] as JsonObject;
         SkyhookSilo? silo = null;
-        if (raid?["closed"]?.ToString() is not ("true" or "True" or "1") && Id(raid?["siloID"]) is > 0 and var siloId)
+        if (raid?["closed"]?.ToString() is not ("true" or "True" or "1") && StoredJson.Integer(raid?["siloID"]) is > 0 and var siloId)
         {
             var siloItem = await items.LockAndGetAsync(connection, transaction, siloId, token);
             if (siloItem is not null && (siloItem.TypeId != SkyhookSilo.TypeId ||
@@ -54,9 +55,9 @@ internal sealed class LegacySkyhookCleanup(NpgsqlDataSource source, PgItemStore 
             silo = new SkyhookSilo(siloId, 0);
         }
         var hook = new Skyhook(itemId, system, planetId, planet?.TypeId ?? 0, owner,
-            structure?.AllianceId ?? Id(legacy["allianceID"]), position, 0, 0, Id(legacy["workforce"]))
+            structure?.AllianceId ?? StoredJson.Integer(legacy["allianceID"]), position, 0, 0, StoredJson.Integer(legacy["workforce"]))
         {
-            State = checked((int)Id(legacy["state"])),
+            State = checked((int)StoredJson.Integer(legacy["state"])),
             Silo = silo,
         };
         SimPlaceWreck? wreck = null;
@@ -77,7 +78,4 @@ internal sealed class LegacySkyhookCleanup(NpgsqlDataSource source, PgItemStore 
         committed();
         return true;
     }
-
-    private static long Id(JsonNode? value) =>
-        long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : 0;
 }

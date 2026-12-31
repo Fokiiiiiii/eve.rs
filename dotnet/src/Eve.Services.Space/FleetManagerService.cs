@@ -99,7 +99,7 @@ public sealed partial class FleetManagerService(
         var context = await ContextAsync(call);
         if (context is null) return;
         var (fleetId, snapshot, sender) = context.Value;
-        var name = Text(call.Arg(0));
+        var name = WireRead.Text(call.Arg(0));
         var scope = Number(call.Arg(1));
         if (!FleetBroadcasts.Names.Contains(name) || scope is not (1 or 2 or 3)) return;
         if (!_broadcastRateLimiter.TryAccept(fleetId, sender.CharacterId, name, _nowUnixMs())) return;
@@ -114,7 +114,7 @@ public sealed partial class FleetManagerService(
             ? await bubbleRecipients(call.Session, call.Cancellation) : null;
         var notice = new ClientNotification.Prepared("OnFleetBroadcast", "fleetid",
             new PyStr(name), new PyInt((int)scope.Value), new PyLong(sender.CharacterId),
-            new PyLong(senderSystem.Value), WireId(itemId), WireId(typeId));
+            new PyLong(senderSystem.Value), Py.LongOrNone(itemId), Py.LongOrNone(typeId));
         foreach (var member in snapshot.Members)
         {
             if (!FleetBroadcasts.ShouldReceive(member, sender, (int)scope.Value)) continue;
@@ -178,11 +178,11 @@ public sealed partial class FleetManagerService(
             else
                 notice = new("OnFleetMemberChanged", "fleetid",
                     new PyLong(change.CharacterId), new PyLong(fleetId),
-                    NullableLong(change.Old?.WingId), NullableLong(change.Old?.SquadId),
-                    NullableInt(change.Old?.Role), NullableInt(change.Old?.Job),
+                    Py.LongOrNone(change.Old?.WingId), Py.LongOrNone(change.Old?.SquadId),
+                    Py.IntegerOrNone(change.Old?.Role), Py.IntegerOrNone(change.Old?.Job),
                     change.Old is null ? PyNone.Instance : MemberOptOuts(change.Old),
-                    NullableLong(change.New.WingId), NullableLong(change.New.SquadId),
-                    NullableInt(change.New.Role), NullableInt(change.New.Job), MemberOptOuts(change.New),
+                    Py.LongOrNone(change.New.WingId), Py.LongOrNone(change.New.SquadId),
+                    Py.IntegerOrNone(change.New.Role), Py.IntegerOrNone(change.New.Job), MemberOptOuts(change.New),
                     after.Count == 1 ? PyBool.True : PyBool.False);
             foreach (var recipient in recipients)
             {
@@ -204,7 +204,7 @@ public sealed partial class FleetManagerService(
         }
     }
 
-    private static PyValue MemberOptOuts(FleetMemberSnapshot member) => Py.KeyVal([
+    internal static PyValue MemberOptOuts(FleetMemberSnapshot member) => Py.KeyVal([
         ("acceptsFleetWarp", member.AcceptsFleetWarp ? PyBool.True : PyBool.False),
         ("acceptsConduitJumps", member.AcceptsConduitJumps ? PyBool.True : PyBool.False),
         ("acceptsFleetRegroups", member.AcceptsFleetRegroups ? PyBool.True : PyBool.False)
@@ -246,7 +246,7 @@ public sealed partial class FleetManagerService(
         if (PyValue.PythonSetItems(value) is { } setItems)
             return setItems;
         if (value is PyObject { Name: var name, Args: PyTuple { Items.Count: > 0 } args } &&
-            Text(name) is ("set" or "__builtin__.set" or "builtins.set") &&
+            WireRead.Text(name) is ("set" or "__builtin__.set" or "builtins.set") &&
             args.Items[0] is PyList objectItems)
             return objectItems;
         if (value is PyObjectEx
@@ -262,7 +262,7 @@ public sealed partial class FleetManagerService(
     private static void SetWatchlist(ClientSession session, string key, IReadOnlyList<long> ids) =>
         session.Set(key, new PyList(ids.Select(id => (PyValue)new PyLong(id)).ToArray()));
 
-    private static void ClearSession(ClientSession session)
+    internal static void ClearSession(ClientSession session)
     {
         session.Change(
             ("fleetid", PyNone.Instance),
@@ -276,11 +276,6 @@ public sealed partial class FleetManagerService(
     private static long? SystemId(ClientSession session) =>
         session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid");
 
-    private static PyValue WireId(long? id) => id is { } value ? new PyLong(value) : PyNone.Instance;
-
-    private static PyValue NullableLong(long? value) => value is { } id ? new PyLong(id) : PyNone.Instance;
-    private static PyValue NullableInt(int? value) => value is { } number ? new PyInt(number) : PyNone.Instance;
-
     private static long? Number(PyValue? value) => value switch
     {
         PyInt number => number.Value,
@@ -289,11 +284,5 @@ public sealed partial class FleetManagerService(
         PyStr text when long.TryParse(text.Value, out var parsed) => parsed,
         PyWString text when long.TryParse(text.Value, out var parsed) => parsed,
         _ => null
-    };
-
-    private static string Text(PyValue value) => value switch
-    {
-        var text when Eve.Macho.JsSemantics.StringValue(text) is not null => Eve.Macho.JsSemantics.StringValue(text)!,
-        _ => ""
     };
 }

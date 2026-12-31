@@ -23,7 +23,7 @@ public sealed partial class ShipService
             PyList list => list.Items,
             _ => [],
         };
-        var onBehalfOf = IdOf(call.Arg(1));
+        var onBehalfOf = WireRead.Integer(call.Arg(1));
         var response = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var request in requests)
         {
@@ -33,12 +33,12 @@ public sealed partial class ShipService
                 PyList list => list.Items,
                 _ => [request],
             };
-            if (parts.Count == 0 || IdOf(parts[0]) is not { } itemId || itemId <= 0)
+            if (parts.Count == 0 || WireRead.Integer(parts[0]) is not { } itemId || itemId <= 0)
             {
                 continue;
             }
 
-            var quantity = parts.Count > 1 && IdOf(parts[1]) is { } requestedQuantity
+            var quantity = parts.Count > 1 && WireRead.Integer(parts[1]) is { } requestedQuantity
                 ? Math.Max(1, requestedQuantity)
                 : 1;
             var values = new List<PyValue>();

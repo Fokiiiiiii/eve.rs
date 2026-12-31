@@ -119,13 +119,13 @@ public sealed class StructureAnchorAuthority
         var characterId = session.CharacterId ?? 0;
         if (characterId <= 0)
         {
-            throw Notice("Select a character before deploying a structure.");
+            throw MachoErrors.Notice("Select a character before deploying a structure.");
         }
         var systemId = _solarSystemOf?.Invoke(session) ?? (int)(session.GetInt("solarsystemid") ?? session.GetInt("solarsystemid2") ?? 0);
         var shipId = _shipIdOf?.Invoke(session) ?? session.GetInt("shipid") ?? 0;
         if (systemId <= 0 || shipId <= 0)
         {
-            throw Notice("You must be in space to deploy a structure.");
+            throw MachoErrors.Notice("You must be in space to deploy a structure.");
         }
         if (_isWarping(session))
         {
@@ -142,11 +142,11 @@ public sealed class StructureAnchorAuthority
         var hour = request.ReinforceHour ?? StructureTimes.DefaultReinforceHour;
         if (weekday != StructureTimes.NoReinforceWeekday && (weekday < 0 || weekday > 6))
         {
-            throw Notice("Invalid reinforcement day.");
+            throw MachoErrors.Notice("Invalid reinforcement day.");
         }
         if (hour < 0 || hour > 23)
         {
-            throw Notice("Invalid reinforcement hour.");
+            throw MachoErrors.Notice("Invalid reinforcement hour.");
         }
 
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
@@ -162,7 +162,7 @@ public sealed class StructureAnchorAuthority
         if (!_rules.IsAnchorable(item.TypeId) || type is null ||
             structureCategoryId is not { } categoryId || type.CategoryId != categoryId)
         {
-            throw Notice("That structure type is not supported by the current deployment service.");
+            throw MachoErrors.Notice("That structure type is not supported by the current deployment service.");
         }
         var rules = _rules.RulesOf(item.TypeId, systemId);
         if (_rules.IsAnchorRestricted(item.TypeId, systemId, type.GroupId, type.CategoryId))
@@ -181,12 +181,12 @@ public sealed class StructureAnchorAuthority
         var ship = await _shipPosition(session, shipId, cancellationToken);
         if (ship is not { } shipAt || shipAt.SolarSystemId != systemId)
         {
-            throw Notice("You must be in space to deploy a structure.");
+            throw MachoErrors.Notice("You must be in space to deploy a structure.");
         }
         var (x, y, z) = Place(shipAt, request.X, request.Z);
         if (Distance(x, y, z, shipAt.X, shipAt.Y, shipAt.Z) > MaximumDistanceFromShipM)
         {
-            throw Notice("That structure is too far away to deploy.");
+            throw MachoErrors.Notice("That structure is too far away to deploy.");
         }
         await using (var placementLock = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1, $2)", connection, transaction))
         {
@@ -210,7 +210,7 @@ public sealed class StructureAnchorAuthority
         var anchoringMs = await ResolveSovereigntyAnchoringMsAsync(rules, item.TypeId, systemId, allianceId, cancellationToken);
         if (anchoringMs != rules.AnchoringMs && _anchorWithDuration is null)
         {
-            throw Notice("The sovereignty anchoring delay is unavailable.");
+            throw MachoErrors.Notice("The sovereignty anchoring delay is unavailable.");
         }
         long structureId = item.Id;
         Item after;
@@ -234,7 +234,7 @@ public sealed class StructureAnchorAuthority
             : await _anchorWithDuration(connection, transaction, structure, anchoringMs, cancellationToken);
         if (transition is null)
         {
-            throw Notice("That inventory item ID is already in use by a live structure.");
+            throw MachoErrors.Notice("That inventory item ID is already in use by a live structure.");
         }
         if (_moonProfiles is not null)
             await _moonProfiles.SeedAsync(connection, transaction, structure, cancellationToken);
@@ -254,7 +254,7 @@ public sealed class StructureAnchorAuthority
         var ceo = session.Get("isCEO") is PyBool { Value: true };
         if (!ceo && (roles & (StationManagerRole | DirectorRole)) == 0)
         {
-            throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", new PyStr("Insufficient roles")));
+            throw MachoErrors.CorporationAccessDenied();
         }
     }
 
@@ -365,7 +365,7 @@ public sealed class StructureAnchorAuthority
         var created = corporationId > 0 ? await _corporationCreatedMs(connection, transaction, corporationId, cancellationToken) : null;
         if (created is not { } createdMs || _scheduler.Now - createdMs < MinimumCorporationAgeMs)
         {
-            throw Notice("Your corporation must be at least seven days old to anchor a structure.");
+            throw MachoErrors.Notice("Your corporation must be at least seven days old to anchor a structure.");
         }
     }
 
@@ -378,13 +378,13 @@ public sealed class StructureAnchorAuthority
 
     private async ValueTask<long> ResolveProfileIdAsync(long corporationId, long? requestedProfileId, CancellationToken cancellationToken)
     {
-        var readProfiles = _profiles ?? throw Notice("Structure profile data is unavailable.");
+        var readProfiles = _profiles ?? throw MachoErrors.Notice("Structure profile data is unavailable.");
         var profiles = await readProfiles(corporationId, cancellationToken).ConfigureAwait(false);
         if (requestedProfileId is > 0 &&
             profiles.FirstOrDefault(profile => profile.ProfileId == requestedProfileId.Value) is { } requested)
             return requested.ProfileId;
         return profiles.FirstOrDefault(profile => profile.ProfileId > 0 && profile.IsDefault)?.ProfileId
-            ?? throw Notice("The corporation has no usable default structure profile.");
+            ?? throw MachoErrors.Notice("The corporation has no usable default structure profile.");
     }
 
     private int ValidateJumpBridgeDestination(int sourceId, SecurityBand sourceBand, PyValue config)
@@ -404,14 +404,14 @@ public sealed class StructureAnchorAuthority
             _ => 0,
         };
         if (destination is <= 0 or > int.MaxValue || destination == sourceId)
-            throw Notice("Select a different solar system for the jump bridge.");
+            throw MachoErrors.Notice("Select a different solar system for the jump bridge.");
 
         var destinationId = (int)destination;
         if (sourceBand != SecurityBand.NullSec || _systems?.Get(sourceId) is not { FactionId: 0 } ||
             _systems.Get(destinationId) is not { FactionId: 0 } ||
             _rules.RulesOf(StructureStore.AnsiblexJumpBridgeTypeId, destinationId).Band != SecurityBand.NullSec ||
             !StructureJumpBridgeTravel.IsWithinRange(_systems.LightYearsBetween(sourceId, destinationId)))
-            throw Notice("The jump bridge destination must be in claimable null security space within five light years.");
+            throw MachoErrors.Notice("The jump bridge destination must be in claimable null security space within five light years.");
 
         return destinationId;
     }
@@ -421,7 +421,7 @@ public sealed class StructureAnchorAuthority
     {
         if (rules.Band != SecurityBand.NullSec || rules.Size == StructureSize.Flex)
             return rules.AnchoringMs;
-        var readSov = _sov ?? throw Notice("Sovereignty data is unavailable for this system.");
+        var readSov = _sov ?? throw MachoErrors.Notice("Sovereignty data is unavailable for this system.");
         var (snapshot, developmentIndices) = await readSov(cancellationToken).ConfigureAwait(false);
         var claimAllianceId = snapshot.ClaimsBySolarSystemId.TryGetValue(systemId, out var claim)
             ? claim.AllianceId
@@ -432,7 +432,7 @@ public sealed class StructureAnchorAuthority
         if (ownerAllianceId is > 0 && ownerAllianceId != allianceId && rules.Size == StructureSize.Medium)
         {
             if (development is null)
-                throw Notice("Sovereignty development indices are unavailable for this system.");
+                throw MachoErrors.Notice("Sovereignty development indices are unavailable for this system.");
 
             if (ActivityDefenseMultiplier(development) > 4.0)
                 throw MachoErrors.ThrowUserError("CantDeployBlocked", ("typeID", new PyInt(typeId)));
@@ -440,7 +440,7 @@ public sealed class StructureAnchorAuthority
         if (hub is { HubId: > 0, AllianceId: > 0 } && hub.AllianceId != allianceId)
         {
             if (development is null)
-                throw Notice("Sovereignty development indices are unavailable for this system.");
+                throw MachoErrors.Notice("Sovereignty development indices are unavailable for this system.");
             return checked(rules.AnchoringMs + StrategicIndexLevel(development.ClaimedFor) * StructureTimes.Day);
         }
         return rules.AnchoringMs;
@@ -491,12 +491,5 @@ public sealed class StructureAnchorAuthority
         _ => 0,
     };
 
-    private ItemRow RowOf(Item item)
-    {
-        var type = _dogma.Type(item.TypeId);
-        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
-    }
-
-    /// <summary>The refusal the client shows: a named notice.</summary>
-    private static Exception Notice(string message) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
+    private ItemRow RowOf(Item item) => ItemRows.Of(item, _dogma);
 }

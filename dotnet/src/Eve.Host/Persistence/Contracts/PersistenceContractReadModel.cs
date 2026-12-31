@@ -37,10 +37,10 @@ public sealed class PersistenceContractReadModel : IContractReadModel
     {
         ArgumentNullException.ThrowIfNull(source);
         _source = source;
-        _structureSchema = structureSchema is null ? null : $"\"{ValidateSchema(structureSchema)}\"";
-        _schema = $"\"{ValidateSchema(schema)}\"";
-        _sdeSchema = $"\"{ValidateSchema(sdeSchema)}\"";
-        _inventorySchema = $"\"{ValidateSchema(inventorySchema)}\"";
+        _structureSchema = structureSchema is null ? null : $"\"{SkinLicenseActivationIntents.Schema(structureSchema)}\"";
+        _schema = $"\"{SkinLicenseActivationIntents.Schema(schema)}\"";
+        _sdeSchema = $"\"{SkinLicenseActivationIntents.Schema(sdeSchema)}\"";
+        _inventorySchema = $"\"{SkinLicenseActivationIntents.Schema(inventorySchema)}\"";
     }
 
     public static IReadOnlyList<Eve.Data.Migration> MigrationSet() =>
@@ -197,7 +197,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         NpgsqlDataSource source,
         string schema = DefaultSchema,
         CancellationToken cancellationToken = default) =>
-        Eve.Data.Migrations.ApplyAsync(source, ValidateSchema(schema), MigrationSet(), cancellationToken);
+        Eve.Data.Migrations.ApplyAsync(source, SkinLicenseActivationIntents.Schema(schema), MigrationSet(), cancellationToken);
 
     public async ValueTask<ContractDetailRead?> GetContractAsync(long contractId, CancellationToken cancellationToken)
     {
@@ -1164,8 +1164,4 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                 Bids = bidsByContract.GetValueOrDefault(contract.ContractId, []),
             }).ToArray());
     }
-
-    private static string ValidateSchema(string schema) => Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$")
-        ? schema
-        : throw new ArgumentException("not a usable schema name", nameof(schema));
 }

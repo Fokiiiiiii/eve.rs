@@ -128,25 +128,25 @@ public sealed class AnalysisBeaconDirector
         var system = (int)(session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid") ?? 0);
         if (system <= 0 || !_space.IsInSpace(session))
         {
-            throw Refuse("A CRAB is dropped from a ship in space.");
+            throw MachoErrors.Notice("A CRAB is dropped from a ship in space.");
         }
         if (item.OwnerId != character || item.LocationId != shipId || item.Flag != CharacterShips.CargoFlag)
         {
-            throw Refuse("That item is not in your ship's cargo hold.");
+            throw MachoErrors.Notice("That item is not in your ship's cargo hold.");
         }
         if (await _ships.MissingSkillAsync(character, type.Attributes, cancellationToken) is { } missing)
         {
             await _statics.EnsureTypesAsync([missing.SkillTypeId], cancellationToken);
-            throw Refuse($"{type.Name} deployment requires {_statics.Type(missing.SkillTypeId)?.Name ?? "a skill"} {missing.Level}.");
+            throw MachoErrors.Notice($"{type.Name} deployment requires {_statics.Type(missing.SkillTypeId)?.Name ?? "a skill"} {missing.Level}.");
         }
         if (_space.SecurityOfSystem(system) is not { } security || security >= AnalysisBeaconRules.SecurityCutoff)
         {
-            throw Refuse("A CRAB can only be deployed in low or null security space.");
+            throw MachoErrors.Notice("A CRAB can only be deployed in low or null security space.");
         }
         var radius = type.Attributes.GetValueOrDefault(RadiusAttribute);
         if (radius <= 0)
         {
-            throw Refuse("That CRAB has no size in the static data.");
+            throw MachoErrors.Notice("That CRAB has no size in the static data.");
         }
         if (await _space.DropPointAsync(session, AnalysisBeaconRules.DeployDistanceMeters, cancellationToken) is not { } point)
         {
@@ -155,11 +155,11 @@ public sealed class AnalysisBeaconDirector
         var position = new[] { point.X, point.Y, point.Z };
         if (await _space.HasAsteroidWithinDistanceAsync(system, position, 10_000_000, cancellationToken))
         {
-            throw Refuse("A CRAB cannot be deployed within 10,000 km of an asteroid.");
+            throw MachoErrors.Notice("A CRAB cannot be deployed within 10,000 km of an asteroid.");
         }
         var now = _nowUnixMs();
         var dropped = await _ships.DropDisruptorAsync(character, shipId, itemId, system, cancellationToken)
-            ?? throw Refuse("That item is no longer in your ship's cargo hold.");
+            ?? throw MachoErrors.Notice("That item is no longer in your ship's cargo hold.");
         var (beacon, changes) = dropped;
         foreach (var change in changes)
         {
@@ -705,13 +705,7 @@ public sealed class AnalysisBeaconDirector
     /// <summary>A Unix time in milliseconds as a FILETIME (100 ns ticks since 1601); 0 is kept as 0 (none).</summary>
     public static long FiletimeOf(long unixMs) => unixMs <= 0 ? 0 : unixMs * 10_000 + FiletimeEpochTicks;
 
-    private ItemRow RowOf(Item item)
-    {
-        var type = _statics.Type(item.TypeId);
-        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
-    }
-
-    private static MachoWrappedException Refuse(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
+    private ItemRow RowOf(Item item) => ItemRows.Of(item, _statics);
 
     private static MachoWrappedException Unavailable() => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
 }

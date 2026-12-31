@@ -22,7 +22,7 @@ public sealed partial class DogmaIMService
         {
             foreach (var (key, value) in settings.Entries)
             {
-                if (IdOf(key) is not { } rawAttribute || rawAttribute < 0 || rawAttribute > int.MaxValue
+                if (WireRead.Integer(key) is not { } rawAttribute || rawAttribute < 0 || rawAttribute > int.MaxValue
                     || !validAttributes.Contains((int)rawAttribute) || BoolOf(value) is not { } enabled)
                     continue;
                 changes[(int)rawAttribute] = enabled;

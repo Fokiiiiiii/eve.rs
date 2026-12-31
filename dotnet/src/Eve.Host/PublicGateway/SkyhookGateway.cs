@@ -156,20 +156,12 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
                 var entry = new ProtoWriter();
                 entry.Message(1, Id(hook.ItemId));
                 entry.Message(2, Id(hook.PlanetId));
-                entry.Message(3, Timestamp(hook.Silo!.EndMs));
-                entry.Message(4, Timestamp(hook.Silo.StartMs));
+                entry.Message(3, ProtoWriter.Timestamp(hook.Silo!.EndMs));
+                entry.Message(4, ProtoWriter.Timestamp(hook.Silo.StartMs));
                 writer.Message(1, entry.ToArray());
             }
         }
         return Task.FromResult<(uint, byte[])>((200, writer.ToArray()));
-    }
-
-    private static byte[] Timestamp(long ms)
-    {
-        var time = new ProtoWriter();
-        time.Uint(1, (ulong)(ms / 1000));
-        time.Uint(2, (ulong)(ms % 1000) * 1_000_000);
-        return time.ToArray();
     }
 
     internal static void WriteWindow(ProtoWriter writer, SkyhookSilo? silo, long at, bool active)
@@ -181,8 +173,8 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
         }
         var window = new ProtoWriter();
         window.Uint(1, active && silo.Open(at) ? 1UL : 0);
-        window.Message(2, Timestamp(silo.StartMs));
-        window.Message(3, Timestamp(silo.EndMs));
+        window.Message(2, ProtoWriter.Timestamp(silo.StartMs));
+        window.Message(3, ProtoWriter.Timestamp(silo.EndMs));
         writer.Message(5, window.ToArray());
     }
 
@@ -194,11 +186,11 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
         {
             if (transition == "Scheduled")
             {
-                notice.Message(2, Timestamp(silo.StartMs));
-                notice.Message(3, Timestamp(silo.EndMs));
+                notice.Message(2, ProtoWriter.Timestamp(silo.StartMs));
+                notice.Message(3, ProtoWriter.Timestamp(silo.EndMs));
             }
             else if (transition == "Started")
-                notice.Message(2, Timestamp(silo.EndMs));
+                notice.Message(2, ProtoWriter.Timestamp(silo.EndMs));
         }
         Send(notices, space, hook.SolarSystemId, $"TheftVulnerabilityWindow{transition}Notice", notice.ToArray());
     }
@@ -233,5 +225,5 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
         return writer.ToArray();
     }
 
-    private static byte[] Id(long value) => SkillPlanWire.EncodeTypeId(value);
+    private static byte[] Id(long value) => ProtoWriter.Identifier(value);
 }

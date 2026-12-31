@@ -37,7 +37,7 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
                         ? PyBool.True : PyBool.False;
             case "GetMyPetitionsEx" or "GetPetitionQueue" or "GetClaimedPetitions":
                 if (call.Method != "GetMyPetitionsEx") GameMasterRoles.Require(call.Session, GameMasterRoles.Petitionee);
-                if (call.Method == "GetPetitionQueue" && Id(call) != 1) throw Error("Unknown support queue.");
+                if (call.Method == "GetPetitionQueue" && Id(call) != 1) throw MachoErrors.Notice("Unknown support queue.");
                 return await ListAsync(call.Method, character, ct);
             case "GetUnreadMessages" or "GetPetitionMessages":
                 return await MessagesAsync(character, call.Method == "GetUnreadMessages" ? null : Id(call), staff, ct);
@@ -46,12 +46,12 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
         if (call.Method is not ("CreatePetition" or "MarkAsRead" or "PetitionerChat" or "PetitioneeChat" or
             "ClosePetition" or "ClaimPetition" or "UnClaimPetition" or "CancelPetition" or "DeletePetition" or
             "AddPetitionRating" or "UpdatePetitionRating")) return null;
-        if (character is not > 0) throw Error("Select a character first.");
+        if (character is not > 0) throw MachoErrors.Notice("Select a character first.");
         try
         {
             if (call.Method == "CreatePetition")
             {
-                if (JsSemantics.ToPositiveInteger(call.Arg(2)) != 1) throw Error("Unknown support category.");
+                if (JsSemantics.ToPositiveInteger(call.Arg(2)) != 1) throw MachoErrors.Notice("Unknown support category.");
                 var subject = Text(call, 0);
                 var body = Text(call, 1);
                 await using var connection = await source.OpenConnectionAsync(ct);
@@ -71,11 +71,11 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
                 var responseTime = Rating(call, 1);
                 var helpfulness = Rating(call, 2);
                 var attitude = Rating(call, 3);
-                var comment = JsSemantics.StringValue(call.Arg(4)) ?? throw Error("Invalid rating comment.");
+                var comment = JsSemantics.StringValue(call.Arg(4)) ?? throw MachoErrors.Notice("Invalid rating comment.");
                 var adding = call.Method == "AddPetitionRating";
                 // A FILETIME is above the safe integers of ToPositiveInteger.
                 long? date = adding ? call.Arg(5) is PyLong { Value: > 0 } at ? (long)at.Value : 0 : null;
-                if (date is 0) throw Error("Invalid rating date.");
+                if (date is 0) throw MachoErrors.Notice("Invalid rating date.");
 
                 await using var connection = await source.OpenConnectionAsync(ct);
                 if (await Sql.ExecuteAsync(connection, null, $"""
@@ -88,7 +88,7 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
                     WHERE id = $1 AND owner_id = $2 AND closed AND NOT deleted
                         AND ($7::bigint IS NOT NULL OR rating_datetime IS NOT NULL)
                     """, ct, id, character, responseTime, helpfulness, attitude, comment, date) == 0)
-                    throw Error("Petition rating unavailable.");
+                    throw MachoErrors.Notice("Petition rating unavailable.");
                 return PyNone.Instance;
             }
             if (call.Method == "MarkAsRead")
@@ -111,7 +111,7 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
                 var change = call.Method == "CancelPetition" ? "closed = true" : "deleted = true";
                 if (await Sql.ExecuteAsync(connection, null,
                     $"UPDATE {_support}.petitions SET {change}, touched_at = now() WHERE id = $1 AND owner_id = $2 AND closed = $3 AND NOT deleted",
-                    ct, id, character, call.Method == "DeletePetition") == 0) throw Error("Petition unavailable.");
+                    ct, id, character, call.Method == "DeletePetition") == 0) throw MachoErrors.Notice("Petition unavailable.");
                 return PyBool.True;
             }
 
@@ -131,14 +131,14 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
                         WHERE id = $1 AND NOT closed AND owner_id <> $2
                           AND (($3 AND assignee IS NULL) OR (NOT $3 AND assignee = $2)) RETURNING owner_id
                         """, ct, id, character, claim);
-                    if (owner is not long player) throw Error("Petition unavailable.");
+                    if (owner is not long player) throw MachoErrors.Notice("Petition unavailable.");
                     Notify(player, "OnAssignPetition", new PyInt(id), claim ? new PyLong(character.Value) : PyNone.Instance);
                     return new PyInt(1);
                 }
                 return PyNone.Instance;
             });
         }
-        catch (ArgumentException error) { throw Error(error.Message); }
+        catch (ArgumentException error) { throw MachoErrors.Notice(error.Message); }
     }
 
     private async Task<PyList> ListAsync(string method, long? character, CancellationToken ct)
@@ -260,14 +260,13 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
     {
         PyInt { Value: >= 0 and <= 100 } value => (int)value.Value,
         PyLong { Value: >= 0 and <= 100 } value => (int)value.Value,
-        _ => throw Error("Invalid rating score."),
+        _ => throw MachoErrors.Notice("Invalid rating score."),
     };
 
     private static PyInt Flag(bool flag) => new(flag ? 1 : 0);
     private static int Id(ServiceCall call) => JsSemantics.ToPositiveInteger(call.Arg(0)) is > 0 and <= int.MaxValue
-        ? (int)JsSemantics.ToPositiveInteger(call.Arg(0)) : throw Error("Invalid ID.");
+        ? (int)JsSemantics.ToPositiveInteger(call.Arg(0)) : throw MachoErrors.Notice("Invalid ID.");
     private static string Text(ServiceCall call, int index) =>
         JsSemantics.StringValue(call.Arg(index)) is { } text && !string.IsNullOrWhiteSpace(text)
-            ? text : throw Error("Text is required.");
-    private static Exception Error(string message) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
+            ? text : throw MachoErrors.Notice("Text is required.");
 }

@@ -14,17 +14,15 @@ public sealed partial class WarRegistryService
     [Method("GMDeactivateDefender")] public ValueTask<PyValue> GMDeactivateDefender(ServiceCall call) => StaffChangeAsync(call);
     [Method("GMExtendAllyContract")] public ValueTask<PyValue> GMExtendAllyContract(ServiceCall call) => StaffChangeAsync(call);
 
-    private static Exception WarError(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
-
     private ValueTask<PyValue> StaffChangeAsync(ServiceCall call)
     {
         GameMasterRoles.Require(call.Session, GameMasterRoles.Gml);
         if (staffAudit is null || call.Session.CharacterId is not > 0 || EntityOf(call.Session) <= 0)
-            throw WarError("War administration unavailable.");
+            throw MachoErrors.Notice("War administration unavailable.");
         var count = call.Method is "GMJoinDefender" or "GMExtendAllyContract" ? 3 : 2;
-        if (call.Args.Count != count || call.Args.Any(a => Integral(a) is not > 0))
-            throw WarError("Invalid war arguments.");
-        var args = call.Args.Select(a => Integral(a)!.Value).ToArray();
+        if (call.Args.Count != count || call.Args.Any(a => WireRead.Integer(a) is not > 0))
+            throw MachoErrors.Notice("Invalid war arguments.");
+        var args = call.Args.Select(a => WireRead.Integer(a)!.Value).ToArray();
         return staffAudit(call, $"warRegistry.{call.Method}", string.Join(" ", args), () => ApplyStaffChangeAsync(call, args));
     }
 
@@ -38,25 +36,25 @@ public sealed partial class WarRegistryService
         await using var connection = await source.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
         var lookup = await relations.GetByIdAsync(warId, connection, tx, ct);
-        if (lookup?.Kind != WarKind) throw WarError("War not found.");
+        if (lookup?.Kind != WarKind) throw MachoErrors.Notice("War not found.");
         var current = await relations.GetAsync(WarKind, lookup.Subject, lookup.Object, connection, tx, ct, forUpdate: true);
-        if (current?.Id != warId) throw WarError("War has changed.");
+        if (current?.Id != warId) throw MachoErrors.Notice("War has changed.");
         var war = WarsInfoMgrService.Record(current, await relations.ToAsync(allyKind, warId, connection, tx, ct));
         var now = Py.FileTimeFromUnixMs(nowMs());
         if (war.TimeFinished <= now || current.UntilMs <= UnixMsFromFileTime(now))
-            throw WarError("War has ended.");
+            throw MachoErrors.Notice("War has ended.");
         var party = entity == war.DeclaredById || entity == war.AgainstId;
         if (call.Method is "GMSetDeclareTime" or "GMSetWarFinishTime")
         {
             if (!party || value < FileTimeEpoch || value > DateTime.MaxValue.ToFileTimeUtc())
-                throw WarError("Invalid war party or time.");
+                throw MachoErrors.Notice("Invalid war party or time.");
             var attrs = JsonNode.Parse(current.AttrsJson)!.AsObject();
             var until = current.UntilMs;
             if (call.Method == "GMSetDeclareTime")
             {
                 var start = checked(value + (war.TimeStarted - war.TimeDeclared));
                 if (start < value || start >= war.TimeFinished || start > DateTime.MaxValue.ToFileTimeUtc())
-                    throw WarError("Invalid war start.");
+                    throw MachoErrors.Notice("Invalid war start.");
                 attrs["timeDeclared"] = value.ToString(CultureInfo.InvariantCulture);
                 attrs["timeStarted"] = start.ToString(CultureInfo.InvariantCulture);
             }
@@ -81,10 +79,10 @@ public sealed partial class WarRegistryService
             if (joining)
             {
                 if (party || entity != allyId || value != war.DeclaredById || existing is not null)
-                    throw WarError("Invalid defender.");
+                    throw MachoErrors.Notice("Invalid defender.");
             }
             else if (existing is null || ally is null || ally.TimeFinished <= now)
-                throw WarError("Ally contract not found.");
+                throw MachoErrors.Notice("Ally contract not found.");
 
             if (call.Method == "GMDeactivateDefender")
             {
@@ -93,16 +91,16 @@ public sealed partial class WarRegistryService
             else
             {
                 var start = joining ? now + 4 * TicksPerHour : ally!.TimeStarted;
-                var finish = joining ? now + 14 * TicksPerDay : ally!.TimeFinished ?? throw WarError("Missing contract end.");
+                var finish = joining ? now + 14 * TicksPerDay : ally!.TimeFinished ?? throw MachoErrors.Notice("Missing contract end.");
                 if (call.Method == "GMActivateDefender") start = Math.Min(start, now);
                 if (call.Method == "GMExtendAllyContract")
                 {
-                    if (args[2] > DateTime.MaxValue.ToFileTimeUtc() - finish) throw WarError("Invalid extension.");
+                    if (args[2] > DateTime.MaxValue.ToFileTimeUtc() - finish) throw MachoErrors.Notice("Invalid extension.");
                     finish += args[2];
                 }
                 finish = Math.Min(finish, war.TimeFinished ?? long.MaxValue);
                 if (finish <= start || (call.Method == "GMExtendAllyContract" && finish <= ally!.TimeFinished))
-                    throw WarError("The contract cannot outlast the war.");
+                    throw MachoErrors.Notice("The contract cannot outlast the war.");
                 var attrs = existing is null ? new JsonObject() : JsonNode.Parse(existing.AttrsJson)!.AsObject();
                 attrs["side"] = "defender";
                 attrs["timeStarted"] = start.ToString(CultureInfo.InvariantCulture);

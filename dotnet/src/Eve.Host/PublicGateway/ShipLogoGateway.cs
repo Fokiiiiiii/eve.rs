@@ -126,7 +126,7 @@ internal sealed class ShipLogoGateway(PgShipLogoStore logos, PgCharacterStore ch
         var family = kind == Corporation ? "corplogo" : "alliancelogo";
         var notice = new ProtoWriter();
         if (!grant)
-            notice.Message(1, SkillPlanWire.EncodeTypeId(actor));
+            notice.Message(1, ProtoWriter.Identifier(actor));
         notice.Message(grant ? 1 : 2, Identifier(character, shipType));
         notices.Publish(Entitlement + "ship." + family + (grant ? ".GrantedNotice" : ".RevokedNotice"),
             notice.ToArray(), character: character);
@@ -138,8 +138,8 @@ internal sealed class ShipLogoGateway(PgShipLogoStore logos, PgCharacterStore ch
     private static byte[] Identifier(long character, int shipType)
     {
         var writer = new ProtoWriter();
-        writer.Message(1, SkillPlanWire.EncodeTypeId(character));
-        writer.Message(2, SkillPlanWire.EncodeTypeId(shipType));
+        writer.Message(1, ProtoWriter.Identifier(character));
+        writer.Message(2, ProtoWriter.Identifier(shipType));
         return writer.ToArray();
     }
 }

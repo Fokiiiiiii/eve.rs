@@ -42,9 +42,6 @@ public sealed partial class SpaceSessions
     private static void TellSelfDestruct(ClientSession session, string message) =>
         session.SendNotification("OnRemoteMessage", "clientID", new PyStr(message), new PyDict([]));
 
-    private static MachoWrappedException SelfDestructError(string message) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
-
     public async Task<bool> IsSelfDestructingAsync(ClientSession session, CancellationToken cancellationToken = default)
     {
         if (TimedActions is not { } scheduler || !_pilots.TryGetValue((ulong)session.SessionId, out var pilot) ||
@@ -59,18 +56,18 @@ public sealed partial class SpaceSessions
             !IsInSpace(session) || session.CharacterId != pilot.CharacterId || requestedShipId != pilot.ShipId ||
             session.GetInt("shipid") != pilot.ShipId || await _ships.LoadAsync(pilot.CharacterId, cancellationToken) is not { } flown ||
             flown.Ship.Id != pilot.ShipId)
-            throw SelfDestructError("The active ship cannot self-destruct here.");
+            throw MachoErrors.Notice("The active ship cannot self-destruct here.");
 
         var key = ShipSelfDestructJobKey(pilot.ShipId);
         var existing = await scheduler.FindAsync(ShipSelfDestructJobKind, key, cancellationToken);
         if (existing is not null)
         {
             if (existing.State != "pending")
-                throw SelfDestructError("The ship self-destruct is already completing.");
+                throw MachoErrors.Notice("The ship self-destruct is already completing.");
             var prior = JsonSerializer.Deserialize<ShipSelfDestructCountdown>(existing.PayloadJson, SelfDestructJson);
             if (prior?.ShipId != pilot.ShipId || prior.CharacterId != pilot.CharacterId ||
                 prior.SolarSystemId != pilot.SolarSystemId || prior.InstanceId != pilot.SimulationScene.InstanceId)
-                throw SelfDestructError("The active ship cannot self-destruct here.");
+                throw MachoErrors.Notice("The active ship cannot self-destruct here.");
             _sim.SetSlimField(pilot.ShipId, SelfDestructTimeField, new SimSlimInt(FileTimeOfUnixMs(prior.ExpiresAtMs)));
             return None;
         }
@@ -87,7 +84,7 @@ public sealed partial class SpaceSessions
             ? JsonSerializer.Deserialize<ShipSelfDestructCountdown>(admitted.PayloadJson, SelfDestructJson)
             : null;
         if (admittedPayload != countdown)
-            throw SelfDestructError("The ship self-destruct could not be started.");
+            throw MachoErrors.Notice("The ship self-destruct could not be started.");
         try
         {
             _sim.SetSlimField(pilot.ShipId, SelfDestructTimeField, new SimSlimInt(FileTimeOfUnixMs(expiresAtMs)));
@@ -107,16 +104,16 @@ public sealed partial class SpaceSessions
         if (TimedActions is not { } scheduler || !_pilots.TryGetValue((ulong)session.SessionId, out var pilot) ||
             !IsInSpace(session) || session.CharacterId != pilot.CharacterId || requestedShipId != pilot.ShipId ||
             session.GetInt("shipid") != pilot.ShipId)
-            throw SelfDestructError("The active ship cannot abort its self-destruct.");
+            throw MachoErrors.Notice("The active ship cannot abort its self-destruct.");
 
         var key = ShipSelfDestructJobKey(pilot.ShipId);
         var job = await scheduler.FindAsync(ShipSelfDestructJobKind, key, cancellationToken);
         if (job is null) return None;
         var countdown = JsonSerializer.Deserialize<ShipSelfDestructCountdown>(job.PayloadJson, SelfDestructJson);
         if (job.State != "pending" || countdown?.CharacterId != pilot.CharacterId)
-            throw SelfDestructError("The ship self-destruct can no longer be aborted.");
+            throw MachoErrors.Notice("The ship self-destruct can no longer be aborted.");
         if (!await scheduler.CancelAsync(ShipSelfDestructJobKind, key, cancellationToken))
-            throw SelfDestructError("The ship self-destruct can no longer be aborted.");
+            throw MachoErrors.Notice("The ship self-destruct can no longer be aborted.");
         _sim.SetSlimField(pilot.ShipId, SelfDestructTimeField, new SimSlimNone());
         TellSelfDestruct(session, "SelfDestructAbortedOther2");
         return None;

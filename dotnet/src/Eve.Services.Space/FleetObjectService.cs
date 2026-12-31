@@ -95,7 +95,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         if (shipTypeId is < 0) shipTypeId = null;
         await store.SetMemberShipTypeAsync(fleetId, characterId, shipTypeId, call.Cancellation);
 
-        var setupName = Text(call.Arg(1));
+        var setupName = WireRead.Text(call.Arg(1));
         if (!string.IsNullOrWhiteSpace(setupName))
         {
             if (loadFleetSetup is null)
@@ -219,7 +219,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     {
         if (call.Arg(0) is not (PyList or PyTuple))
             throw MachoErrors.ThrowUserError("FleetError");
-        var invitees = Sequence(call.Arg(0));
+        var invitees = WireRead.Items(call.Arg(0));
         var inviteeIds = invitees.Select(PositiveIntegerId).ToArray();
         if (inviteeIds.Any(id => id is not > 0))
             throw MachoErrors.ThrowUserError("FleetError");
@@ -378,7 +378,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         if (FleetId(call) is not { } fleetId) return None;
         var characterId = CharacterId(call.Session);
         if (await store.LeaveWithChangesAsync(fleetId, characterId, call.Cancellation) is not { } departure) return None;
-        ClearSession(call.Session);
+        FleetManagerService.ClearSession(call.Session);
         await PublishMemberChangesAsync(call.Session, fleetId, departure.Before, departure.After,
             call.Cancellation, suppressLeaveNotificationForCharacterId: characterId);
         return None;
@@ -513,7 +513,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     {
         if (FleetId(call) is not { } fleetId) return None;
         var wingId = Number(call.Arg(0)) ?? 0;
-        var name = Text(call.Arg(1));
+        var name = WireRead.Text(call.Arg(1));
         if (await store.RenameWingAsync(fleetId, CharacterId(call.Session), wingId, name, call.Cancellation) &&
             await store.SnapshotAsync(fleetId, call.Cancellation) is { } after)
             NotifyFleetMembers(after, call.Session, "OnFleetWingNameChanged", new PyLong(wingId), new PyWString(name));
@@ -525,7 +525,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     {
         if (FleetId(call) is not { } fleetId) return None;
         var squadId = Number(call.Arg(0)) ?? 0;
-        var name = Text(call.Arg(1));
+        var name = WireRead.Text(call.Arg(1));
         if (await store.RenameSquadAsync(fleetId, CharacterId(call.Session), squadId, name, call.Cancellation) &&
             await store.SnapshotAsync(fleetId, call.Cancellation) is { } after)
             NotifyFleetMembers(after, call.Session, "OnFleetSquadNameChanged", new PyLong(squadId), new PyWString(name));
@@ -568,7 +568,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     {
         if (call.Arg(0) is not (PyList or PyTuple))
             throw MachoErrors.ThrowUserError("FleetError");
-        var memberIds = Sequence(call.Arg(0));
+        var memberIds = WireRead.Items(call.Arg(0));
         if (memberIds.Count > FleetStore.MaxMembers)
             throw MachoErrors.ThrowUserError("FleetError");
         var requestedMemberIds = memberIds.Select(Number).ToArray();
@@ -693,13 +693,13 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
             ("wingID", new PyLong(member.WingId)),
             ("skills", new PyList(skillLevels.Select(level => (PyValue)new PyInt(level)).ToArray())),
             ("timestamp", new PyLong(fileTime)),
-            ("stationID", NullableLong(session?.GetInt("stationid"))),
+            ("stationID", Py.LongOrNone(session?.GetInt("stationid"))),
             ("clientID", session is { ClientId: > 0 } ? new PyLong(session.ClientId) : PyNone.Instance),
             ("job", new PyInt(member.Job)),
             ("role", new PyInt(member.Role)),
-            ("shipTypeID", NullableLong(member.ShipTypeId)),
-            ("solarSystemID", NullableLong(solarSystemId)),
-            ("memberOptOuts", MemberOptOutsValue(member)),
+            ("shipTypeID", Py.LongOrNone(member.ShipTypeId)),
+            ("solarSystemID", Py.LongOrNone(solarSystemId)),
+            ("memberOptOuts", FleetManagerService.MemberOptOuts(member)),
             ("charID", new PyLong(member.CharacterId))
         ]);
     }
@@ -737,9 +737,9 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
             };
         return Py.KeyVal([
             ("charID", new PyLong(request.CharacterId)),
-            ("corpID", NullableLong(corporationId)),
-            ("allianceID", NullableLong(allianceId)),
-            ("warFactionID", NullableLong(warFactionId)),
+            ("corpID", Py.LongOrNone(corporationId)),
+            ("allianceID", Py.LongOrNone(allianceId)),
+            ("warFactionID", Py.LongOrNone(warFactionId)),
             ("securityStatus", new PyReal(securityStatus))
         ]);
     }
@@ -771,15 +771,6 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
             ("squadid", member.SquadId > 0 ? new PyLong(member.SquadId) : PyNone.Instance));
     }
 
-    private static void ClearSession(ClientSession session)
-    {
-        session.Change(
-            ("fleetid", PyNone.Instance),
-            ("fleetrole", PyNone.Instance),
-            ("wingid", PyNone.Instance),
-            ("squadid", PyNone.Instance));
-    }
-
     internal static int FleetRole(PyValue value)
     {
         var role = Number(value) ?? FleetStore.Member;
@@ -806,19 +797,6 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         PyStr text when long.TryParse(text.Value, out var parsed) => parsed,
         PyWString text when long.TryParse(text.Value, out var parsed) => parsed,
         _ => null
-    };
-
-    private static string Text(PyValue value) => value switch
-    {
-        var text when Eve.Macho.JsSemantics.StringValue(text) is not null => Eve.Macho.JsSemantics.StringValue(text)!,
-        _ => ""
-    };
-
-    private static IReadOnlyList<PyValue> Sequence(PyValue value) => value switch
-    {
-        PyList list => list.Items,
-        PyTuple tuple => tuple.Items,
-        _ => []
     };
 }
 
@@ -848,7 +826,7 @@ public sealed partial class FleetObjectService
         var member = snapshot.Members.FirstOrDefault(item => item.CharacterId == characterId);
         if (member is null || member.Role != FleetStore.Leader && !FleetStore.HasBossJob(member.Job))
             return None;
-        var setupName = Text(call.Arg(0));
+        var setupName = WireRead.Text(call.Arg(0));
         if (string.IsNullOrWhiteSpace(setupName)) return None;
         if (loadFleetSetup is null)
             throw new InvalidOperationException("Fleet setup loading requires the Host characterSettings callback.");
@@ -964,7 +942,7 @@ public sealed partial class FleetObjectService
             await store.SnapshotAsync(fleetId, call.Cancellation) is not { } snapshot)
             return None;
         var characterId = CharacterId(call.Session);
-        var name = Text(call.Arg(0));
+        var name = WireRead.Text(call.Arg(0));
         var scope = Number(call.Arg(1));
         if (!snapshot.Members.Any(member => member.CharacterId == characterId) ||
             !FleetBroadcasts.Names.Contains(name) || scope is not (1 or 2 or 3) ||
@@ -978,7 +956,7 @@ public sealed partial class FleetObjectService
     {
         var senderId = CharacterId(call.Session);
         var sender = snapshot.Members.FirstOrDefault(member => member.CharacterId == senderId);
-        var name = Text(call.Arg(0));
+        var name = WireRead.Text(call.Arg(0));
         var scope = Number(call.Arg(1));
         if (sender is null || !FleetBroadcasts.Names.Contains(name) || scope is not (1 or 2 or 3)) return;
 
@@ -994,7 +972,7 @@ public sealed partial class FleetObjectService
         var notice = new ClientNotification.Prepared("OnFleetBroadcast", "fleetid",
             new PyStr(name), new PyInt((int)scope.Value), new PyLong(senderId),
             systemId is { } currentSystem ? new PyLong(currentSystem) : PyNone.Instance,
-            WireId(Number(call.Arg(2))), WireId(Number(call.Arg(3))));
+            Py.LongOrNone(Number(call.Arg(2))), Py.LongOrNone(Number(call.Arg(3))));
         foreach (var member in snapshot.Members)
         {
             if (!FleetBroadcasts.ShouldReceive(member, sender, (int)scope.Value)) continue;
@@ -1036,7 +1014,7 @@ public sealed partial class FleetObjectService
     public async ValueTask<PyValue> SetMotdEx(ServiceCall call)
     {
         if (FleetId(call) is not { } fleetId) return None;
-        var motd = Text(call.Arg(0));
+        var motd = WireRead.Text(call.Arg(0));
         if (motd.Length > 4096)
             throw MachoErrors.ThrowUserError("FleetError");
         if (!await store.SetMotdAsync(fleetId, CharacterId(call.Session), motd, call.Cancellation)) return None;
@@ -1106,9 +1084,9 @@ public sealed partial class FleetObjectService
         var notice = new ClientNotification.Prepared("OnFleetMemberChanged", "fleetid",
             new PyLong(newMember.CharacterId), new PyLong(fleetId),
             new PyLong(oldMember.WingId), new PyLong(oldMember.SquadId),
-            new PyInt(oldMember.Role), new PyInt(oldMember.Job), MemberOptOutsValue(oldMember),
+            new PyInt(oldMember.Role), new PyInt(oldMember.Job), FleetManagerService.MemberOptOuts(oldMember),
             new PyLong(newMember.WingId), new PyLong(newMember.SquadId),
-            new PyInt(newMember.Role), new PyInt(newMember.Job), MemberOptOutsValue(newMember),
+            new PyInt(newMember.Role), new PyInt(newMember.Job), FleetManagerService.MemberOptOuts(newMember),
             after.Members.Count == 1 ? PyBool.True : PyBool.False);
         foreach (var recipient in recipients)
             recipient.SendNotification(notice);
@@ -1118,12 +1096,6 @@ public sealed partial class FleetObjectService
         ("isFreeMove", snapshot.IsFreeMove ? PyBool.True : PyBool.False),
         ("isRegistered", snapshot.IsRegistered ? PyBool.True : PyBool.False),
         ("autoJoinSquadID", snapshot.AutoJoinSquadId is { } squadId ? new PyLong(squadId) : PyNone.Instance)
-    ]);
-
-    private static PyValue MemberOptOutsValue(FleetMemberSnapshot member) => Py.KeyVal([
-        ("acceptsFleetWarp", member.AcceptsFleetWarp ? PyBool.True : PyBool.False),
-        ("acceptsConduitJumps", member.AcceptsConduitJumps ? PyBool.True : PyBool.False),
-        ("acceptsFleetRegroups", member.AcceptsFleetRegroups ? PyBool.True : PyBool.False)
     ]);
 
     private static bool? BooleanValue(PyValue value) => value switch
@@ -1142,8 +1114,6 @@ public sealed partial class FleetObjectService
             if (Eve.Macho.JsSemantics.StringValue(key) == name) return fieldValue;
         return null;
     }
-
-    private static PyValue WireId(long? id) => id is { } value ? new PyLong(value) : PyNone.Instance;
 
     private async Task<IReadOnlyDictionary<long, IReadOnlyList<int>>> ReadMemberSkillsAsync(
         IReadOnlyList<long> ids, CancellationToken cancellationToken)
@@ -1202,7 +1172,7 @@ public sealed partial class FleetObjectService
         foreach (var change in changes)
         {
             if (LiveSession(change.CharacterId) is not { } session) continue;
-            if (change.New is null) ClearSession(session);
+            if (change.New is null) FleetManagerService.ClearSession(session);
             else if (change.Old is null) SetSession(session, fleetId, change.New);
         }
 
@@ -1224,11 +1194,11 @@ public sealed partial class FleetObjectService
             else
                 notice = new("OnFleetMemberChanged", "fleetid",
                     new PyLong(change.CharacterId), new PyLong(fleetId),
-                    NullableLong(change.Old?.WingId), NullableLong(change.Old?.SquadId),
-                    NullableInt(change.Old?.Role), NullableInt(change.Old?.Job),
-                    change.Old is null ? PyNone.Instance : MemberOptOutsValue(change.Old),
-                    NullableLong(change.New.WingId), NullableLong(change.New.SquadId),
-                    NullableInt(change.New.Role), NullableInt(change.New.Job), MemberOptOutsValue(change.New),
+                    Py.LongOrNone(change.Old?.WingId), Py.LongOrNone(change.Old?.SquadId),
+                    Py.IntegerOrNone(change.Old?.Role), Py.IntegerOrNone(change.Old?.Job),
+                    change.Old is null ? PyNone.Instance : FleetManagerService.MemberOptOuts(change.Old),
+                    Py.LongOrNone(change.New.WingId), Py.LongOrNone(change.New.SquadId),
+                    Py.IntegerOrNone(change.New.Role), Py.IntegerOrNone(change.New.Job), FleetManagerService.MemberOptOuts(change.New),
                     after.Count == 1 ? PyBool.True : PyBool.False);
             foreach (var recipient in recipients)
             {
@@ -1276,7 +1246,4 @@ public sealed partial class FleetObjectService
         if (bossId is { } id && sessionForCharacter?.Invoke(id) is { } session && CharacterId(session) == id)
             session.SendNotification("OnJoinRequestUpdate", "fleetid", JoinRequestsValue(requests));
     }
-
-    private static PyValue NullableLong(long? value) => value is { } id ? new PyLong(id) : PyNone.Instance;
-    private static PyValue NullableInt(int? value) => value is { } number ? new PyInt(number) : PyNone.Instance;
 }

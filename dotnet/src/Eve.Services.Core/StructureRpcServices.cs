@@ -165,7 +165,7 @@ public sealed class StructureRpcService : IService
                     await anchor(call, new StructureAnchorRequest(
                         PositiveId(call.Arg(0)), Number(call.Arg(1)), Number(call.Arg(2)), Number(call.Arg(3)),
                         OptionalPositiveId(call.Arg(4)), Text(call.Arg(5)), Text(call.Arg(6)),
-                        OptionalInteger(call.Arg(7)), OptionalInteger(call.Arg(8)), call.Arg(9))).ConfigureAwait(false);
+                        WireRead.Integer(call.Arg(7)), WireRead.Integer(call.Arg(8)), call.Arg(9))).ConfigureAwait(false);
                 return PyNone.Instance;
             case ("structureDeployment", "Unanchor"):
                 if (_callbacks.UnanchorAsync is { } unanchor)
@@ -325,13 +325,6 @@ public sealed class StructureRpcService : IService
 
     private static long? OptionalPositiveId(PyValue? value) => PositiveId(value) is var id && id > 0 ? id : null;
 
-    private static long? OptionalInteger(PyValue? value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
-
     private static int Integer(PyValue? value, int fallback) => value switch
     {
         PyInt number when number.Value is >= int.MinValue and <= int.MaxValue => (int)number.Value,
@@ -377,19 +370,12 @@ public sealed class StructureRpcService : IService
 
     private static void RequireStationManager(ServiceCall call)
     {
-        var role = IntegerValue(call.Session.Get("corprole")) ??
-            IntegerValue(call.Session.Get("corpRole")) ??
-            IntegerValue(call.Session.Get("rolesAtAll")) ?? 0;
+        var role = WireRead.Integer(call.Session.Get("corprole")) ??
+            WireRead.Integer(call.Session.Get("corpRole")) ??
+            WireRead.Integer(call.Session.Get("rolesAtAll")) ?? 0;
         if ((role & StationManagerRole) != StationManagerRole)
-            throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", new PyStr("Insufficient roles")));
+            throw MachoErrors.CorporationAccessDenied();
     }
-
-    private static long? IntegerValue(PyValue? value) => value switch
-    {
-        PyInt integer => integer.Value,
-        PyLong integer => integer.Value,
-        _ => null,
-    };
 
     private static void throwNotify(string message) =>
         throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));

@@ -69,13 +69,6 @@ public sealed partial class DogmaIMService(
 
     private static PyValue None => PyNone.Instance;
 
-    private static long? IdOf(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
-
     /// <summary>A flag the client passes as a boolean, or None for "as usual".</summary>
     private static bool Flag(PyValue? value, bool fallback) => value switch
     {
@@ -110,14 +103,14 @@ public sealed partial class DogmaIMService(
         var parameters = bindArguments.Count > 0 ? bindArguments[0] : call.Arg(0);
         // the place the client is in: the station it is docked at, or, when it is in space, the solar system
         var place = call.Session.DockedLocationId ?? (space is not null ? call.Session.GetInt("solarsystemid") : null);
-        if (IdOf(parameters) is not > 0 || place is not > 0)
+        if (WireRead.Integer(parameters) is not > 0 || place is not > 0)
         {
             return None;
         }
-        var location = IdOf(parameters)!.Value;
+        var location = WireRead.Integer(parameters)!.Value;
         // Docked Upwell clients still route their Dogma moniker through the enclosing solar system.
         if (place != location && call.Session.GetInt("structureid") == place
-            && bindArguments.Count > 1 && IdOf(bindArguments[1]) == 5 && call.Session.GetInt("solarsystemid") == location)
+            && bindArguments.Count > 1 && WireRead.Integer(bindArguments[1]) == 5 && call.Session.GetInt("solarsystemid") == location)
             location = place.Value;
         else if (place != location)
         {
@@ -126,7 +119,7 @@ public sealed partial class DogmaIMService(
             // for other binds and for docked sessions.
             if (call.Session.DockedLocationId is not null || space is null
                 || call.Arg(0) is not PyTuple { Items.Count: > 1 } bindParameters
-                || IdOf(bindParameters.Items[1]) != 5
+                || WireRead.Integer(bindParameters.Items[1]) != 5
                 || call.Arg(1) is not PyTuple { Items.Count: > 0 } prime
                 || JsSemantics.StringValue(prime.Items[0]) != "GetAllInfo")
                 return None;
@@ -222,7 +215,7 @@ public sealed partial class DogmaIMService(
     [Method("GetRequiredSkillLevels")]
     public async ValueTask<PyValue> GetRequiredSkillLevels(ServiceCall call)
     {
-        var requestedTypeId = IdOf(call.Arg(0)) ?? 0;
+        var requestedTypeId = WireRead.Integer(call.Arg(0)) ?? 0;
         if (requestedTypeId <= 0 || requestedTypeId > int.MaxValue)
         {
             return new PyDict([]);
@@ -294,16 +287,15 @@ public sealed partial class DogmaIMService(
         {
             return None;
         }
-        var shipId = shipIdOverride ?? IdOf(call.Arg(0)) ?? 0;
-        var moduleId = moduleIdOverride ?? IdOf(call.Arg(1)) ?? 0;
+        var shipId = shipIdOverride ?? WireRead.Integer(call.Arg(0)) ?? 0;
+        var moduleId = moduleIdOverride ?? WireRead.Integer(call.Arg(1)) ?? 0;
         if (structureServiceModuleToggle is not null
             && await structureServiceModuleToggle(call.Session, bound.LocationId, shipId, moduleId, online, call.Cancellation) is { } structure)
         {
             if (structure.Error is { } error)
             {
                 if (error == "CrpAccessDenied")
-                    throw MachoErrors.ThrowUserError(error,
-                        ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+                    throw MachoErrors.CorporationAccessDenied();
                 if (error == "NotEnoughFuel")
                     throw MachoErrors.ThrowUserError("CustomNotify",
                         ("notify", new PyStr("There is not enough fuel in the structure fuel bay to online that service module.")));
@@ -389,7 +381,7 @@ public sealed partial class DogmaIMService(
 
     [Method("QueryAttributeValue")]
     public async ValueTask<PyValue> QueryAttributeValue(ServiceCall call) =>
-        GameMasterRoles.Has(call.Session, DogmaDebugRoles) && IdOf(call.Arg(1)) is > 0 and <= int.MaxValue and var attribute &&
+        GameMasterRoles.Has(call.Session, DogmaDebugRoles) && WireRead.Integer(call.Arg(1)) is > 0 and <= int.MaxValue and var attribute &&
         await ReadInspectionItemAsync(call) is { } item &&
         item.Attributes.TryGetValue((int)attribute, out var value)
             ? DogmaWire.AttributeValue((int)attribute, value)
@@ -408,7 +400,7 @@ public sealed partial class DogmaIMService(
         var identifier = key is PyTuple tuple
             ? $"({string.Join(", ", tuple.Items.Select(FormatDiagnosticNumber))})"
             : FormatDiagnosticNumber(key);
-        if (IdOf(call.Arg(1)) is > 0 and <= int.MaxValue and var attribute &&
+        if (WireRead.Integer(call.Arg(1)) is > 0 and <= int.MaxValue and var attribute &&
             await ReadInspectionItemAsync(call) is { } item &&
             item.Attributes.TryGetValue((int)attribute, out var value))
         {
@@ -453,19 +445,19 @@ public sealed partial class DogmaIMService(
         var key = call.Arg(0);
         if (key is PyTuple { Items.Count: 3 } charge)
         {
-            if (IdOf(charge.Items[0]) is not { } shipId || shipId <= 0)
+            if (WireRead.Integer(charge.Items[0]) is not { } shipId || shipId <= 0)
                 return null;
             var fitted = shipId == snapshot.Ship.Id
                 ? snapshot
                 : await ships.LoadShipAsync(snapshot.Character.Id, shipId, call.Cancellation);
             var loaded = fitted?.Charges.FirstOrDefault(item =>
-                item.Flag == IdOf(charge.Items[1]) && item.TypeId == IdOf(charge.Items[2]));
+                item.Flag == WireRead.Integer(charge.Items[1]) && item.TypeId == WireRead.Integer(charge.Items[2]));
             return fitted is not null && loaded is not null
                 ? (fitted.World, loaded.Id, _info.InspectionAttributes(fitted, loaded.Id))
                 : null;
         }
 
-        var id = key is PyNone ? snapshot.Ship.Id : IdOf(key);
+        var id = key is PyNone ? snapshot.Ship.Id : WireRead.Integer(key);
         if (id is not > 0)
             return null;
         var itemId = id.Value;

@@ -57,11 +57,11 @@ internal static class FreelanceProjectWire
                 entry.Message(1, Name(method.Name));
                 entry.Message(2, Write(a =>
                 {
-                    a.Message(1, EncodeTypeId(method.Title));
-                    a.Message(2, EncodeTypeId(method.Description));
-                    a.Message(3, EncodeTypeId(method.Progress));
-                    a.Message(4, EncodeTypeId(method.Target));
-                    a.Message(5, EncodeTypeId(method.Reward));
+                    a.Message(1, ProtoWriter.Identifier(method.Title));
+                    a.Message(2, ProtoWriter.Identifier(method.Description));
+                    a.Message(3, ProtoWriter.Identifier(method.Progress));
+                    a.Message(4, ProtoWriter.Identifier(method.Target));
+                    a.Message(5, ProtoWriter.Identifier(method.Reward));
                     a.Message(6, Name(method.Icon));
                     a.Message(7, Name("career_path_" + method.Career));
                     a.Message(7, Name("activity_" + method.Activity));
@@ -86,10 +86,10 @@ internal static class FreelanceProjectWire
                         {
                             m.String(1, matcher.Key);
                             m.String(2, matcher.Type);
-                            m.Message(3, EncodeTypeId(matcher.Title));
-                            m.Message(4, EncodeTypeId(matcher.Description));
+                            m.Message(3, ProtoWriter.Identifier(matcher.Title));
+                            m.Message(4, ProtoWriter.Identifier(matcher.Description));
                             m.Message(5, Name(matcher.Icon));
-                            m.Message(6, EncodeTypeId(657073));
+                            m.Message(6, ProtoWriter.Identifier(657073));
                             m.Bool(8, matcher.Key != "item_type");
                             m.Uint(9, method.Kind == 14 ? 1UL : 10UL);
                             foreach (var value in matcher.Values) m.String(10, value);
@@ -104,9 +104,9 @@ internal static class FreelanceProjectWire
         w.Message(1, Write(ui =>
         {
             ui.Message(2, Name("isk"));
-            ui.Message(3, EncodeTypeId(title));
-            ui.Message(4, EncodeTypeId(description));
-            ui.Message(5, EncodeTypeId(multiplier ? 1014340 : 1011368));
+            ui.Message(3, ProtoWriter.Identifier(title));
+            ui.Message(4, ProtoWriter.Identifier(description));
+            ui.Message(5, ProtoWriter.Identifier(multiplier ? 1014340 : 1011368));
         }));
         if (multiplier)
         {
@@ -121,32 +121,32 @@ internal static class FreelanceProjectWire
         Write(p => p.Message(3, Write(w =>
         {
             w.String(1, key);
-            w.Message(2, EncodeTypeId(title));
-            w.Message(3, EncodeTypeId(description));
+            w.Message(2, ProtoWriter.Identifier(title));
+            w.Message(3, ProtoWriter.Identifier(description));
             w.Message(4, Name("person"));
-            w.Message(5, EncodeTypeId(title));
+            w.Message(5, ProtoWriter.Identifier(title));
             w.Message(6, Option(yes));
             w.Message(7, Option(no));
             static byte[] Option(long label) => Write(o =>
             {
-                o.Message(1, EncodeTypeId(label));
-                o.Message(2, EncodeTypeId(label));
+                o.Message(1, ProtoWriter.Identifier(label));
+                o.Message(2, ProtoWriter.Identifier(label));
             });
         })));
 
     private static byte[] OwnerParameter() => Write(p => p.Message(2, Write(w =>
     {
         w.String(1, "owner");
-        w.Message(2, EncodeTypeId(676933));
-        w.Message(3, EncodeTypeId(676934));
+        w.Message(2, ProtoWriter.Identifier(676933));
+        w.Message(3, ProtoWriter.Identifier(676934));
         w.Message(4, Name("user"));
         w.Uint(5, 1);
         foreach (var (key, label) in new[] { ("self", 676845), ("corp", 676844) })
             w.Message(6, Write(o =>
             {
                 o.String(1, key);
-                o.Message(2, EncodeTypeId(label));
-                o.Message(3, EncodeTypeId(label));
+                o.Message(2, ProtoWriter.Identifier(label));
+                o.Message(3, ProtoWriter.Identifier(label));
             }));
         w.String(7, "self");
     })));
@@ -154,17 +154,17 @@ internal static class FreelanceProjectWire
     private static byte[] DeliveryParameter() => Write(p => p.Message(4, Write(d =>
     {
         d.String(1, "corporation_item_delivery");
-        d.Message(2, EncodeTypeId(1011314));
-        d.Message(3, EncodeTypeId(1016567));
+        d.Message(2, ProtoWriter.Identifier(1011314));
+        d.Message(3, ProtoWriter.Identifier(1016567));
         d.Message(4, Name("personal"));
         d.Message(5, Part(1016567, 1016568, false, "item_type", "item_group"));
         d.Message(6, Part(659193, 1016569, true, "station", "structure"));
         static byte[] Part(long title, long description, bool location, params string[] types) => Write(w =>
         {
-            w.Message(1, EncodeTypeId(title));
-            w.Message(2, EncodeTypeId(description));
+            w.Message(1, ProtoWriter.Identifier(title));
+            w.Message(2, ProtoWriter.Identifier(description));
             w.Message(3, Name("inventory"));
-            w.Message(4, EncodeTypeId(657073));
+            w.Message(4, ProtoWriter.Identifier(657073));
             if (location) w.Uint(6, 10);
             foreach (var type in types) w.String(location ? 7 : 6, type);
         });
@@ -207,7 +207,7 @@ internal static class FreelanceProjectWire
             return Write(w => w.Message(37, Write(m =>
             {
                 m.Message(1, Write(items => items.Message(2, Write(set =>
-                    set.Message(3, Write(entry => entry.Message(item.Field, EncodeTypeId(item.Id))))))));
+                    set.Message(3, Write(entry => entry.Message(item.Field, ProtoWriter.Identifier(item.Id))))))));
                 // The locked rental and the project's office list decide where a delivery can land.
                 m.Message(2, Write(location => location.Bool(1, true)));
             })));
@@ -244,9 +244,9 @@ internal static class FreelanceProjectWire
                 job.Message(3, Write(f =>
                 {
                     if (locations.Count == 0) f.Bool(1, true);
-                    else f.Message(locations[0].Field + 1, EncodeTypeId(locations[0].Id));
+                    else f.Message(locations[0].Field + 1, ProtoWriter.Identifier(locations[0].Id));
                 }));
-                job.Message(4, Write(t => t.Message(2, EncodeTypeId(product.Id))));
+                job.Message(4, Write(t => t.Message(2, ProtoWriter.Identifier(product.Id))));
             })))));
         }
         return Write(w => w.Message(method.Kind, Write(m =>
@@ -262,8 +262,8 @@ internal static class FreelanceProjectWire
                     else s.Message(2, Write(set =>
                     {
                         foreach (var v in values)
-                            set.Message(field, selector.Values.Length == 1 ? EncodeTypeId(v.Id)
-                                : Write(option => option.Message(v.Field, EncodeTypeId(v.Id))));
+                            set.Message(field, selector.Values.Length == 1 ? ProtoWriter.Identifier(v.Id)
+                                : Write(option => option.Message(v.Field, ProtoWriter.Identifier(v.Id))));
                     }));
                 }));
             }
@@ -314,8 +314,8 @@ internal static class FreelanceProjectWire
         var p = row.Project;
         var d = p.Draft;
         var terms = d.Freelance!;
-        w.Message(1, EncodeTypeId(p.CorporationId));
-        w.Message(2, EncodeTypeId(p.CreatorId));
+        w.Message(1, ProtoWriter.Identifier(p.CorporationId));
+        w.Message(2, ProtoWriter.Identifier(p.CreatorId));
         w.Uint(3, (ulong)p.State);
         w.String(4, d.Name);
         w.String(5, d.Description);
@@ -343,7 +343,7 @@ internal static class FreelanceProjectWire
         }));
         w.Message(18, Write(b =>
         {
-            foreach (var system in terms.Systems) b.Message(1, EncodeTypeId(system));
+            foreach (var system in terms.Systems) b.Message(1, ProtoWriter.Identifier(system));
         }));
         w.Message(19, Write(r => r.Message(1, Money(d.UnitIsk))));
         w.Message(20, terms.Configuration);
@@ -351,7 +351,7 @@ internal static class FreelanceProjectWire
 
     internal static byte[] Admin(CorporationProject project) => Write(w =>
     {
-        if (project.Draft.Freelance!.AccessList is { } group) w.Message(2, EncodeTypeId(group));
+        if (project.Draft.Freelance!.AccessList is { } group) w.Message(2, ProtoWriter.Identifier(group));
         else w.Bool(1, true);
     });
 

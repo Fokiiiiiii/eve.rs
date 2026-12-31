@@ -89,8 +89,7 @@ public sealed class MarketNotifier(WalletTransactions wallets, CharacterSessions
                 };
             if (!types.TryGetValue(itemChange.After.TypeId,out var type))
                 throw new InvalidOperationException($"Committed market inventory type {itemChange.After.TypeId} is missing from the SDE.");
-            ShipNotifications.SendItemChange(session,itemChange,item => new ItemRow(item.Id,item.TypeId,item.OwnerId,item.LocationId,
-                item.Flag,item.Singleton ? -1 : item.Quantity,type.GroupId,type.CategoryId));
+            ShipNotifications.SendItemChange(session,itemChange,item => ItemRows.Of(item, type));
         }
         if (corporationInventoryObservers is not null)
         {
@@ -133,8 +132,7 @@ public sealed class MarketNotifier(WalletTransactions wallets, CharacterSessions
         {
             if (!types.TryGetValue(item.TypeId,out var type))
                 throw new InvalidOperationException($"Committed market delivery type {item.TypeId} is missing from the SDE.");
-            result.Add(new(item,new ItemRow(item.Id,item.TypeId,item.OwnerId,item.LocationId,item.Flag,
-                item.Singleton ? -1 : item.Quantity,type.GroupId,type.CategoryId)));
+            result.Add(new(item,ItemRows.Of(item, type)));
         }
         return result;
     }

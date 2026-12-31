@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Eve.Agents;
@@ -53,18 +54,18 @@ internal sealed class MissionScannerSites(
             {
                 if (value is not JsonObject row || !long.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var agent))
                     continue;
-                var id = Id(row["dungeonInstanceID"]);
+                var id = StoredJson.Integer(row["dungeonInstanceID"]);
                 if (row["runtimeStatus"]?.ToString() != "accepted" || id <= 0 || sites.ContainsKey(id) ||
                     (storedMissions.Any(mission => mission.AgentId == agent) && !accepted[id].Any(mission => mission.AgentId == agent)) ||
                     legacyInstance(id) is not { } instance || LegacyOwner(instance) != character ||
                     instance["lifecycleState"]?.ToString() is not ("active" or "seeded" or "paused") ||
-                    Id(instance["solarSystemID"]) != system ||
-                    Id((instance["timers"] as JsonObject)?["expiresAtMs"]) is > 0 and var expiry && expiry <= time ||
+                    StoredJson.Integer(instance["solarSystemID"]) != system ||
+                    StoredJson.Integer((instance["timers"] as JsonObject)?["expiresAtMs"]) is > 0 and var expiry && expiry <= time ||
                     instance["position"] is not JsonObject position ||
                     Coordinate(position["x"]) is not { } x || Coordinate(position["y"]) is not { } y ||
                     Coordinate(position["z"]) is not { } z)
                     continue;
-                var dungeon = Id(instance["sourceDungeonID"] ?? instance["dungeonID"]);
+                var dungeon = StoredJson.Integer(instance["sourceDungeonID"] ?? instance["dungeonID"]);
                 if (await ProjectAsync(system, id, dungeon, [x, y, z], token) is { } site)
                     sites.TryAdd(site.TargetId, site);
             }
@@ -84,16 +85,13 @@ internal sealed class MissionScannerSites(
     {
         if (!IsPrivateLegacy(instance))
             return 0;
-        var flatOwner = Id(instance["characterID"] ?? instance["ownerCharacterID"]);
+        var flatOwner = StoredJson.Integer(instance["characterID"] ?? instance["ownerCharacterID"]);
         var ownership = instance["ownership"] as JsonObject;
-        var nestedOwner = Id(ownership?["missionOwnerCharacterID"] ?? ownership?["characterID"]);
+        var nestedOwner = StoredJson.Integer(ownership?["missionOwnerCharacterID"] ?? ownership?["characterID"]);
         if (flatOwner > 0 && nestedOwner > 0 && flatOwner != nestedOwner)
             return 0;
         return Math.Max(flatOwner, nestedOwner);
     }
-
-    private static long Id(JsonNode? value) =>
-        long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : 0;
 
     private static double? Coordinate(JsonNode? value) =>
         value is JsonValue scalar && scalar.TryGetValue<double>(out var coordinate) ? coordinate : null;

@@ -70,9 +70,9 @@ public sealed class PersistenceIncursionAnomalyReadModel(
         var bySystem = (instances ?? new JsonObject())
             .Where(entry => entry.Value is JsonObject node &&
                 !MissionScannerSites.IsPrivateLegacy(node) &&
-                ActiveDungeonStates.Contains(Text(node["lifecycleState"])) &&
-                string.Equals(Text(node["siteKind"]), "anomaly", StringComparison.OrdinalIgnoreCase))
-            .ToLookup(entry => Positive(Integer(entry.Value!["solarSystemID"])));
+                ActiveDungeonStates.Contains(StoredJson.Text(node["lifecycleState"])) &&
+                string.Equals(StoredJson.Text(node["siteKind"]), "anomaly", StringComparison.OrdinalIgnoreCase))
+            .ToLookup(entry => Positive(StoredJson.Integer(entry.Value!["solarSystemID"])));
         return (system, token) => ReadAnomaliesAsync(system, bySystem[system], token);
     }
 
@@ -93,9 +93,9 @@ public sealed class PersistenceIncursionAnomalyReadModel(
                 continue;
             if (data["solarSystemID"] is null)
                 data["solarSystemID"] = solarSystemId;
-            if (Positive(Integer(data["solarSystemID"])) != solarSystemId)
+            if (Positive(StoredJson.Integer(data["solarSystemID"])) != solarSystemId)
                 continue;
-            var siteId = Positive(Integer(data["siteID"]));
+            var siteId = Positive(StoredJson.Integer(data["siteID"]));
             if (siteId <= 0)
                 continue;
             if (data["instanceID"] is null)
@@ -108,7 +108,7 @@ public sealed class PersistenceIncursionAnomalyReadModel(
         {
             foreach (var complex in await activeComplexes(solarSystemId, cancellationToken))
             {
-                if (Positive(Integer(complex["siteID"])) is var complexSite and > 0)
+                if (Positive(StoredJson.Integer(complex["siteID"])) is var complexSite and > 0)
                     result[complexSite] = complex;
             }
         }
@@ -116,8 +116,8 @@ public sealed class PersistenceIncursionAnomalyReadModel(
         foreach (var (key, node) in legacyAnomalies)
         {
             var instance = (JsonObject)node!;
-            var siteId = Positive(Integer(instance["siteID"] ?? (instance["metadata"] as JsonObject)?["siteID"]));
-            var targetId = Text(instance["targetID"]);
+            var siteId = Positive(StoredJson.Integer(instance["siteID"] ?? (instance["metadata"] as JsonObject)?["siteID"]));
+            var targetId = StoredJson.Text(instance["targetID"]);
             if (siteId <= 0 || targetId.Length == 0)
                 continue;
             var copy = (JsonObject)instance.DeepClone();
@@ -143,12 +143,5 @@ public sealed class PersistenceIncursionAnomalyReadModel(
         }
     }
 
-    private static long Integer(JsonNode? value) =>
-        long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : 0;
-
     private static long Positive(long value) => value > 0 ? value : 0;
-
-    private static string Text(JsonNode? value) =>
-        value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : "";
 }

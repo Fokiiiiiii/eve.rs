@@ -56,7 +56,7 @@ public sealed class LpStoreMgrService(
     {
         await RequireStructureLoyaltyStoreAccessAsync(call);
         await RequirePochvenStationStandingAsync(call);
-        var corporationId = Positive(call.Args.Count > 0 ? call.Args[0] : null);
+        var corporationId = WireRead.Positive(call.Args.Count > 0 ? call.Args[0] : null);
         if (corporationId == 0) return new PyList([]);
         var rows = readOffers is null
             ? await offers.GetAsync(corporationId, call.Cancellation)
@@ -70,7 +70,7 @@ public sealed class LpStoreMgrService(
         await RequirePochvenStationStandingAsync(call);
         var characterId = call.Session.CharacterId ?? 0;
         var request = new LpStorePurchaseRequest(characterId, PayerCorporationId: 0, AccountKey: (int)DefaultAccountKey,
-            StoreCorporationId: Positive(Arg(call, 0)), OfferId: Positive(Arg(call, 1)), NumberOfOffers: Quantity(call),
+            StoreCorporationId: WireRead.Positive(Arg(call, 0)), OfferId: WireRead.Positive(Arg(call, 1)), NumberOfOffers: Quantity(call),
             LocationId: LocationOf(call));
         return await TakeAsync(call, request);
     }
@@ -79,7 +79,7 @@ public sealed class LpStoreMgrService(
     {
         await RequireStructureLoyaltyStoreAccessAsync(call);
         await RequirePochvenStationStandingAsync(call);
-        var storeCorporationId = Positive(Arg(call, 0));
+        var storeCorporationId = WireRead.Positive(Arg(call, 0));
         if (storeCorporationId == 0) throw Refusal("INVALID_STORE");
         var characterId = call.Session.CharacterId ?? 0;
         var corporationId = call.Session.GetInt("corporationID") is > 0 and var corporation
@@ -91,7 +91,7 @@ public sealed class LpStoreMgrService(
             throw Refusal("ACCESS_DENIED");
         var accountKey = call.Session.GetInt("corpAccountKey") ?? call.Session.GetInt("corpaccountkey") ?? DefaultAccountKey;
         var request = new LpStorePurchaseRequest(characterId, corporationId, (int)accountKey, storeCorporationId,
-            Positive(Arg(call, 1)), Quantity(call), LocationOf(call));
+            WireRead.Positive(Arg(call, 1)), Quantity(call), LocationOf(call));
         return await TakeAsync(call, request);
     }
 
@@ -128,14 +128,14 @@ public sealed class LpStoreMgrService(
 
     private static PyValue? Arg(ServiceCall call, int index) => index < call.Args.Count ? call.Args[index] : null;
 
-    private static long Quantity(ServiceCall call) => call.Args.Count > 2 ? Positive(call.Args[2]) : 1;
+    private static long Quantity(ServiceCall call) => call.Args.Count > 2 ? WireRead.Positive(call.Args[2]) : 1;
 
     private async ValueTask RequireStructureLoyaltyStoreAccessAsync(ServiceCall call)
     {
         var structureId = StructureOf(call.Session);
         if (structureId <= 0) return;
 
-        var characterId = call.Session.CharacterId ?? Positive(call.Session.Get("charid"));
+        var characterId = call.Session.CharacterId ?? WireRead.Positive(call.Session.Get("charid"));
         if (characterId <= 0 || hasLoyaltyStoreService is null ||
             !await hasLoyaltyStoreService(characterId, structureId, call.Cancellation))
             throw Refusal("LOYALTY_STORE_UNAVAILABLE");
@@ -144,23 +144,23 @@ public sealed class LpStoreMgrService(
     private async ValueTask RequirePochvenStationStandingAsync(ServiceCall call)
     {
         if (StructureOf(call.Session) > 0) return;
-        var stationId = Positive(call.Session.Get("stationid") ?? call.Session.Get("stationID"));
+        var stationId = WireRead.Positive(call.Session.Get("stationid") ?? call.Session.Get("stationID"));
         if (stationId <= 0) return;
 
-        var characterId = call.Session.CharacterId ?? Positive(call.Session.Get("charid"));
+        var characterId = call.Session.CharacterId ?? WireRead.Positive(call.Session.Get("charid"));
         if (characterId <= 0 || !await hasPochvenLpStoreStanding(characterId, stationId, call.Cancellation))
             throw Refusal("POCHVEN_STANDING_REQUIRED");
     }
 
     private static long StructureOf(ClientSession session) =>
-        Positive(session.Get("structureid") ?? session.Get("structureID"));
+        WireRead.Positive(session.Get("structureid") ?? session.Get("structureID"));
 
     private static long LocationOf(ServiceCall call)
     {
         var structureId = StructureOf(call.Session);
         return structureId > 0
             ? structureId
-            : Positive(call.Session.Get("stationid") ?? call.Session.Get("stationID"));
+            : WireRead.Positive(call.Session.Get("stationid") ?? call.Session.Get("stationID"));
     }
 
     private static PyValue Row(LpStoreOffer offer) => Py.KeyVal(
@@ -190,11 +190,4 @@ public sealed class LpStoreMgrService(
             differences.Add(new(new PyInt(9), InventoryWire.Id(change.PreviousQuantity)));
         return new PyDict(differences);
     }
-
-    private static long Positive(PyValue? value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
 }

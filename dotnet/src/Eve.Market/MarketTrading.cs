@@ -926,7 +926,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
             await tx.CommitAsync(token);
             return [];
         }
-        var orders=await store.OrdersForWalletAsync(actorId,walletOwner,includeHistory,token);
+        var orders=await store.OwnOrdersAsync(actorId,walletOwner,includeHistory,token);
         await tx.CommitAsync(token);
         return orders;
     }

@@ -1,3 +1,4 @@
+using Eve.Services.Ships;
 using System.Collections.Concurrent;
 using Eve.Inventory;
 using Eve.Macho;
@@ -39,21 +40,21 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         call.Cancellation.ThrowIfCancellationRequested();
         var initiator = call.Session;
         var initiatorCharacterId = initiator.CharacterId ?? initiator.GetInt("charID") ?? initiator.GetInt("characterID") ?? 0;
-        var targetCharacterId = PositiveCharacterId(call.Arg(0));
+        var targetCharacterId = WireRead.Positive(call.Arg(0));
         if (initiatorCharacterId <= 0 || targetCharacterId <= 0)
-            throw Notify("Trade target could not be resolved.");
+            throw MachoErrors.Notice("Trade target could not be resolved.");
         if (initiatorCharacterId == targetCharacterId)
-            throw Notify("You cannot trade with yourself.");
+            throw MachoErrors.Notice("You cannot trade with yourself.");
 
         var location = DockedLocationId(initiator);
         if (location <= 0)
-            throw Notify("Both pilots must be docked in the same station or structure to trade.");
+            throw MachoErrors.Notice("Both pilots must be docked in the same station or structure to trade.");
 
         var target = sessions.Of(targetCharacterId);
         if (target is null || DockedLocationId(target) <= 0)
-            throw Notify("The selected pilot must be docked and online to trade.");
+            throw MachoErrors.Notice("The selected pilot must be docked and online to trade.");
         if (location != DockedLocationId(target))
-            throw Notify("Both pilots must be docked in the same station or structure to trade.");
+            throw MachoErrors.Notice("Both pilots must be docked in the same station or structure to trade.");
 
         if (trades is null)
             throw new InvalidOperationException("The trade authority provider is missing.");
@@ -85,11 +86,11 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)
     {
         var parameters = call.Arg(0) switch { PyTuple t when t.Items.Count > 0 => t.Items[0], PyList l when l.Items.Count > 0 => l.Items[0], var other => other };
-        if (trades is null || IdOf(parameters) is not { } tradeId)
-            throw Notify("Trade session is no longer available.");
+        if (trades is null || WireRead.Integer(parameters) is not { } tradeId)
+            throw MachoErrors.Notice("Trade session is no longer available.");
         var view = await trades.ViewAsync(tradeId, call.Cancellation).ConfigureAwait(false);
         if (view is null || !view.IsOpen || !view.Involves(CharacterOf(call.Session)))
-            throw Notify("Trade session is no longer available.");
+            throw MachoErrors.Notice("Trade session is no longer available.");
 
         var oid = $"N={MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
         _bound[oid] = tradeId;
@@ -100,7 +101,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
             result = await ((IService)this).CallAsync(new ServiceCall
             {
                 Method = method,
-                Args = [.. ArgsOf(nested.Items.Count > 1 ? nested.Items[1] : None)],
+                Args = [.. WireRead.Members(nested.Items.Count > 1 ? nested.Items[1] : None)],
                 Kwargs = nested.Items.Count > 2 ? nested.Items[2] : None,
                 Session = call.Session,
                 CallId = call.CallId,
@@ -116,23 +117,23 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         bool includeItems = true, bool allowClosed = false)
     {
         if (trades is null || call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var tradeId))
-            throw Notify("Trade session is no longer available.");
+            throw MachoErrors.Notice("Trade session is no longer available.");
         var view = await (includeItems ? trades.ViewAsync(tradeId, call.Cancellation)
             : trades.SessionViewAsync(tradeId, call.Cancellation)).ConfigureAwait(false);
         if (view is null || (!view.IsOpen && !allowClosed) || !view.Involves(CharacterOf(call.Session)))
-            throw Notify("Trade session is no longer available.");
+            throw MachoErrors.Notice("Trade session is no longer available.");
         if (!view.IsOpen)
             return view;
         if (DockedLocationId(call.Session) != view.LocationId)
         {
             await EndAsync(view.TradeId, call.Cancellation).ConfigureAwait(false);
-            throw Notify("Both pilots must be docked in the same station or structure to trade.");
+            throw MachoErrors.Notice("Both pilots must be docked in the same station or structure to trade.");
         }
         if (requireBothDocked && new[] { view.InitiatorId, view.TargetId }.Any(characterId =>
                 sessions.Of(characterId) is not { } participant || DockedLocationId(participant) != view.LocationId))
         {
             await EndAsync(view.TradeId, call.Cancellation).ConfigureAwait(false);
-            throw Notify("Both pilots must be docked in the same station or structure to trade.");
+            throw MachoErrors.Notice("Both pilots must be docked in the same station or structure to trade.");
         }
         return view;
     }
@@ -166,11 +167,11 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
     public async ValueTask<PyValue> Add(ServiceCall call)
     {
         var view = await BoundViewAsync(call, requireBothDocked: true).ConfigureAwait(false);
-        var itemId = IdOf(call.Arg(0)) ?? throw Notify("That item is no longer there.");
-        var sourceLocationId = call.Args.Count > 1 ? IdOf(call.Args[1]) ?? 0 : 0;
+        var itemId = WireRead.Integer(call.Arg(0)) ?? throw MachoErrors.Notice("That item is no longer there.");
+        var sourceLocationId = call.Args.Count > 1 ? WireRead.Integer(call.Args[1]) ?? 0 : 0;
         if (sourceLocationId <= 0)
-            throw Notify("The source inventory could not be resolved.");
-        var quantity = IdOf(Kwarg(call.Kwargs, "qty")) ?? 0;
+            throw MachoErrors.Notice("The source inventory could not be resolved.");
+        var quantity = WireRead.Integer(Kwarg(call.Kwargs, "qty")) ?? 0;
         await StageAsync(view, call, itemId, quantity, sourceLocationId).ConfigureAwait(false);
         return PyBool.True;
     }
@@ -183,9 +184,9 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         var ids = ItemIdsOf(call.Arg(0));
         if (ids.Count == 0)
             return PyBool.False;
-        var sourceLocationId = call.Args.Count > 1 ? IdOf(call.Args[1]) ?? 0 : 0;
+        var sourceLocationId = call.Args.Count > 1 ? WireRead.Integer(call.Args[1]) ?? 0 : 0;
         if (sourceLocationId <= 0)
-            throw Notify("The source inventory could not be resolved.");
+            throw MachoErrors.Notice("The source inventory could not be resolved.");
         try
         {
             using var access = PgItemStore.AuthorizeSecureContainerItems(call.Session.SecureContainerGrants());
@@ -199,7 +200,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         }
         catch (PostgresException error) when (error.SqlState == PgItemStore.SecureItemLocked)
         {
-            throw Notify("Unlock the item in the secure container first.");
+            throw MachoErrors.Notice("Unlock the item in the secure container first.");
         }
         catch (TradeRefusedException refused)
         {
@@ -220,7 +221,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         }
         catch (TradeRefusedException refused)
         {
-            throw Notify(refused.Message);
+            throw MachoErrors.Notice(refused.Message);
         }
         return PyBool.True;
     }
@@ -243,7 +244,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         }
         catch (TradeRefusedException refused)
         {
-            throw Notify(refused.Message);
+            throw MachoErrors.Notice(refused.Message);
         }
 
         switch (outcome.Outcome)
@@ -290,7 +291,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         }
         catch (PostgresException error) when (error.SqlState == PgItemStore.SecureItemLocked)
         {
-            throw Notify("Unlock the item in the secure container first.");
+            throw MachoErrors.Notice("Unlock the item in the secure container first.");
         }
         catch (TradeRefusedException refused)
         {
@@ -305,12 +306,12 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
     {
         if (trades is null || await trades.ViewAsync(tradeId, cancellationToken).ConfigureAwait(false) is not { IsOpen: true } view
             || !view.Involves(CharacterOf(actor)) || DockedLocationId(actor) != view.LocationId)
-            throw Notify("Trade session is no longer available.");
+            throw MachoErrors.Notice("Trade session is no longer available.");
         if (new[] { view.InitiatorId, view.TargetId }.Any(characterId =>
                 sessions.Of(characterId) is not { } participant || DockedLocationId(participant) != view.LocationId))
         {
             await EndAsync(view.TradeId, cancellationToken).ConfigureAwait(false);
-            throw Notify("Both pilots must be docked in the same station or structure to trade.");
+            throw MachoErrors.Notice("Both pilots must be docked in the same station or structure to trade.");
         }
 
         TradeChange change;
@@ -325,7 +326,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         }
         catch (PostgresException error) when (error.SqlState == PgItemStore.SecureItemLocked)
         {
-            throw Notify("Unlock the item in the secure container first.");
+            throw MachoErrors.Notice("Unlock the item in the secure container first.");
         }
         catch (TradeRefusedException refused)
         {
@@ -346,7 +347,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         "SCGeneralPasswordRequired" => MachoErrors.ThrowUserError("SCGeneralPasswordRequired"),
         "ItemCannotBeTraded" => MachoErrors.ThrowUserError("CannotTradeNonTradable",
             ("itemList", Py.Tuple(new PyInt(29), new PyList([.. refused.TypeIds.Order().Select(id => (PyValue)new PyInt(id))])))),
-        _ => Notify(refused.Message),
+        _ => MachoErrors.Notice(refused.Message),
     };
 
     /// <summary>Ends a trade (cancel or disconnect) and tells both pilots.</summary>
@@ -501,7 +502,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         if (types is null) throw new InvalidOperationException("The trade item type provider is missing.");
         var type = await types.GetAsync(item.TypeId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"the item type {item.TypeId} is not in the static data");
-        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type.GroupId, type.CategoryId);
+        return ItemRows.Of(item, type);
     }
 
     private PyValue Moniker(long tradeId) => new PyObject(new PyStr(MonikerName),
@@ -512,12 +513,12 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
     /// <summary>The manifest of <c>MakeOffer</c>: the container, the ISK in trader order and the item ids of the set (each item an object with <c>itemID</c>).</summary>
     internal static (long Container, List<decimal> Money, HashSet<long> Items) ManifestOf(PyValue manifest)
     {
-        var container = IdOf(FieldOf(manifest, "tradeContainerID")) ?? 0;
-        var moneyValues = ArgsOf(FieldOf(manifest, "money")).Take(3).ToArray();
+        var container = WireRead.Integer(FieldOf(manifest, "tradeContainerID")) ?? 0;
+        var moneyValues = WireRead.Members(FieldOf(manifest, "money")).Take(3).ToArray();
         if (moneyValues.Length != 2)
-            throw Notify("The trade offer is malformed.");
+            throw MachoErrors.Notice("The trade offer is malformed.");
         var money = moneyValues.Select(v => Math.Round(AmountOf(v), 2)).ToList();
-        var items = ReadItemIds(ArgsOf(FieldOf(manifest, "tradeItems"))).ToHashSet();
+        var items = ReadItemIds(WireRead.Members(FieldOf(manifest, "tradeItems"))).ToHashSet();
         return (container, money, items);
     }
 
@@ -548,30 +549,17 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
     /// <summary>The item id of a trade item, read from plain ids, itemID fields, packed rows, or row objects whose line starts with the id.</summary>
     private static long? ItemIdOf(PyValue entry)
     {
-        if (IdOf(entry) is { } direct) return direct;
-        if (IdOf(FieldOf(entry, "itemID")) is { } named) return named;
-        if (entry is PyObject { Args: PyDict } && FieldOf(entry, "line") is PyList { Items.Count: > 0 } line && IdOf(line.Items[0]) is { } fromLine)
+        if (WireRead.Integer(entry) is { } direct) return direct;
+        if (WireRead.Integer(FieldOf(entry, "itemID")) is { } named) return named;
+        if (entry is PyObject { Args: PyDict } && FieldOf(entry, "line") is PyList { Items.Count: > 0 } line && WireRead.Integer(line.Items[0]) is { } fromLine)
             return fromLine;
         return null;
     }
 
-    /// <summary>
-    /// The elements of a list, tuple, or Python set (its marshalled form: the set's first element in the header, the rest in the list
-    /// tail); empty for anything else.
-    /// </summary>
-    private static IEnumerable<PyValue> ArgsOf(PyValue value) => value switch
-    {
-        PyList list => list.Items,
-        PyTuple tuple => tuple.Items,
-        PyObjectEx { Header: PyTuple { Items.Count: 2 } header } ex when header.Items[0] is PyToken { Value: "__builtin__.set" } && header.Items[1] is PyTuple { Items.Count: 1 } payload
-            => (payload.Items[0] is PyList first ? first.Items : []).Concat(ex.List),
-        _ => [],
-    };
-
     private static PyValue Kwarg(PyValue kwargs, string name) => FieldOf(kwargs, name);
 
     internal static List<long> ItemIdsOf(PyValue value) =>
-        ReadItemIds(ArgsOf(value)).Distinct().ToList();
+        ReadItemIds(WireRead.Members(value)).Distinct().ToList();
 
     private static IEnumerable<long> ReadItemIds(IEnumerable<PyValue> requested)
     {
@@ -579,7 +567,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         {
             var id = ItemIdOf(entry);
             if (id is not > 0)
-                throw Notify("The trade item list contains an invalid item.");
+                throw MachoErrors.Notice("The trade item list contains an invalid item.");
             yield return id.Value;
         }
     }
@@ -589,26 +577,9 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         PyInt number => number.Value,
         PyLong number => number.Value,
         PyReal real when Py.TryDecimal(real.Value, out var amount) => amount,
-        PyReal real when double.IsFinite(real.Value) => throw Notify("The trade amount is outside the supported range."),
-        _ => throw Notify("The trade amount is invalid."),
-    };
-
-    private static long? IdOf(PyValue value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
-
-    private static long PositiveCharacterId(PyValue value) => value switch
-    {
-        PyInt number when number.Value > 0 => number.Value,
-        PyLong number when number.Value > 0 => number.Value,
-        _ => 0,
+        PyReal real when double.IsFinite(real.Value) => throw MachoErrors.Notice("The trade amount is outside the supported range."),
+        _ => throw MachoErrors.Notice("The trade amount is invalid."),
     };
 
     private static long DockedLocationId(ClientSession session) => session.DockedLocationId ?? 0;
-
-    private static MachoWrappedException Notify(string message) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
 }

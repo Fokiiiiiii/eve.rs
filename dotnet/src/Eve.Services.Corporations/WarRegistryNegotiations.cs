@@ -47,10 +47,10 @@ public sealed partial class WarRegistryService
         var ownerId = EntityOf(call.Session);
         if (call.Session.CharacterId is not > 0 || ownerId <= 0)
             return PyNone.Instance;
-        var id = Integral(call.Arg(0)) ?? 0;
+        var id = WireRead.Integer(call.Arg(0)) ?? 0;
         var negotiation = id > 0 ? await negotiations.GetAsync(id, call.Cancellation) : null;
         if (negotiation is not null && negotiation.OwnerId1 != ownerId && negotiation.OwnerId2 != ownerId)
-            throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+            throw MachoErrors.CorporationAccessDenied();
         return negotiation is null ? PyNone.Instance : NegotiationPayload(negotiation);
     }
 
@@ -59,13 +59,13 @@ public sealed partial class WarRegistryService
     {
         var ownerId = EntityOf(call.Session);
         await RequireWarDirectorAsync(call, ownerId);
-        var warId = Integral(call.Arg(0)) ?? 0;
+        var warId = WireRead.Integer(call.Arg(0)) ?? 0;
         var war = await WarsInfoMgrService.ReadWarAsync(relations, warId, call.Cancellation);
         if (war is null) return PyNone.Instance;
 
-        var requestedDefender = Integral(call.Arg(2)) ?? 0;
+        var requestedDefender = WireRead.Integer(call.Arg(2)) ?? 0;
         if (requestedDefender > 0 && requestedDefender != war.AgainstId)
-            throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+            throw MachoErrors.CorporationAccessDenied();
         var creator = call.Session.CharacterId ?? 0;
         var createdAt = Py.FileTimeFromUnixMs(nowMs());
         WarNegotiation negotiation;
@@ -110,7 +110,7 @@ public sealed partial class WarRegistryService
     {
         var ownerId = EntityOf(call.Session);
         await RequireWarDirectorAsync(call, ownerId);
-        var warId = Integral(call.Arg(0)) ?? 0;
+        var warId = WireRead.Integer(call.Arg(0)) ?? 0;
         var war = await WarsInfoMgrService.ReadWarAsync(relations, warId, call.Cancellation);
         if (war is null || (war.DeclaredById != ownerId && war.AgainstId != ownerId)) return PyNone.Instance;
 
@@ -165,7 +165,7 @@ public sealed partial class WarRegistryService
     {
         var ownerId = EntityOf(call.Session);
         await RequireWarDirectorAsync(call, ownerId);
-        var id = Integral(call.Arg(0)) ?? 0;
+        var id = WireRead.Integer(call.Arg(0)) ?? 0;
         if (id <= 0) return PyNone.Instance;
         WarNegotiation? changed;
         await using (var connection = await source.OpenConnectionAsync(call.Cancellation))
@@ -238,7 +238,7 @@ public sealed partial class WarRegistryService
     {
         var acceptingOwnerId = EntityOf(call.Session);
         await RequireWarDirectorAsync(call, acceptingOwnerId);
-        var negotiationId = Integral(call.Arg(0)) ?? 0;
+        var negotiationId = WireRead.Integer(call.Arg(0)) ?? 0;
         if (negotiationId <= 0) return PyNone.Instance;
         long acceptedAt;
         WarNegotiation accepted;
@@ -463,9 +463,9 @@ public sealed partial class WarRegistryService
         ("description", new PyWString(negotiation.Description)),
         ("negotiationState", new PyInt(negotiation.State)),
         ("createdDateTime", new PyLong(negotiation.CreatedDateTime)),
-        ("timeAccepted", OptionalTime(negotiation.TimeAccepted)),
-        ("timeDeclined", OptionalTime(negotiation.TimeDeclined)),
-        ("timeRetracted", OptionalTime(negotiation.TimeRetracted)));
+        ("timeAccepted", Py.LongOrNone(negotiation.TimeAccepted)),
+        ("timeDeclined", Py.LongOrNone(negotiation.TimeDeclined)),
+        ("timeRetracted", Py.LongOrNone(negotiation.TimeRetracted)));
 
     private static decimal MoneyAmount(PyValue value)
     {

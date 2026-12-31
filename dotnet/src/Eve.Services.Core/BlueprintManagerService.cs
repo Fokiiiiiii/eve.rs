@@ -33,7 +33,7 @@ public sealed partial class BlueprintManagerService(
     [Method("GetBlueprintData")]
     public async ValueTask<PyValue> GetBlueprintData(ServiceCall call)
     {
-        var itemId = Integral(call.Arg(0)) ?? 0;
+        var itemId = WireRead.Integer(call.Arg(0)) ?? 0;
         var blueprint = itemId > 0 ? await readBlueprint(itemId, call.Cancellation) : null;
         var roles = blueprint is null || blueprint.OwnerId == call.Session.CharacterId
             ? null
@@ -51,8 +51,8 @@ public sealed partial class BlueprintManagerService(
     [Method("GetBlueprintDataByOwner")]
     public async ValueTask<PyValue> GetBlueprintDataByOwner(ServiceCall call)
     {
-        var owner = Integral(call.Arg(0)) ?? 0;
-        var facility = Integral(call.Arg(1));
+        var owner = WireRead.Integer(call.Arg(0)) ?? 0;
+        var facility = WireRead.Integer(call.Arg(1));
         var roles = owner == call.Session.CharacterId ? null : await CorporationRolesAsync(owner, call);
         if (!CanListOwner(owner, call.Session, roles))
             return Py.Tuple(new PyList([]), new PyDict([]));
@@ -113,11 +113,4 @@ public sealed partial class BlueprintManagerService(
         ("isImpounded", PyValue.Of(blueprint.IsImpounded)),
         ("original", PyValue.Of(!blueprint.IsCopy && blueprint.RelicQuantity is null)),
         ("solarSystemID", InventoryWire.Id(blueprint.SolarSystemId)));
-
-    private static long? Integral(PyValue? value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
 }

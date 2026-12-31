@@ -154,19 +154,12 @@ public sealed partial class KeeperService(KeeperRpcCallbacks? callbacks = null)
 
     private static (long CharacterId, long SiteId) OperationSiteIds(ServiceCall call)
     {
-        var first = Positive(call.Arg(0));
-        var second = Positive(call.Arg(1));
+        var first = WireRead.Positive(call.Arg(0));
+        var second = WireRead.Positive(call.Arg(1));
         if (second > 0)
             return (first > 0 ? first : call.Session.CharacterId ?? 0, second);
         return (call.Session.CharacterId ?? 0, first);
     }
-
-    private static long Positive(PyValue value) => value switch
-    {
-        PyInt number => Math.Max(0, number.Value),
-        PyLong number => Math.Max(0, number.Value),
-        _ => 0,
-    };
 
     private static PyValue InventoryWireId(long value) => value is <= int.MaxValue
         ? new PyInt((int)value)
@@ -191,12 +184,8 @@ public sealed partial class MiningScanMgrService(ReadMiningScanResultsCallback? 
         var results = await readResults(call.Session, call.Cancellation).ConfigureAwait(false);
         if (results is null) return PyNone.Instance;
         return new PyList([.. results.OrderBy(result => result.Distance).ThenBy(result => result.EntityId)
-            .Select(result => (PyValue)new PyList([WireInteger(result.EntityId), WireInteger(result.YieldTypeId), WireInteger(result.RemainingQuantity)]))]);
+            .Select(result => (PyValue)new PyList([InventoryWire.Id(result.EntityId), InventoryWire.Id(result.YieldTypeId), InventoryWire.Id(result.RemainingQuantity)]))]);
     }
-
-    private static PyValue WireInteger(long value) => value is >= int.MinValue and <= int.MaxValue
-        ? new PyInt((int)value)
-        : new PyLong(value);
 }
 
 public enum NodeGraphOperation
@@ -338,19 +327,15 @@ public sealed partial class PeaceTreatyMgrService(ReadPeaceTreatiesCallback? rea
             Py.Dict(("header", RowDescriptor.Header)));
         var rows = treaties.Select(treaty => (PyValue)new PyPackedRow(RowDescriptor,
         [
-            Id(treaty.OtherOwnerId),
+            InventoryWire.Id(treaty.OtherOwnerId),
             treaty.ExpiryFiletime is { } expiry ? new PyLong(expiry) : PyNone.Instance,
             new PyInt(treaty.PeaceReason),
-            Id(treaty.WarId),
+            InventoryWire.Id(treaty.WarId),
             new PyInt(treaty.ReasonEnded),
-            treaty.WarHqId is { } hq ? Id(hq) : PyNone.Instance,
+            treaty.WarHqId is { } hq ? InventoryWire.Id(hq) : PyNone.Instance,
         ])).ToArray();
         return new PyObjectEx(ObjectExKind.Ex2, header, rows, []);
     }
-
-    private static PyValue Id(long value) => value is >= int.MinValue and <= int.MaxValue
-        ? new PyInt((int)value)
-        : new PyLong(value);
 }
 
 public enum PublicQaOperation { MoveMeTo, SlashCmd, CanGiveItemForMultifit }
@@ -440,20 +425,13 @@ public sealed partial class CustomAgencyProviderService(CustomAgencyProviderRpcC
         call.Cancellation.ThrowIfCancellationRequested();
         if (call.Args.Count != 1 || call.Kwargs is not PyNone)
             throw Eve.Services.MachoErrors.ThrowUserError("CUSTOM_AGENCY_ARGUMENTS_INVALID");
-        var contentId = PositiveIntegral(call.Arg(0));
+        var contentId = WireRead.Positive(call.Arg(0));
         if (contentId <= 0)
             throw Eve.Services.MachoErrors.ThrowUserError("CUSTOM_AGENCY_CONTENT_ID_INVALID");
         if (callbacks?.WarpToContentAsync is { } warp)
             await warp(contentId, call.Session, call.Cancellation).ConfigureAwait(false);
         return PyNone.Instance;
     }
-
-    private static long PositiveIntegral(PyValue value) => value switch
-    {
-        PyInt number when number.Value > 0 => number.Value,
-        PyLong number when number.Value > 0 => number.Value,
-        _ => 0,
-    };
 }
 
 public delegate ValueTask<bool> ReadEpicArcStatusCallback(
@@ -469,19 +447,12 @@ public sealed partial class EpicArcStatusService(
     public async ValueTask<PyValue> AgentHasEpicMissionsForCharacter(ServiceCall call)
     {
         call.Cancellation.ThrowIfCancellationRequested();
-        var agentId = Positive(call.Arg(0));
+        var agentId = WireRead.Positive(call.Arg(0));
         var characterId = call.Session.CharacterId ?? 0;
         var hasMissions = agentId > 0 && characterId > 0 && agentHasMissions is { } read &&
             await read(agentId, characterId, call.Cancellation).ConfigureAwait(false);
         return PyValue.Of(hasMissions);
     }
-
-    private static long Positive(PyValue value) => value switch
-    {
-        PyInt number => Math.Max(0, number.Value),
-        PyLong number => Math.Max(0, number.Value),
-        _ => 0,
-    };
 }
 
 public sealed record SuperWeaponPointRequest(long ModuleId, long EffectId, PyValue Destination, ClientSession Session);
@@ -504,8 +475,8 @@ public sealed partial class SuperWeaponMgrService(SuperWeaponRpcCallbacks? callb
     public async ValueTask<PyValue> ActivateSinglePointTargetedModule(ServiceCall call)
     {
         call.Cancellation.ThrowIfCancellationRequested();
-        var moduleId = Positive(call.Arg(0));
-        var effectId = Positive(call.Arg(1));
+        var moduleId = WireRead.Positive(call.Arg(0));
+        var effectId = WireRead.Positive(call.Arg(1));
         var activate = callbacks?.ActivatePointTargetedAsync ?? throw NotWired();
         if (moduleId <= 0)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
@@ -518,7 +489,7 @@ public sealed partial class SuperWeaponMgrService(SuperWeaponRpcCallbacks? callb
     public async ValueTask<PyValue> ActivateSlashModule(ServiceCall call)
     {
         call.Cancellation.ThrowIfCancellationRequested();
-        var moduleId = Positive(call.Arg(0));
+        var moduleId = WireRead.Positive(call.Arg(0));
         var activate = callbacks?.ActivateSlashAsync ?? throw NotWired();
         if (moduleId <= 0)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
@@ -526,13 +497,6 @@ public sealed partial class SuperWeaponMgrService(SuperWeaponRpcCallbacks? callb
             ? new PyInt(1)
             : throw Refused();
     }
-
-    private static long Positive(PyValue value) => value switch
-    {
-        PyInt number => Math.Max(0, number.Value),
-        PyLong number => Math.Max(0, number.Value),
-        _ => 0,
-    };
 }
 
 public enum TourneyQuery { GetTourneySetup, QueryShipList, GetPotentialMatches, GetAllCurrentSeriesMatchDetails, QueryTournamentDetails }
@@ -603,7 +567,7 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
             PyList { Items.Count: > 0 } list => list.Items[0],
             var value => value,
         };
-        var system = Positive(parameter) ?? throw MachoErrors.ThrowUserError("UnMachoDestination", ("what", new PyStr("The bound object is not available to this session.")));
+        var system = WireRead.PositiveOrNull(parameter) ?? throw MachoErrors.ThrowUserError("UnMachoDestination", ("what", new PyStr("The bound object is not available to this session.")));
         var oid = $"N={MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
         _bound[oid] = (call.Session, system, Guid.NewGuid());
         call.Session.Closed += () => _bound.TryRemove(oid, out _);
@@ -651,7 +615,7 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
             length is not (120 or 300 or 360 or 420 or 480 or 540 or 600) ||
             overtime is not (0 or 60 or 120 or 180 or 240 or 300))
             throw new ArgumentException("Invalid tournament match arguments.");
-        long? ruleset = call.Arg(5) is PyNone ? null : Positive(call.Arg(5)) ?? throw new ArgumentException("Invalid tournament ruleset.");
+        long? ruleset = call.Arg(5) is PyNone ? null : WireRead.PositiveOrNull(call.Arg(5)) ?? throw new ArgumentException("Invalid tournament ruleset.");
         if (matches is not { } callback) throw new InvalidOperationException("Tournament matches are not wired.");
         var result = await callback.CreateAsync(new TourneyCreateMatchRequest(tournament.Value, series.Value, (int)points.Value, (int)length.Value,
             (int)overtime.Value, ruleset, binding.SystemId, oid, call.Session, binding.Generation), call.Cancellation).ConfigureAwait(false);
@@ -679,20 +643,20 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
 
     [Method("QueryShipList")]
     public ValueTask<PyValue> QueryShipList(ServiceCall call) =>
-        QueryAsync(call, TourneyQuery.QueryShipList, Positive(call.Arg(0)),
+        QueryAsync(call, TourneyQuery.QueryShipList, WireRead.PositiveOrNull(call.Arg(0)),
             Py.Dict(("allowedShipList", new PyList([]))));
 
     [Method("GetPotentialMatches")]
     public ValueTask<PyValue> GetPotentialMatches(ServiceCall call) =>
-        QueryAsync(call, TourneyQuery.GetPotentialMatches, Positive(call.Arg(0)), new PyDict([]));
+        QueryAsync(call, TourneyQuery.GetPotentialMatches, WireRead.PositiveOrNull(call.Arg(0)), new PyDict([]));
 
     [Method("GetAllCurrentSeriesMatchDetails")]
     public ValueTask<PyValue> GetAllCurrentSeriesMatchDetails(ServiceCall call) =>
-        QueryAsync(call, TourneyQuery.GetAllCurrentSeriesMatchDetails, Positive(call.Arg(0)), new PyDict([]));
+        QueryAsync(call, TourneyQuery.GetAllCurrentSeriesMatchDetails, WireRead.PositiveOrNull(call.Arg(0)), new PyDict([]));
 
     [Method("QueryTournamentDetails")]
     public ValueTask<PyValue> QueryTournamentDetails(ServiceCall call) =>
-        QueryAsync(call, TourneyQuery.QueryTournamentDetails, Positive(call.Arg(0)), Py.Dict(
+        QueryAsync(call, TourneyQuery.QueryTournamentDetails, WireRead.PositiveOrNull(call.Arg(0)), Py.Dict(
             ("allowedShipList", new PyList([])),
             ("maximumPointsMatch", new PyInt(0)),
             ("matchLength", new PyInt(600)),
@@ -714,11 +678,4 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
         TourneyQueryRequest request,
         CancellationToken cancellationToken,
         PyValue fallback) => await callback(request, cancellationToken).ConfigureAwait(false) ?? fallback;
-
-    private static long? Positive(PyValue value) => value switch
-    {
-        PyInt number when number.Value > 0 => number.Value,
-        PyLong number when number.Value > 0 => number.Value,
-        _ => null,
-    };
 }

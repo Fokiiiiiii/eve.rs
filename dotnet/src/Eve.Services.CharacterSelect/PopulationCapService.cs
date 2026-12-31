@@ -93,7 +93,7 @@ public sealed partial class PopulationCapService(
     {
         if (await OwnedCharacterAsync(call) is not { } character)
             throw Info("That character is not available on this account.");
-        var target = Number(call.Arg(1)) is { } systemId and > 0 ? systemId : 0;
+        var target = WireRead.Integer(call.Arg(1)) is { } systemId and > 0 ? systemId : 0;
         var slotKey = JsSemantics.StringValue(call.Arg(2));
         var offered = await DecideAsync(character, HomeOf(character, call.Session), call);
         if (target is <= 0 or > int.MaxValue || !offered.Contains((int)target) || slotKey != LoadSlotKey(character.Id, target))
@@ -165,17 +165,10 @@ public sealed partial class PopulationCapService(
         return $"{hash[..8]}-{hash.Substring(8, 4)}-4{hash.Substring(13, 3)}-{variant:x2}{hash.Substring(18, 2)}-{hash.Substring(20, 12)}";
     }
 
-    private static long? Number(PyValue? value) => value switch
-    {
-        PyInt number => number.Value,
-        PyLong number => number.Value,
-        _ => null,
-    };
-
     private static long? CharacterId(PyValue? value) => value switch
     {
-        PyTuple tuple when tuple.Items.Count > 0 => Number(tuple.Items[0]),
-        PyList list when list.Items.Count > 0 => Number(list.Items[0]),
-        _ => Number(value),
+        PyTuple tuple when tuple.Items.Count > 0 => WireRead.Integer(tuple.Items[0]),
+        PyList list when list.Items.Count > 0 => WireRead.Integer(list.Items[0]),
+        _ => WireRead.Integer(value),
     };
 }

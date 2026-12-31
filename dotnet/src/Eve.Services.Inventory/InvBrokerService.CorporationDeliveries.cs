@@ -14,13 +14,13 @@ public sealed partial class InvBrokerService
     {
         if (call.Session.CharacterId is not { } characterId
             || DockedLocationOf(call.Session) is not { } stationId
-            || IdOf(call.Arg(0)) is not { } recipientId || recipientId <= 0
-            || IdOf(call.Arg(1)) != stationId
-            || IdOf(call.Arg(4)) is not { } ownerId
-            || IdOf(call.Arg(5)) is not { } sourceFlag || sourceFlag is < 0 or > int.MaxValue)
+            || WireRead.Integer(call.Arg(0)) is not { } recipientId || recipientId <= 0
+            || WireRead.Integer(call.Arg(1)) != stationId
+            || WireRead.Integer(call.Arg(4)) is not { } ownerId
+            || WireRead.Integer(call.Arg(5)) is not { } sourceFlag || sourceFlag is < 0 or > int.MaxValue)
             throw MachoErrors.ThrowUserError("CanOnlyDoInStations");
 
-        var corporationId = CorporationIdOf(call.Session);
+        var corporationId = call.Session.CorporationId;
         var flag = (int)sourceFlag;
         if (stations.Get(stationId) is null
             && (call.Session.GetInt("structureid") != stationId || flag != ItemFlags.CorpDeliveries))
@@ -40,9 +40,9 @@ public sealed partial class InvBrokerService
             throw OfficeAccessDenied();
 
         var rawIds = call.Arg(2) switch { PyList list => list.Items, PyTuple tuple => tuple.Items, _ => [] };
-        var itemIds = rawIds.Select(IdOf).OfType<long>().Distinct().ToArray();
-        var quantity = IdOf(call.Arg(3));
-        if (itemIds.Length == 0 || itemIds.Any(id => id <= 0) || rawIds.Any(value => IdOf(value) is null)
+        var itemIds = rawIds.Select(WireRead.Integer).OfType<long>().Distinct().ToArray();
+        var quantity = WireRead.Integer(call.Arg(3));
+        if (itemIds.Length == 0 || itemIds.Any(id => id <= 0) || rawIds.Any(value => WireRead.Integer(value) is null)
             || call.Arg(3) is not PyNone && quantity is null
             || quantity is <= 0 || quantity is not null && itemIds.Length != 1)
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
@@ -66,14 +66,14 @@ public sealed partial class InvBrokerService
     {
         if (call.Session.CharacterId is not { } characterId
             || DockedLocationOf(call.Session) is not { } dockedStation
-            || IdOf(call.Arg(0)) is not { } sourceLocation
-            || IdOf(call.Arg(1)) != dockedStation
-            || IdOf(call.Arg(4)) is not { } ownerId
-            || IdOf(call.Arg(5)) is not { } destinationFlag
+            || WireRead.Integer(call.Arg(0)) is not { } sourceLocation
+            || WireRead.Integer(call.Arg(1)) != dockedStation
+            || WireRead.Integer(call.Arg(4)) is not { } ownerId
+            || WireRead.Integer(call.Arg(5)) is not { } destinationFlag
             || destinationFlag is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7)
             return None;
 
-        var corporationId = CorporationIdOf(call.Session);
+        var corporationId = call.Session.CorporationId;
         if (corporationId <= 0 || ownerId != characterId && ownerId != corporationId
             || hasCorporationOffice is null
             || !await hasCorporationOffice(corporationId, dockedStation, call.Cancellation))
@@ -90,7 +90,7 @@ public sealed partial class InvBrokerService
         };
         if (rawIds.Count is 0 or > MaxGetItemsIds)
             return None;
-        var itemIds = rawIds.Select(IdOf).ToArray();
+        var itemIds = rawIds.Select(WireRead.Integer).ToArray();
         if (itemIds.Any(id => id is null or <= 0))
             return None;
 
@@ -109,7 +109,7 @@ public sealed partial class InvBrokerService
             selected.Add(item);
         }
 
-        var quantity = IdOf(call.Arg(3));
+        var quantity = WireRead.Integer(call.Arg(3));
         if (quantity is <= 0 || quantity is { } count &&
                 (selected.Count != 1 || count > selected[0].Quantity))
             return None;

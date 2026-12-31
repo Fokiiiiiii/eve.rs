@@ -32,27 +32,10 @@ internal sealed class ShipBurstProjectorEffect : ShipEffect
         {
             return "UNSUPPORTED_MODULE";
         }
-        return What(module) is null ? "UNSUPPORTED_EFFECT" : null;
+        return StructureBurstProjectorEffect.What(module) is null ? "UNSUPPORTED_EFFECT" : null;
     }
 
     protected override bool Implemented => true;
 
-    protected override SimEffect Build(ModuleEffectContext module)
-    {
-        var what = What(module)!;
-        var (duration, capacitor, durationAttribute) = module.Cycle();
-        var range = Math.Max(0, NpcArmament.Round6(module.Value(ProjectedEffect.DoomsdayAoeRange, 0)));
-        SimChange[] told =
-        [
-            new(module.ModuleId, CapacitorNeed, capacitor),
-            new(module.ModuleId, durationAttribute, Three(duration)),
-            new(module.ModuleId, ProjectedEffect.DoomsdayAoeRange, range),
-        ];
-        return new SimEffect(
-            module.ModuleId, module.Module.TypeId, module.Effect.Id, module.Effect.Guid, duration, capacitor, Math.Max(1, module.Repeat), 0,
-            null, null, told, told, null, new SimAction.StructureBurst(range, duration, what));
-    }
-
-    private static SimRemote? What(ModuleEffectContext module) =>
-        ProjectedEffect.StructureBurstWhat(module.Effect.Name, attribute => module.World.Get(module.ModuleId, attribute));
+    protected override SimEffect Build(ModuleEffectContext module) => StructureBurstProjectorEffect.Burst(module);
 }

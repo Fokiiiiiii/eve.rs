@@ -159,7 +159,7 @@ public sealed class SpaceProbes : ISpaceProbes
         }
         if (count > state.Quantity)
         {
-            throw Notify("You do not have enough loaded scanner probes.");
+            throw MachoErrors.Notice("You do not have enough loaded scanner probes.");
         }
         var profiles = await ReadScanProfilesAsync(session, shipId, [state.ProbeTypeId], cancellationToken);
         var bonuses = profiles.GetValueOrDefault(state.ProbeTypeId)?.Bonuses;
@@ -181,9 +181,9 @@ public sealed class SpaceProbes : ISpaceProbes
         if (committed.Refusal is { } commitRefusal)
         {
             if (commitRefusal == "ACTIVE_PROBE_LIMIT")
-                throw Notify("You cannot control more than eight active probes.");
+                throw MachoErrors.Notice("You cannot control more than eight active probes.");
             if (commitRefusal == "NO_CHARGES")
-                throw Notify("You do not have enough loaded scanner probes.");
+                throw MachoErrors.Notice("You do not have enough loaded scanner probes.");
             throw RefusalOf(commitRefusal, state.ModuleTypeId);
         }
         if (committed.Charge is { } spent && IsCurrentPilot(session, character, shipId, system))
@@ -346,11 +346,7 @@ public sealed class SpaceProbes : ISpaceProbes
             new ChargeQuantityChanged(shipId, charge.Flag, charge.TypeId, charge.Quantity, change.PreviousQuantity), fileTime);
     }
 
-    private ItemRow RowOf(Eve.Inventory.Item item)
-    {
-        var type = _statics.Type(item.TypeId);
-        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
-    }
+    private ItemRow RowOf(Eve.Inventory.Item item) => ItemRows.Of(item, _statics);
 
     /// <summary>A probe leaves: its record goes, its ball is taken out of space and its pilot is told (<c>OnRemoveProbe</c>).</summary>
     private async Task Forget(ScanProbeRecord record, CancellationToken cancellationToken)
@@ -369,17 +365,15 @@ public sealed class SpaceProbes : ISpaceProbes
 
     private static MachoWrappedException Refusal(string name) => MachoErrors.ThrowUserError(name);
 
-    private static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
-
     /// <summary>Maps launch refusals to the client's user errors.</summary>
     private MachoWrappedException RefusalOf(string reason, int launcherTypeId) => reason switch
     {
         "NOT_IN_SPACE" or "MODULE_NOT_FOUND" or "SHIP_NOT_FOUND" => Refusal("DeniedShipChanged"),
-        "MODULE_NOT_ONLINE" => Notify($"{_statics.Type(launcherTypeId)?.Name ?? "That module"} is offline."),
-        "INVALID_LAUNCHER" => Notify("That module cannot launch scanner probes."),
+        "MODULE_NOT_ONLINE" => MachoErrors.Notice($"{_statics.Type(launcherTypeId)?.Name ?? "That module"} is offline."),
+        "INVALID_LAUNCHER" => MachoErrors.Notice("That module cannot launch scanner probes."),
         "NO_CHARGES" => ModuleRefusals.Of(ModuleResult.Refusal("NO_AMMO", launcherTypeId), starting: true),
-        "INVALID_CHARGE" => Notify("The loaded charge is not a valid scanner probe."),
-        _ => Notify("That scanner probe does not fit in this probe launcher."),
+        "INVALID_CHARGE" => MachoErrors.Notice("The loaded charge is not a valid scanner probe."),
+        _ => MachoErrors.Notice("That scanner probe does not fit in this probe launcher."),
     };
 
     internal async Task<Dictionary<int, ProbeScanProfile>> ReadScanProfilesAsync(ClientSession session, long shipId,

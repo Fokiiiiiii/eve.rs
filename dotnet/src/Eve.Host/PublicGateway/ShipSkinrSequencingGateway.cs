@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -211,15 +212,11 @@ internal sealed class ShipSkinrSequencingGateway(
 
     private static AppliedShipSkin? DecodeAppliedSkin(long shipId, JsonObject? saved)
     {
-        var character = ReadSavedId(saved?["characterID"]);
+        var character = StoredJson.Integer(saved?["characterID"]);
         return saved is not null && character > 0
-            ? new AppliedShipSkin(shipId, character, ReadSavedId(saved["skinID"]), saved["skinHex"]?.GetValue<string>())
+            ? new AppliedShipSkin(shipId, character, StoredJson.Integer(saved["skinID"]), saved["skinHex"]?.GetValue<string>())
             : null;
     }
-
-    // Cache rows can contain CLR int/long values; on reload their numbers are JSON elements.
-    private static long ReadSavedId(JsonNode? value) =>
-        long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : 0;
 
     internal static async Task PublishShipSkinStateAsync(NoticeHub notices, ConnectedSessions? connected,
         ClientSession pilot, long characterId, long shipId, string? hex, byte[]? layout,
@@ -259,13 +256,13 @@ internal sealed class ShipSkinrSequencingGateway(
         else if (firstParty > 0)
         {
             var first = new ProtoWriter();
-            first.Message(1, Sequential(firstParty));
+            first.Message(1, ProtoWriter.Identifier(firstParty));
             skin.Message(1, first.ToArray());
         }
         else skin.Bool(3, true);
         var state = new ProtoWriter();
-        state.Message(1, Sequential(character));
-        state.Message(2, Sequential(shipId));
+        state.Message(1, ProtoWriter.Identifier(character));
+        state.Message(2, ProtoWriter.Identifier(shipId));
         state.Message(3, skin.ToArray());
         return state.ToArray();
     }
@@ -344,7 +341,7 @@ internal sealed class ShipSkinrSequencingGateway(
             var component = catalog.ComponentFor(reader.GetInt32(0));
             if (component is null) continue;
             var license = new ProtoWriter();
-            license.Message(1, Sequential(request.CharacterId!.Value));
+            license.Message(1, ProtoWriter.Identifier(request.CharacterId!.Value));
             license.Message(2, ComponentIdentifier(component.Id, component.CategoryId));
             if (reader.GetInt64(1) > 0) response.Message(1, license.ToArray());
             if (reader.GetBoolean(2)) response.Message(2, license.ToArray());
@@ -463,7 +460,7 @@ internal sealed class ShipSkinrSequencingGateway(
         var responseType = JobApi + "InitiateResponse";
         if (!ValidCharacter(request)) return Error(400, "INVALID_CHARACTER", responseType);
         if (!TryParseDesign(request.Payload, out var design)) return Error(400, "INVALID_DESIGN", responseType);
-        if (!ValidName(design.Name, design.LineName) ||
+        if (!ShipSkinrGateway.ValidName(design.Name, design.LineName) ||
             !catalog.TryValidateLayout(design.Layout, out var shipTypeId, out var tier, out _) ||
             tier is < 1 or > 18)
             return Error(400, "INVALID_DESIGN", responseType);
@@ -606,7 +603,7 @@ internal sealed class ShipSkinrSequencingGateway(
                 if (current is { State: "running" or "completed" })
                 {
                     var notice = new ProtoWriter();
-                    notice.Message(1, Uuid(jobId));
+                    notice.Message(1, ShipSkinrGateway.EncodeDraftIdentifier(jobId));
                     notices.Publish(JobApi + (current.State == "running" ? "StartedNotice" : "CompletedNotice"),
                         notice.ToArray(), character: character, account: account);
                     return;
@@ -636,7 +633,7 @@ internal sealed class ShipSkinrSequencingGateway(
                     return;
                 }
                 var notice = new ProtoWriter();
-                notice.Message(1, Uuid(job.Id));
+                notice.Message(1, ShipSkinrGateway.EncodeDraftIdentifier(job.Id));
                 notices.Publish(JobApi + (job.State == "completed" ? "CompletedNotice" : "StartedNotice"),
                     notice.ToArray(), character: job.CharacterId, account: account);
             },
@@ -652,7 +649,7 @@ internal sealed class ShipSkinrSequencingGateway(
         foreach (var job in jobs)
         {
             var entry = new ProtoWriter();
-            entry.Message(1, Uuid(job.Id));
+            entry.Message(1, ShipSkinrGateway.EncodeDraftIdentifier(job.Id));
             entry.Message(2, EncodeJobAttributes(job));
             response.Message(1, entry.ToArray());
         }
@@ -974,7 +971,7 @@ internal sealed class ShipSkinrSequencingGateway(
     internal static byte[] EncodeInitiateResponse(SkinJob job)
     {
         var response = new ProtoWriter();
-        response.Message(1, Uuid(job.Id));
+        response.Message(1, ShipSkinrGateway.EncodeDraftIdentifier(job.Id));
         response.Message(2, EncodeJobAttributes(job));
         return response.ToArray();
     }
@@ -985,7 +982,7 @@ internal sealed class ShipSkinrSequencingGateway(
         var skin = new ProtoWriter();
         skin.String(1, job.SkinHex);
         attributes.Message(1, skin.ToArray());
-        attributes.Message(2, Sequential(job.CharacterId));
+        attributes.Message(2, ProtoWriter.Identifier(job.CharacterId));
         attributes.Uint(3, (ulong)job.Quantity);
         if (job.State == "completed")
             attributes.Message(7, Timestamp(job.CompletedMs ?? job.DueMs));
@@ -1002,7 +999,7 @@ internal sealed class ShipSkinrSequencingGateway(
         var payload = new ProtoWriter();
         payload.String(1, design.Name);
         payload.String(2, design.LineName);
-        payload.Message(3, Sequential(design.CharacterId));
+        payload.Message(3, ProtoWriter.Identifier(design.CharacterId));
         payload.Message(4, design.Layout);
         var tier = new ProtoWriter();
         tier.Uint(1, (ulong)design.Tier);
@@ -1311,7 +1308,7 @@ internal sealed class ShipSkinrSequencingGateway(
     private static byte[] LicenseIdentifier(long character, string hex)
     {
         var identifier = new ProtoWriter();
-        identifier.Message(1, Sequential(character));
+        identifier.Message(1, ProtoWriter.Identifier(character));
         var skin = new ProtoWriter();
         skin.String(1, hex);
         identifier.Message(2, skin.ToArray());
@@ -1339,7 +1336,7 @@ internal sealed class ShipSkinrSequencingGateway(
     private static byte[] ComponentIdentifier(int id, int category)
     {
         var component = new ProtoWriter();
-        component.Message(category == 2 ? 2 : 1, Sequential(id));
+        component.Message(category == 2 ? 2 : 1, ProtoWriter.Identifier(id));
         return component.ToArray();
     }
 
@@ -1388,20 +1385,6 @@ internal sealed class ShipSkinrSequencingGateway(
         {
             return "";
         }
-    }
-
-    private static byte[] Uuid(Guid id)
-    {
-        var identifier = new ProtoWriter();
-        identifier.Bytes(1, id.ToByteArray(bigEndian: true));
-        return identifier.ToArray();
-    }
-
-    private static byte[] Sequential(long value)
-    {
-        var identifier = new ProtoWriter();
-        identifier.Uint(1, (ulong)value);
-        return identifier.ToArray();
     }
 
     private static byte[] Timestamp(long unixMilliseconds)
@@ -1481,11 +1464,6 @@ internal sealed class ShipSkinrSequencingGateway(
 
     private static bool IsHex(string value) =>
         value.Length == 64 && value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
-
-    private static bool ValidName(string name, string lineName) =>
-        name.EnumerateRunes().Count() is > 0 and <= 20 &&
-        lineName.EnumerateRunes().Count() <= 50 &&
-        !(name + lineName).Any(char.IsControl);
 
     private static bool TryParseDesign(byte[] payload, out SequenceDesign design)
     {

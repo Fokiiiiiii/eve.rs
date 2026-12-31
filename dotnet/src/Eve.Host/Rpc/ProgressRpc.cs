@@ -100,7 +100,7 @@ internal sealed partial class CharacterServicesComposition
                 isInActiveDungeon: async (call, ct) =>
                 {
                     var characterId = call.Session.GetInt("charid") ?? call.Session.GetInt("characterID") ?? 0;
-                    var agentId = LoginInitializationGameStoreProjection.PositiveId(call.Arg(0));
+                    var agentId = WireRead.Positive(call.Arg(0));
                     if (characterId <= 0 || agentId <= 0) return false;
                     return (await ReadMissionTrackerContextAsync(characterId, agentId, call.Session, ct)).InActiveDungeon;
                 }),

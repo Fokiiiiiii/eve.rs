@@ -128,8 +128,7 @@ internal sealed partial class CorporationProjectGateway
                     await types.GetAsync(after.TypeId, ct) is { } type)
                     ShipNotifications.SendItemChange(session,
                         new ItemChanged(after, sourceId, (int)sourceFlag, delivery.PreviousQuantity, actor),
-                        item => new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                            item.QuantityForClient(), type.GroupId, type.CategoryId));
+                        item => ItemRows.Of(item, type));
                 return Success(Write(w => w.Message(1, EncodeIdentifier(receipt))));
             case "Get":
             case "GetForManager":
@@ -149,7 +148,7 @@ internal sealed partial class CorporationProjectGateway
             case "GetParticipationDetails":
                 return Page((await store.ParticipantsAsync(actor, id(), ct)).Select(p => Write(w =>
                 {
-                    w.Message(1, EncodeTypeId(p.Character));
+                    w.Message(1, ProtoWriter.Identifier(p.Character));
                     w.Uint(2, (ulong)p.State);
                     w.Uint(3, (ulong)p.Progress);
                 })), Message(data, 2));
@@ -163,7 +162,7 @@ internal sealed partial class CorporationProjectGateway
                     foreach (var system in systems)
                         w.Message(1, Write(b =>
                         {
-                            b.Message(1, EncodeTypeId(system));
+                            b.Message(1, ProtoWriter.Identifier(system));
                             foreach (var project in bySystem[system]) b.Message(2, EncodeIdentifier(project));
                         }));
                 });
@@ -227,7 +226,7 @@ internal sealed partial class CorporationProjectGateway
         hub.Publish(Api + "ParticipantContributedNotice", Write(w =>
         {
             w.Message(1, id);
-            w.Message(2, EncodeTypeId(actor));
+            w.Message(2, ProtoWriter.Identifier(actor));
             w.Uint(3, (ulong)personal);
         }), actor);
         var progress = Write(w =>
@@ -261,7 +260,7 @@ internal sealed partial class CorporationProjectGateway
         }
         var audience = managers.Concat(viewers).Append(change.Actor).Where(id => id > 0);
         if (change.Redeemed > 0)
-            Send("ParticipantRewardRedeemed", [change.Actor], w => w.Message(2, EncodeTypeId(change.Actor)));
+            Send("ParticipantRewardRedeemed", [change.Actor], w => w.Message(2, ProtoWriter.Identifier(change.Actor)));
         else if (change.Participation != 0)
         {
             if (change.Participation == (int)Participation.Committed)
@@ -274,7 +273,7 @@ internal sealed partial class CorporationProjectGateway
             {
                 Send("ParticipantRemoved", audience, w => w.Uint(2, (ulong)change.Committed));
                 if (change.Participation == (int)Participation.Kicked)
-                    Send("ParticipantKicked", [change.Actor], w => w.Message(2, EncodeTypeId(change.Actor)));
+                    Send("ParticipantKicked", [change.Actor], w => w.Message(2, ProtoWriter.Identifier(change.Actor)));
             }
         }
         else if (change.Delta > 0)

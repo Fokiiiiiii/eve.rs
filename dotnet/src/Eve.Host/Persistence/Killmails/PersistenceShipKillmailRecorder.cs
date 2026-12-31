@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -358,9 +359,9 @@ internal sealed class PersistenceShipKillmailRecorder(
             XmlAttribute(xml, "f", attacker["factionID"]);
             XmlAttribute(xml, "s", attacker["shipTypeID"]);
             XmlAttribute(xml, "w", attacker["weaponTypeID"]);
-            XmlAttribute(xml, "d", JsonValue.Create(Math.Truncate(Number(attacker["damageDone"]))));
+            XmlAttribute(xml, "d", JsonValue.Create(Math.Truncate(StoredJson.Number(attacker["damageDone"]))));
             xml.Append(" t=\"").Append(XmlEscape(attacker["securityStatus"] is null ? "0.0" :
-                Number(attacker["securityStatus"]).ToString("0.0", CultureInfo.InvariantCulture))).Append("\" />");
+                StoredJson.Number(attacker["securityStatus"]).ToString("0.0", CultureInfo.InvariantCulture))).Append("\" />");
         }
         xml.Append("</attackers><items>");
         foreach (var item in items.OfType<JsonObject>())
@@ -370,7 +371,7 @@ internal sealed class PersistenceShipKillmailRecorder(
 
     private static void AppendContainerXml(StringBuilder xml, JsonObject item)
     {
-        var dropped = Number(item["qtyDropped"]) > 0;
+        var dropped = StoredJson.Number(item["qtyDropped"]) > 0;
         List<JsonObject>? displaced = null;
         StartItemXml(xml, item, item["qtyDropped"], item["qtyDestroyed"]);
         if (item["contents"] is JsonArray children)
@@ -378,12 +379,12 @@ internal sealed class PersistenceShipKillmailRecorder(
             foreach (var child in children.OfType<JsonObject>())
             {
                 var matching = child[dropped ? "qtyDropped" : "qtyDestroyed"];
-                if (Number(matching) > 0)
+                if (StoredJson.Number(matching) > 0)
                 {
                     StartItemXml(xml, child, dropped ? matching : null, dropped ? null : matching);
                     xml.Append("</i>");
                 }
-                if (Number(child[dropped ? "qtyDestroyed" : "qtyDropped"]) > 0)
+                if (StoredJson.Number(child[dropped ? "qtyDestroyed" : "qtyDropped"]) > 0)
                     (displaced ??= []).Add(child);
             }
         }
@@ -421,11 +422,6 @@ internal sealed class PersistenceShipKillmailRecorder(
         .Replace("\"", "&quot;", StringComparison.Ordinal)
         .Replace("<", "&lt;", StringComparison.Ordinal)
         .Replace(">", "&gt;", StringComparison.Ordinal);
-
-    private static double Number(JsonNode? value) =>
-        double.TryParse(value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var result) && double.IsFinite(result)
-            ? result
-            : 0;
 
     private static string KillmailHash(JsonObject record)
     {

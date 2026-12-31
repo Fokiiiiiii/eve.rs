@@ -164,7 +164,7 @@ internal static class ShipSkinrGateway
         }
     }
 
-    private static bool ValidName(string name, string lineName) =>
+    internal static bool ValidName(string name, string lineName) =>
         name.EnumerateRunes().Count() is > 0 and <= 20 &&
         lineName.EnumerateRunes().Count() <= 50 &&
         !(name + lineName).Any(char.IsControl);
@@ -237,7 +237,7 @@ internal static class ShipSkinrGateway
         return attributes.ToArray();
     }
 
-    private static byte[] EncodeDraftIdentifier(Guid id)
+    internal static byte[] EncodeDraftIdentifier(Guid id)
     {
         var identifier = new ProtoWriter();
         identifier.Bytes(1, id.ToByteArray(bigEndian: true));

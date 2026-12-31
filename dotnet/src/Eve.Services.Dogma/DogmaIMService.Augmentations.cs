@@ -9,7 +9,7 @@ public sealed partial class DogmaIMService
     [Method("InjectImplant")]
     public async ValueTask<PyValue> InjectImplant(ServiceCall call)
     {
-        await AugmentationsOf().InjectImplantAsync(call.Session, CharacterOf(call), IdOf(call.Arg(0)) ?? 0, call.Cancellation);
+        await AugmentationsOf().InjectImplantAsync(call.Session, CharacterOf(call), WireRead.Integer(call.Arg(0)) ?? 0, call.Cancellation);
         return None;
     }
 
@@ -17,7 +17,7 @@ public sealed partial class DogmaIMService
     [Method("DestroyImplant")]
     public async ValueTask<PyValue> DestroyImplant(ServiceCall call)
     {
-        await AugmentationsOf().DestroyImplantAsync(call.Session, CharacterOf(call), IdOf(call.Arg(0)) ?? 0, call.Cancellation);
+        await AugmentationsOf().DestroyImplantAsync(call.Session, CharacterOf(call), WireRead.Integer(call.Arg(0)) ?? 0, call.Cancellation);
         return None;
     }
 
@@ -25,8 +25,8 @@ public sealed partial class DogmaIMService
     [Method("UseBooster")]
     public async ValueTask<PyValue> UseBooster(ServiceCall call)
     {
-        var location = IdOf(call.Arg(1)) ?? 0;
-        await AugmentationsOf().UseBoosterAsync(call.Session, CharacterOf(call), IdOf(call.Arg(0)) ?? 0, location > 0 ? location : null, call.Cancellation);
+        var location = WireRead.Integer(call.Arg(1)) ?? 0;
+        await AugmentationsOf().UseBoosterAsync(call.Session, CharacterOf(call), WireRead.Integer(call.Arg(0)) ?? 0, location > 0 ? location : null, call.Cancellation);
         return None;
     }
 

@@ -17,26 +17,8 @@ internal sealed class LanceEffect : ShipEffect
 {
     public override IReadOnlyCollection<string> EffectNames { get; } = ["doomsdayBeamDOT"];
 
-    protected override string? Refusal(ModuleEffectContext module)
-    {
-        if (module.Aim is not { Count: 3 } aim || DoomsdayStrike.Unit(aim) is null)
-        {
-            return "TARGET_POINT_REQUIRED";
-        }
-        // the static data says the shape is a cylinder (doomsdayAOEShape 1); another shape would be a different body, not this one
-        if (module.Value(DoomsdayAoeShape, 0) != 1)
-        {
-            return "SUPERWEAPON_LANCE_NOT_IMPLEMENTED";
-        }
-        return DoomsdayStrike.Of(module, aim) is { IsValid: true } ? null : "SUPERWEAPON_LANCE_DATA_MISSING";
-    }
+    // the static data gives this family its shape; another shape would be a different body, not this one
+    protected override string? Refusal(ModuleEffectContext module) => DoomsdayStrike.Refusal(module, 1, "LANCE");
 
-    protected override SimEffect Build(ModuleEffectContext module)
-    {
-        var (duration, capacitor, durationAttribute) = module.Cycle();
-        SimChange[] told = [new(module.ModuleId, CapacitorNeed, capacitor), new(module.ModuleId, durationAttribute, Three(duration))];
-        return new SimEffect(
-            module.ModuleId, module.Module.TypeId, module.Effect.Id, module.Effect.Guid, duration, capacitor, Math.Max(1, module.Repeat), 0, null, null, told, told, null,
-            DoomsdayStrike.Of(module, module.Aim!, beacon: true));
-    }
+    protected override SimEffect Build(ModuleEffectContext module) => DoomsdayStrike.Effect(module);
 }

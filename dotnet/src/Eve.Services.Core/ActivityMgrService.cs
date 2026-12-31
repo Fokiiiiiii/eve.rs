@@ -18,7 +18,7 @@ public sealed partial class ActivityMgrService(IActivityMgrStateStore stateStore
         call.Cancellation.ThrowIfCancellationRequested();
         var state = await ReadState(call.Session, call.Cancellation)
             ?? throw new InvalidOperationException("The activity state is unavailable for this character.");
-        return new PyList([.. state.SeenActivityIds.Order().Select(WireId)]);
+        return new PyList([.. state.SeenActivityIds.Order().Select(InventoryWire.Id)]);
     }
 
     [Method("ActivitySeen")]
@@ -69,8 +69,4 @@ public sealed partial class ActivityMgrService(IActivityMgrStateStore stateStore
         PyNone => fallback,
         _ => fallback,
     };
-
-    private static PyValue WireId(long value) => value <= int.MaxValue
-        ? new PyInt((int)value)
-        : new PyLong(value);
 }

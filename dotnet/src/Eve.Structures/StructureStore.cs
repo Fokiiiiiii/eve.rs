@@ -687,9 +687,9 @@ public sealed partial class StructureStore
                 ON CONFLICT (structure_id) DO NOTHING
                 """), cancellationToken,
                 id, (int)Integer(row["typeID"]), (int)Integer(row["solarSystemID"]),
-                Real(position?["x"]), Real(position?["y"]), Real(position?["z"]), Real(row["yaw"]),
+                StoredJson.Number(position?["x"]), StoredJson.Number(position?["y"]), StoredJson.Number(position?["z"]), StoredJson.Number(row["yaw"]),
                 Integer(row["ownerCorpID"] ?? row["corporationID"]), Math.Max(0, Integer(row["allianceID"])),
-                Text(row["itemName"] ?? row["name"] ?? row["structureName"]), Text(row["description"]), Integer(row["profileID"]),
+                StoredJson.Text(row["itemName"] ?? row["name"] ?? row["structureName"]), StoredJson.Text(row["description"]), Integer(row["profileID"]),
                 // a record without a state is one of a structure that already works
                 (short)(hasState ? Integer(row["state"]) : StructureState.ShieldVulnerable), Integer(row["stateStartedAt"]), Integer(row["stateEndsAt"]), Integer(row["timerPausedAt"]),
                 (short)upkeepState, Truthy(row["hasQuantumCore"]),
@@ -734,11 +734,6 @@ public sealed partial class StructureStore
             ? (long)Math.Truncate(number)
             : 0;
     }
-
-    private static double Real(JsonNode? value) =>
-        double.TryParse(value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) ? number : 0;
-
-    private static string Text(JsonNode? value) => value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : "";
 
     private static bool Truthy(JsonNode? value) => value switch
     {

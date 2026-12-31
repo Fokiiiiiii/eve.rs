@@ -134,13 +134,6 @@ public sealed class AirNpeService(
     private static long CharacterId(ServiceCall call)
     {
         var characterId = call.Session.CharacterId.GetValueOrDefault();
-        return characterId > 0 ? characterId : Positive(call.Session.Get("charid"));
+        return characterId > 0 ? characterId : WireRead.Positive(call.Session.Get("charid"));
     }
-
-    private static long Positive(PyValue? value) => value switch
-    {
-        PyInt integer when integer.Value > 0 => integer.Value,
-        PyLong integer when integer.Value > 0 => integer.Value,
-        _ => 0,
-    };
 }

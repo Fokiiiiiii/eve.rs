@@ -142,7 +142,7 @@ internal sealed class LocalChatGateway
 
         var safeMessage = WebUtility.HtmlEncode(message);
         var notice = new ProtoWriter();
-        notice.Message(1, EncodeIdentifier(characterId));
+        notice.Message(1, ProtoWriter.Identifier(characterId));
         WriteChannel(notice, channel.Value, 4);
         notice.String(3, safeMessage);
         if (kind == ChannelKind.Local && _rooms.IsDelayed(channel.Value.Id))
@@ -211,7 +211,7 @@ internal sealed class LocalChatGateway
 
             var notice = new ProtoWriter();
             notice.Message(1, EncodeCharacter(session));
-            notice.Message(2, EncodeIdentifier(systemId));
+            notice.Message(2, ProtoWriter.Identifier(systemId));
             PublishToSystem(systemId, MemberRefreshNotice, notice.ToArray());
         }
     }
@@ -230,7 +230,7 @@ internal sealed class LocalChatGateway
     {
         var notice = new ProtoWriter();
         notice.Message(1, EncodeCharacter(session));
-        notice.Message(2, EncodeIdentifier(systemId));
+        notice.Message(2, ProtoWriter.Identifier(systemId));
         PublishToSystem(systemId, JoinNotice, notice.ToArray(), characterId);
     }
 
@@ -244,8 +244,8 @@ internal sealed class LocalChatGateway
     private void PublishLeave(long systemId, long characterId)
     {
         var notice = new ProtoWriter();
-        notice.Message(1, EncodeIdentifier(characterId));
-        notice.Message(2, EncodeIdentifier(systemId));
+        notice.Message(1, ProtoWriter.Identifier(characterId));
+        notice.Message(2, ProtoWriter.Identifier(systemId));
         PublishToSystem(systemId, LeaveNotice, notice.ToArray(), characterId);
     }
 
@@ -254,7 +254,7 @@ internal sealed class LocalChatGateway
         var notice = new ProtoWriter();
         foreach (var member in VisibleMembers(systemId))
             notice.Message(1, EncodeCharacter(member));
-        notice.Message(2, EncodeIdentifier(systemId));
+        notice.Message(2, ProtoWriter.Identifier(systemId));
         _notices.Publish(MembershipNotice, notice.ToArray(), character: recipientCharacterId);
     }
 
@@ -376,10 +376,10 @@ internal sealed class LocalChatGateway
 
     private static void WriteChannel(ProtoWriter writer, ChannelAddress channel, int kindField)
     {
-        writer.Message(2, EncodeIdentifier(channel.Id));
+        writer.Message(2, ProtoWriter.Identifier(channel.Id));
         writer.Uint(kindField, (ulong)channel.Kind);
-        if (channel.ParentId > 0) writer.Message(kindField + 1, EncodeIdentifier(channel.ParentId));
-        if (channel.RootId > 0) writer.Message(kindField + 2, EncodeIdentifier(channel.RootId));
+        if (channel.ParentId > 0) writer.Message(kindField + 1, ProtoWriter.Identifier(channel.ParentId));
+        if (channel.RootId > 0) writer.Message(kindField + 2, ProtoWriter.Identifier(channel.RootId));
     }
 
     private static long CurrentSystem(ClientSession session) => LocalChatRooms.CurrentSystem(session);
@@ -390,22 +390,15 @@ internal sealed class LocalChatGateway
         return field.Number == number ? Encoding.UTF8.GetString(field.Bytes.Span) : "";
     }
 
-    private static byte[] EncodeIdentifier(long sequential)
-    {
-        var writer = new ProtoWriter();
-        writer.Uint(1, (ulong)sequential);
-        return writer.ToArray();
-    }
-
     private static byte[] EncodeCharacter(ClientSession session)
     {
         var character = new ProtoWriter();
-        character.Message(1, EncodeIdentifier(session.CharacterId ?? 0));
-        character.Message(2, EncodeIdentifier(session.GetInt("corpid") ?? 0));
+        character.Message(1, ProtoWriter.Identifier(session.CharacterId ?? 0));
+        character.Message(2, ProtoWriter.Identifier(session.GetInt("corpid") ?? 0));
         var alliance = session.GetInt("allianceid") ?? 0;
-        if (alliance > 0) character.Message(4, EncodeIdentifier(alliance)); else character.Bool(3, true);
+        if (alliance > 0) character.Message(4, ProtoWriter.Identifier(alliance)); else character.Bool(3, true);
         var faction = session.GetInt("warfactionid") ?? 0;
-        if (faction > 0) character.Message(6, EncodeIdentifier(faction)); else character.Bool(5, true);
+        if (faction > 0) character.Message(6, ProtoWriter.Identifier(faction)); else character.Bool(5, true);
         character.Uint(7, (ulong)Classification(session));
         return character.ToArray();
     }

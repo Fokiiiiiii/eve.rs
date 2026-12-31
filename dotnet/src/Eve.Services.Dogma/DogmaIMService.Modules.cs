@@ -24,7 +24,7 @@ public sealed partial class DogmaIMService
 
     /// <summary>The effect a call names: a module's by its name, a starbase structure's by its number (the client's <c>const.effectOnlineForStructures</c>).</summary>
     private static string EffectOf(ServiceCall call) =>
-        JsSemantics.StringValue(call.Arg(1)) ?? IdOf(call.Arg(1))?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        JsSemantics.StringValue(call.Arg(1)) ?? WireRead.Integer(call.Arg(1))?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
 
     /// <summary>Whether the call names the module online effect by name or SDE effect ID.</summary>
     private bool IsOnlineEffect(ServiceCall call)
@@ -47,7 +47,7 @@ public sealed partial class DogmaIMService
     [Method("Activate")]
     public async ValueTask<PyValue> Activate(ServiceCall call)
     {
-        var itemId = IdOf(call.Arg(0)) ?? 0;
+        var itemId = WireRead.Integer(call.Arg(0)) ?? 0;
         var effect = EffectOf(call);
         if (IsOnlineEffect(call))
         {
@@ -62,8 +62,8 @@ public sealed partial class DogmaIMService
                 return new PyInt(1);
             return None;
         }
-        var target = IdOf(call.Arg(2)) ?? 0;
-        var repeat = (int)Math.Clamp(IdOf(call.Arg(3)) ?? 1, 1, int.MaxValue);
+        var target = WireRead.Integer(call.Arg(2)) ?? 0;
+        var repeat = (int)Math.Clamp(WireRead.Integer(call.Arg(3)) ?? 1, 1, int.MaxValue);
         if (BoundContextOf(call) is not null && call.Session.CharacterId is { } character)
         {
             using var access = Eve.Inventory.PgItemStore.AuthorizeSecureContainerItems(call.Session.SecureContainerGrants(), character,
@@ -83,7 +83,7 @@ public sealed partial class DogmaIMService
     [Method("Deactivate")]
     public async ValueTask<PyValue> Deactivate(ServiceCall call)
     {
-        var module = IdOf(call.Arg(0)) ?? 0;
+        var module = WireRead.Integer(call.Arg(0)) ?? 0;
         var effect = EffectOf(call);
         if (IsOnlineEffect(call))
         {
@@ -104,8 +104,8 @@ public sealed partial class DogmaIMService
     {
         var ids = call.Arg(0) switch
         {
-            PyList list => list.Items.Select(IdOf).OfType<long>().ToArray(),
-            PyTuple tuple => tuple.Items.Select(IdOf).OfType<long>().ToArray(),
+            PyList list => list.Items.Select(WireRead.Integer).OfType<long>().ToArray(),
+            PyTuple tuple => tuple.Items.Select(WireRead.Integer).OfType<long>().ToArray(),
             _ => [],
         };
         return injectSkillBooks is null
@@ -116,8 +116,8 @@ public sealed partial class DogmaIMService
     [Method("Overload")]
     public async ValueTask<PyValue> Overload(ServiceCall call)
     {
-        var module = IdOf(call.Arg(0)) ?? 0;
-        var effect = (int)Math.Clamp(IdOf(call.Arg(1)) ?? 0, int.MinValue, int.MaxValue);
+        var module = WireRead.Integer(call.Arg(0)) ?? 0;
+        var effect = (int)Math.Clamp(WireRead.Integer(call.Arg(1)) ?? 0, int.MinValue, int.MaxValue);
         await ModuleOrderAsync(call, modules => modules.OverloadAsync(call.Session, module, effect, true, call.Cancellation), starting: true);
         return InventoryWire.Id(module);
     }
@@ -126,8 +126,8 @@ public sealed partial class DogmaIMService
     [Method("StopOverload")]
     public async ValueTask<PyValue> StopOverload(ServiceCall call)
     {
-        var module = IdOf(call.Arg(0)) ?? 0;
-        var effect = (int)Math.Clamp(IdOf(call.Arg(1)) ?? 0, int.MinValue, int.MaxValue);
+        var module = WireRead.Integer(call.Arg(0)) ?? 0;
+        var effect = (int)Math.Clamp(WireRead.Integer(call.Arg(1)) ?? 0, int.MinValue, int.MaxValue);
         await ModuleOrderAsync(call, modules => modules.OverloadAsync(call.Session, module, effect, false, call.Cancellation), starting: false);
         return InventoryWire.Id(module);
     }
@@ -136,7 +136,7 @@ public sealed partial class DogmaIMService
     [Method("OverloadRack")]
     public async ValueTask<PyValue> OverloadRack(ServiceCall call)
     {
-        var module = IdOf(call.Arg(0)) ?? 0;
+        var module = WireRead.Integer(call.Arg(0)) ?? 0;
         var result = await ModuleOrderAsync(call, space => space.OverloadRackAsync(call.Session, module, true, call.Cancellation), starting: true);
         return new PyList([.. result.ModuleIds.Select(id => new PyLong(id))]);
     }
@@ -145,7 +145,7 @@ public sealed partial class DogmaIMService
     [Method("StopOverloadRack")]
     public async ValueTask<PyValue> StopOverloadRack(ServiceCall call)
     {
-        var module = IdOf(call.Arg(0)) ?? 0;
+        var module = WireRead.Integer(call.Arg(0)) ?? 0;
         var result = await ModuleOrderAsync(call, space => space.OverloadRackAsync(call.Session, module, false, call.Cancellation), starting: false);
         return new PyList([.. result.ModuleIds.Select(id => new PyLong(id))]);
     }

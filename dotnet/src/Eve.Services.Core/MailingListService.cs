@@ -1,3 +1,4 @@
+using Eve.Data;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -191,9 +192,9 @@ public sealed class MailingListService : IService
 
     private static PyValue Summary(JsonObject record, long id, long characterId)
     {
-        var rawName = Text(record["displayName"]);
+        var rawName = StoredJson.Text(record["displayName"]);
         if (rawName.Length == 0)
-            rawName = Text(record["name"]);
+            rawName = StoredJson.Text(record["name"]);
         var displayName = Regex.Replace(BoundedText(JsonValue.Create(rawName), 60), @"[\s\uFEFF]+", " ").Trim();
         var name = StoredNameKey(record);
         var role = MemberAccess(record, characterId);
@@ -233,8 +234,8 @@ public sealed class MailingListService : IService
 
     private static string StoredName(JsonObject record)
     {
-        var displayName = Text(record["displayName"]);
-        return displayName.Length == 0 ? Text(record["name"]) : displayName;
+        var displayName = StoredJson.Text(record["displayName"]);
+        return displayName.Length == 0 ? StoredJson.Text(record["name"]) : displayName;
     }
 
     private static PyValue Members(JsonObject list)
@@ -277,10 +278,9 @@ public sealed class MailingListService : IService
     private static long Integer(double value) => double.IsFinite(value) && value >= long.MinValue && value < (double)long.MaxValue ? (long)Math.Truncate(value) : 0;
     private static int Access(double value) => Math.Truncate(value) == 0 ? 0 : 1;
     private static int Role(double value) => Math.Truncate(value) switch { 0 => 0, 2 => 2, 3 => 3, _ => 1 };
-    private static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
     private static string BoundedText(JsonNode? node, int length)
     {
-        var text = JsNumber.TrimJs(Text(node));
+        var text = JsNumber.TrimJs(StoredJson.Text(node));
         return text.Length > length ? text[..length] : text;
     }
 

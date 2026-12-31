@@ -55,7 +55,7 @@ internal sealed class AchievementGateway(AchievementCatalog? catalog, Achievemen
                 return (404, []);
             var writer = new ProtoWriter();
             if (progress.Completed)
-                writer.Message(1, Timestamp(progress.At));
+                writer.Message(1, ProtoWriter.Timestamp(progress.At));
             else
                 writer.Bool(2, true);
             writer.Uint(3, progress.Progress);
@@ -112,7 +112,7 @@ internal sealed class AchievementGateway(AchievementCatalog? catalog, Achievemen
                 foreach (var reward in entry.Rewards)
                     row.Message(3, SkillPlanWire.EncodeIdentifier(reward.Id));
                 // The definition has no configured claim deadline.
-                row.Message(4, Timestamp(int.MaxValue * 1000L));
+                row.Message(4, ProtoWriter.Timestamp(int.MaxValue * 1000L));
                 writer.Message(1, row.ToArray());
             }
             if (sources.Count > size)
@@ -246,19 +246,11 @@ internal sealed class AchievementGateway(AchievementCatalog? catalog, Achievemen
     private static Guid Id(ReadOnlyMemory<byte> payload, int field) =>
         SkillPlanWire.IdentifierOf(SkillPlanWire.Message(payload, field) ?? ReadOnlyMemory<byte>.Empty);
 
-    private static byte[] Timestamp(long milliseconds)
-    {
-        var writer = new ProtoWriter();
-        writer.Uint(1, (ulong)(milliseconds / 1000));
-        writer.Uint(2, (ulong)(milliseconds % 1000) * 1_000_000);
-        return writer.ToArray();
-    }
-
     private static byte[] EncodeMilestone(Reached reached)
     {
         var writer = new ProtoWriter();
         writer.Message(1, SkillPlanWire.EncodeIdentifier(reached.Milestone.Id));
-        writer.Message(2, Timestamp(reached.At));
+        writer.Message(2, ProtoWriter.Timestamp(reached.At));
         if (reached.Kind == 1)
             writer.Uint(3, reached.Milestone.Points);
         return writer.ToArray();

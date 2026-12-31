@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 136
+PROTOCOL_VERSION = 137
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "HeatProfile": 41, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -752,7 +752,8 @@ def build(m):
                      + struct.pack("<I", len(m["targets"])) + b"".join(i64(t) for t in m["targets"]))
     if k == "TargetRefused":
         return frame(k, u64(m["sessionId"]) + bytes([m["command"]]) + s(m["reason"])
-                     + struct.pack("<i", m["targetType"]) + struct.pack("<dd", m["desiredRange"], m["actualDistance"]))
+                     + struct.pack("<i", m["targetType"]) + struct.pack("<dd", m["desiredRange"], m["actualDistance"])
+                     + i64(m["sourceShip"]))
     if k == "Jumped":
         return frame(k, u64(m["sessionId"]) + struct.pack("<i", m["fromSystem"]) + i64(m["fromGate"])
                      + struct.pack("<i", m["toSystem"]) + i64(m["toGate"]))
@@ -1623,9 +1624,13 @@ valid = [
     {"name": "targets none", "kind": "Targets", "sessionId": "1790646377000015", "command": 14, "pending": False,
      "targets": []},
     {"name": "target refused out of range", "kind": "TargetRefused", "sessionId": "1790646377000015", "command": 10,
-     "reason": "TARGET_OUT_OF_RANGE", "targetType": 92885, "desiredRange": 29700.0, "actualDistance": 306288156879.55023},
+     "reason": "TARGET_OUT_OF_RANGE", "targetType": 92885, "desiredRange": 29700.0, "actualDistance": 306288156879.55023,
+     "sourceShip": "0"},
     {"name": "target refused without figures", "kind": "TargetRefused", "sessionId": "1790646377000015", "command": 10,
-     "reason": "TARGET_SELF", "targetType": 0, "desiredRange": 0.0, "actualDistance": 0.0},
+     "reason": "TARGET_SELF", "targetType": 0, "desiredRange": 0.0, "actualDistance": 0.0, "sourceShip": "0"},
+    {"name": "warp refused by a ship's field", "kind": "TargetRefused", "sessionId": "1790646377000015", "command": 8,
+     "reason": "WARP_DISRUPTED_BY_BUBBLE", "targetType": 12013, "desiredRange": 16000.0, "actualDistance": 100.0,
+     "sourceShip": "980050000077"},
     {"name": "jumped", "kind": "Jumped", "sessionId": "1790646377000015", "fromSystem": 30100032,
      "fromGate": "50016630", "toSystem": 30100034, "toGate": "50016839"},
     {"name": "destroyed with a wreck of the scene's own", "kind": "Destroyed", "sessionId": "4611686018427387905",

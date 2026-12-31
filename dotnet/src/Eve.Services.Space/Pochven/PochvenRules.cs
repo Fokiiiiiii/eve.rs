@@ -15,6 +15,12 @@ public static class PochvenRules
     /// <summary>The NPC LP Store threshold with the Triglavian Collective (EVE University Pochven rules).</summary>
     public const double LoyaltyStoreMinimumStanding = -0.01;
 
+    /// <summary>The Triglavian standing a conduit to a home system asks for.</summary>
+    public const int HomeConduitStanding = 6;
+
+    /// <summary>The home systems: Kino, Archee and Niarja.</summary>
+    public static bool IsHomeSystem(int solarSystemId) => solarSystemId is 30_001_372 or 30_002_702 or 30_003_504;
+
     public static bool HasLoyaltyStoreStanding(double standing) => standing >= LoyaltyStoreMinimumStanding;
 
     /// <summary>The NPC corporation each faction names in the SDE (<c>factions.corporationID</c>).</summary>

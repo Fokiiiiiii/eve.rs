@@ -2672,6 +2672,7 @@ private static void WriteStructureDamageCorrelation(
                 w.I32(m.TargetType);
                 w.F64(m.DesiredRange);
                 w.F64(m.ActualDistance);
+                w.I64(m.SourceShip);
                 break;
             default:
                 throw new ArgumentException($"cannot encode {message.GetType().Name}", nameof(message));

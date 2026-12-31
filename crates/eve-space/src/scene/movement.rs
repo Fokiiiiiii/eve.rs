@@ -177,7 +177,7 @@ impl Scene {
         let before = pilot.ship.position;
         let milestones = settle(pilot, &system, ship_target, now, |position, at| {
             scrambled
-                || bubbles.iter().any(|(centre, range, _, expiry)| {
+                || bubbles.iter().any(|(centre, range, _, expiry, _)| {
                     expiry.is_none_or(|end| end > at)
                         && crate::deployable::distance(position, *centre) <= *range
                 })

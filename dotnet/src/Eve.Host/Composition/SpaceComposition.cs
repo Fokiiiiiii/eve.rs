@@ -382,6 +382,8 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.ModuleCombatActivityUpdated = crimewatchRuntime.RefreshModuleCombatActivityAsync;
             spaceSessions.PilotCombatActivitiesEnded = crimewatchRuntime.EndModuleCombatActivitiesOfAsync;
             spaceSessions.SecurityStatusOf = securityStatusOf;   // the ship in space shows it
+            spaceSessions.TriglavianStandingOf = async (character, token) => await foundations.Relations.ValueAsync(
+                Eve.Relations.RelationKinds.Standing.Name, Eve.Services.Space.Pochven.PochvenRules.TriglavianFactionId, character, cancellationToken: token);
             spaceSessions.CrimewatchStateOf = crimewatchRuntime.StateOfAsync;
             spaceSessions.RecordNpcTimerAsync = crimewatchRuntime.RecordNpcTimerAsync;
               spaceSessions.PilotEnteredSystem = crimewatchRuntime.OnSystemEnteredAsync;

@@ -769,6 +769,14 @@ public class SpaceServiceTests
         Assert.Equal(capsuleId, session.GetInt("shipid"));
         blockers = ["weapon_timer"];
 
+        await rig.Space.SpawnNpcsAsync(session, "Amarr Surveillance Officer", 1, CancellationToken.None);
+        var officer = rig.Sim.Heard.OfType<SimSpawn>().Last().Ship.ShipId;
+        rig.Sim.TargetAnswer = new CommandReply(true, 0, null) { Targets = [officer] };
+        var police = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.ShipCallAsync(session, "Board", oid, new PyLong(shipId), new PyLong(capsuleId)));
+        Assert.Contains("faction police", System.Text.Encoding.UTF8.GetString(MarshalCodec.Encode(police.Error.Payload)));
+        rig.Sim.TargetAnswer = new CommandReply(true, 0, null);
+
         var board = await rig.ShipCallAsync(session, "Board", oid, new PyLong(shipId), new PyLong(shipId));
 
         Assert.IsType<PyTuple>(board);
@@ -3174,7 +3182,7 @@ public class SpaceServiceTests
     [PgFact]
     public async Task A_warp_refused_by_a_bubble_names_the_source_and_the_range_to_leave()
     {
-        var (rig, _, session) = await DockedAsync();
+        var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
         await InSpaceAsync(rig, session);
         var oid = await rig.BindBeyonceAsync(session);
@@ -3185,6 +3193,15 @@ public class SpaceServiceTests
 
         Assert.Equal(
             MachoErrors.UserError("WarpDisrupted", ("range", new PyInt(5000)), ("object", Py.Tuple(new PyInt(4), new PyInt(12198)))).Payload,
+            error.Error.Payload);
+
+        // a ship's own field generator names its pilot
+        rig.Sim.WarpAnswer = new CommandReply(false, 0, "WARP_DISRUPTED_BY_BUBBLE") { TargetType = 12013, DesiredRange = 16_000, SourceShip = character.ShipId };
+        error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.BeyonceCallAsync(session, "CmdWarpToStuffAutopilot", oid, new PyLong(40491233)));
+        Assert.Equal(
+            MachoErrors.UserError("WarpScrambledByWarpDisruptionFieldGenerator", ("range", new PyInt(16_000)),
+                ("pilot", new PyLong(character.CharacterId)), ("ship", new PyInt(12013))).Payload,
             error.Error.Payload);
 
         // a refusal that does not say what holds the ship is told as a plain notice, for the client's text cannot be filled in
@@ -4310,6 +4327,36 @@ public class SpaceServiceTests
 
         Assert.Equal("CantEnterHighSec", error.Error.UserErrorMessage);
         Assert.DoesNotContain(rig.Sim.Heard, m => m is SimCommand { Code: SimCommands.Jump });
+    }
+
+    [PgFact]
+    public async Task A_conduit_to_a_Pochven_home_system_needs_Triglavian_standing()
+    {
+        const int kino = 30_001_372;
+        using var timers = CooldownElapsedTimers();
+        await using var rig = await Rig.CreateAsync(localTimers: timers);
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        await InSpaceSettledAsync(rig, session);
+        await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
+        var pochven = rig.Systems.Systems.First(row => row.RegionId == Eve.Services.Space.Pochven.PochvenRules.RegionId && row.Id != kino);
+        Assert.Null(await rig.Space.RelocateAsync(session, pochven.Id, null, null, CancellationToken.None));
+        await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
+        var oid = await rig.BindBeyonceAsync(session);
+        rig.Space.GateRules = new Eve.Services.Space.Gates.GateRules(
+            new Dictionary<long, int>(), new Dictionary<int, IReadOnlySet<int>>(), new Dictionary<long, long> { [Gate] = NextGate },
+            new Dictionary<long, int>(), new Dictionary<int, Eve.Universe.AlignmentToll>(),
+            systemOfGate: new Dictionary<long, int> { [NextGate] = kino });
+        var standing = 5.9;
+        rig.Space.TriglavianStandingOf = (_, _) => Task.FromResult(standing);
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => JumpAsync(rig, session, oid, character.ShipId));
+        Assert.Equal("SystemCheck_JumpFailed_StandingsTooLow", error.Error.UserErrorMessage);
+        Assert.DoesNotContain(rig.Sim.Heard, m => m is SimCommand { Code: SimCommands.Jump });
+
+        standing = 6;
+        await JumpAsync(rig, session, oid, character.ShipId);
+        Assert.Contains(rig.Sim.Heard, m => m is SimCommand { Code: SimCommands.Jump });
     }
 
     [PgFact]

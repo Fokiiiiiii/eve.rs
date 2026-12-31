@@ -2335,6 +2335,7 @@ impl Message {
                 target_type,
                 desired_range,
                 actual_distance,
+                source_ship,
             } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.push(*command);
@@ -2342,6 +2343,7 @@ impl Message {
                 out.extend_from_slice(&target_type.to_le_bytes());
                 out.extend_from_slice(&desired_range.to_le_bytes());
                 out.extend_from_slice(&actual_distance.to_le_bytes());
+                out.extend_from_slice(&source_ship.to_le_bytes());
             }
         }
     }

@@ -372,6 +372,7 @@ impl Scene {
             target_type: refusal.target_type,
             desired_range: refusal.desired_range,
             actual_distance: refusal.actual_distance,
+            source_ship: 0,
         }]
     }
 

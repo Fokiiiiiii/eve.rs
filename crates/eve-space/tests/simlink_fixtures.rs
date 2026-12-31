@@ -1727,6 +1727,7 @@ fn message_of(case: &Value) -> Message {
             target_type: case["targetType"].as_i64().unwrap() as i32,
             desired_range: case["desiredRange"].as_f64().unwrap(),
             actual_distance: case["actualDistance"].as_f64().unwrap(),
+            source_ship: wide(case, "sourceShip"),
         },
         "ChargeSpent" => Message::ChargeSpent {
             session_id: session_id(),

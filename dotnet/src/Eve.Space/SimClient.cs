@@ -582,7 +582,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             case SimConditionReply:
                 Unmatched(message); break; // nobody is waiting for it
             case SimTargetRefused refused when _answered.TryRemove((refused.SessionId, refused.Command), out var refusing):
-                refusing.TrySetResult(new CommandReply(false, 0, refused.Reason) { TargetType = refused.TargetType, DesiredRange = refused.DesiredRange, ActualDistance = refused.ActualDistance });
+                refusing.TrySetResult(new CommandReply(false, 0, refused.Reason) { TargetType = refused.TargetType, DesiredRange = refused.DesiredRange, ActualDistance = refused.ActualDistance, SourceShip = refused.SourceShip });
                 break;
             case SimTargetRefused:
                 Unmatched(message); break; // nobody is waiting for it

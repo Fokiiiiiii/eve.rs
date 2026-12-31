@@ -1769,14 +1769,19 @@ impl Scene {
         self.warp_bubbles(now).map(|(centre, range, ..)| (centre, range))
     }
 
-    /// The active warp disruption fields: their centres and ranges, and the type of the module or the deployable each comes from.
-    pub(crate) fn warp_bubbles(&self, now: i64) -> impl Iterator<Item = (Vec3, f64, i32, Option<i64>)> + '_ {
+    /// The active warp disruption fields: their centres and ranges, the type of the ship or the deployable each comes from, when it ends, and
+    /// the ship that generates it (0 for a deployable).
+    pub(crate) fn warp_bubbles(
+        &self,
+        now: i64,
+    ) -> impl Iterator<Item = (Vec3, f64, i32, Option<i64>, i64)> + '_ {
         self.pilots
             .values()
             .flat_map(|pilot| {
                 pilot.modules.running.iter().filter_map(|run| match run.effect.action.as_ref() {
                     Some(crate::modules::Action::WarpBubble { range }) => {
-                        Some((pilot.ship.position, *range, run.effect.module_type, None))
+                        let ship = &pilot.ship;
+                        Some((ship.position, *range, ship.spec.type_id, None, ship.spec.ship_id))
                     }
                     _ => None,
                 })
@@ -1789,7 +1794,7 @@ impl Scene {
                     Role::MobileWarpSource { range, active: true } => (range, None),
                     _ => return None,
                 };
-                Some((deployable.position, range, deployable.spec.charge_type_id, expiry))
+                Some((deployable.position, range, deployable.spec.charge_type_id, expiry, 0))
             }))
     }
 
@@ -1798,12 +1803,13 @@ impl Scene {
         self.active_warp_bubbles(now).any(|(centre, range)| distance(position, centre) <= range)
     }
 
-    /// The field over a position the ship has the longest way out of: the type it comes from, its range and how far the position is from its centre.
-    pub(crate) fn warp_bubble_over(&self, position: Vec3, now: i64) -> Option<(i32, f64, f64)> {
+    /// The field over a position the ship has the longest way out of: the type it comes from, its range, how far the position is from its centre
+    /// and the ship that generates it (0 for a deployable).
+    pub(crate) fn warp_bubble_over(&self, position: Vec3, now: i64) -> Option<(i32, f64, f64, i64)> {
         self.warp_bubbles(now)
-            .map(|(centre, range, source, _)| (source, range, distance(position, centre)))
-            .filter(|(_, range, away)| away <= range)
-            .max_by(|(_, a, from_a), (_, b, from_b)| (a - from_a).total_cmp(&(b - from_b)))
+            .map(|(centre, range, source, _, ship)| (source, range, distance(position, centre), ship))
+            .filter(|(_, range, away, _)| away <= range)
+            .max_by(|(_, a, from_a, _), (_, b, from_b, _)| (a - from_a).total_cmp(&(b - from_b)))
     }
 
     /// Entry into the first bubble met within 500 km of the planned landing, including on the extended path.

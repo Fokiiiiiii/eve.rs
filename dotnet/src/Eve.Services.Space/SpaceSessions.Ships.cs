@@ -269,10 +269,23 @@ public sealed partial class SpaceSessions
         if (blockers.Contains("concord_pursuit"))
             throw Notify(eject ? ConcordEjectionNotice
                 : "You cannot board another ship while CONCORD is pursuing you.");
+        if (action == ShipLifecycleAction.Board && await PursuedByFactionPoliceAsync(session, cancellationToken))
+            throw Notify("You cannot board another ship while faction police are pursuing you.");
         if (eject && blockers.Contains("weapon_timer"))
             throw MachoErrors.ThrowUserError("CannotEjectActiveWeaponsTimer");
         if (blockers.Any(blocker => eject || blocker != "weapon_timer"))
             throw Notify(unavailable);
+    }
+
+    /// <summary>Whether a faction police ship has the pilot's ship locked. CONCORD SWAT shares the police group and is not faction police.</summary>
+    private async Task<bool> PursuedByFactionPoliceAsync(ClientSession session, CancellationToken cancellationToken)
+    {
+        const int policeGroup = 182;
+        if (_npcShips.IsEmpty)
+            return false;
+        var targeters = (await _sim.CommandAsync((ulong)session.SessionId, SimCommands.GetTargeters, [], cancellationToken)).Targets;
+        return targeters.Any(id => _npcShips.TryGetValue(id, out var npc)
+            && npc.TypeId is not (10035 or 10036 or 11126) && _statics.Type(npc.TypeId)?.GroupId == policeGroup);
     }
 
     public ValueTask<PyValue> EjectAsync(ClientSession session, CancellationToken cancellationToken)

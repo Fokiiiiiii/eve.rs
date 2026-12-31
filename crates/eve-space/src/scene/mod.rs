@@ -732,6 +732,8 @@ pub enum Out {
         target_type: i32,
         desired_range: f64,
         actual_distance: f64,
+        /// The ship whose field generator holds a refused warp, or 0.
+        source_ship: i64,
     },
 }
 

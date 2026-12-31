@@ -777,6 +777,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// <summary>The stargate rules of the client data and the SDE (set by the composition root): the ship lists of the gates, the tolls and the destinations.</summary>
     public Gates.GateRules? GateRules { get; set; }
 
+    /// <summary>A pilot's own standing with the Triglavian Collective, without skills.</summary>
+    public Func<long, CancellationToken, Task<double>>? TriglavianStandingOf { get; set; }
+
     /// <summary>Prepares a public solar-system scene before a ship enters it (the Host uses this for persisted structures such as an ESS).</summary>
     public Func<int, CancellationToken, Task>? PrepareSolarSystemForEntryAsync { get; set; }
 

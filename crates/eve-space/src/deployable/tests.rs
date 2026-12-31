@@ -191,8 +191,8 @@ fn a_bubble_holds_the_ships_in_its_range_and_lets_the_others_warp() {
     assert!(refused_with(&held, "WARP_DISRUPTED_BY_BUBBLE"), "{held:?}");
     // the pilot is told what holds the ship and how far from it the field reaches
     assert!(
-        held.iter()
-            .any(|o| matches!(o, Out::TargetRefused { desired_range, .. } if *desired_range == 16_000.0)),
+        held.iter().any(|o| matches!(o, Out::TargetRefused { desired_range, source_ship, .. }
+                if *desired_range == 16_000.0 && *source_ship == scene.pilots[&A].ship.spec.ship_id)),
         "{held:?}"
     );
     // a ship beyond the field's range is not in it

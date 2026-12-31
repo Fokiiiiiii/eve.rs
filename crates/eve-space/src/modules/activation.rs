@@ -455,6 +455,7 @@ impl Scene {
                     target_type,
                     desired_range: *range,
                     actual_distance: apart,
+                    source_ship: 0,
                 }];
             }
         }
@@ -481,6 +482,7 @@ impl Scene {
                     target_type: self.pilots[&target].ship.spec.type_id,
                     desired_range: reach.farthest(),
                     actual_distance: apart,
+                    source_ship: 0,
                 }];
             }
         }
@@ -509,6 +511,7 @@ impl Scene {
                     target_type: structure.type_id,
                     desired_range: *range_meters,
                     actual_distance: apart,
+                    source_ship: 0,
                 }];
             }
         }
@@ -637,6 +640,7 @@ impl Scene {
                     ),
                     desired_range: reach.farthest(),
                     actual_distance: apart,
+                    source_ship: 0,
                 }];
             }
         }

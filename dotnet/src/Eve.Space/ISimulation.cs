@@ -25,6 +25,9 @@ public sealed record CommandReply(bool Accepted, long At, string? Reason, double
 
     public double ActualDistance { get; init; }
 
+    /// <summary>The ship whose field generator holds a refused warp, or 0.</summary>
+    public long SourceShip { get; init; }
+
     /// <summary>Where a can that was placed lies and how it faces (the answer to a <see cref="SimPlaceContainer"/>).</summary>
     public IReadOnlyList<double> Position { get; init; } = [];
 

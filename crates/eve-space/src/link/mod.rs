@@ -55,7 +55,7 @@ use crate::world::StructureStatus;
 pub use crate::wreck::ContainerAnchor;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 136;
+pub const PROTOCOL_VERSION: u16 = 137;
 
 /// Simulation state needed by the client for specific activation errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2018,6 +2018,8 @@ pub enum Message {
         target_type: i32,
         desired_range: f64,
         actual_distance: f64,
+        /// The ship whose field generator holds a refused warp, or 0.
+        source_ship: i64,
     },
     /// Replaces the pilot's entire allowed tether list; lease expiry removes permission.
     TetherPolicy {

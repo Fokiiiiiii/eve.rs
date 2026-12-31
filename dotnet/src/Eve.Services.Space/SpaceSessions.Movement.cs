@@ -361,6 +361,10 @@ public sealed partial class SpaceSessions
             // the client's text names both: "get {range} meters from {object} to warp"
             if (reply is not { DesiredRange: > 0, TargetType: > 0 })
                 throw Notify("You are inside a warp disruption field. Move outside the field before warping.");
+            if (reply.SourceShip > 0 && _pilots.Values.FirstOrDefault(other => other.ShipId == reply.SourceShip) is { CharacterId: > 0 } generator)
+                throw MachoErrors.ThrowUserError("WarpScrambledByWarpDisruptionFieldGenerator",
+                    ("range", new PyInt((int)Math.Ceiling(reply.DesiredRange))),
+                    ("pilot", new PyLong(generator.CharacterId)), ("ship", new PyInt(reply.TargetType)));
             const int typeIdKind = 4; // UE_TYPEID of the client's eveexceptions/const.py
             throw MachoErrors.ThrowUserError(
                 "WarpDisrupted",
@@ -582,6 +586,15 @@ public sealed partial class SpaceSessions
             && _systems.Get(next) is { } nextSystem && Security.IsHighSecOrHigher(Security.ClassFromLevel(nextSystem.Security)))
         {
             throw MachoErrors.ThrowUserError("CantEnterHighSec", ("typeID", new PyInt(pilot.TypeId)));
+        }
+        if (TriglavianStandingOf is { } standingOf && GateRules?.DestinationOf(gateId) is { } conduit
+            && GateRules.SolarSystemOf(conduit) is { } home && PochvenRules.IsHomeSystem(home)
+            && RegionOfSystem(pilot.SolarSystemId) is { } from && PochvenRules.IsPochvenRegion(from)
+            && await standingOf(pilot.CharacterId, cancellationToken) is var standing && standing < PochvenRules.HomeConduitStanding)
+        {
+            throw MachoErrors.ThrowUserError("SystemCheck_JumpFailed_StandingsTooLow",
+                ("ownerID", new PyInt(PochvenRules.TriglavianFactionId)),
+                ("standingsAccessValue", new PyInt(PochvenRules.HomeConduitStanding)), ("standingsValue", new PyReal(standing)));
         }
         var now = _nowUnixMs();
         if (_emanationLocks.Active(pilot.CharacterId, pilot.SolarSystemId, now) is { } gateLock && gateLock.GateId != gateId)

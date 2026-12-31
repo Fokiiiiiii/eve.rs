@@ -478,9 +478,9 @@ public sealed record SimTargets(ulong SessionId, byte Command, bool Pending, IRe
 
 /// <summary>
 /// A targeting command the scene refused, with what the client is told of the target: its type, and (only when it was out of range) the range the ship
-/// locks at and how far off the target is.
+/// locks at and how far off the target is. A warp held by a ship's field generator names that ship.
 /// </summary>
-public sealed record SimTargetRefused(ulong SessionId, byte Command, string Reason, int TargetType, double DesiredRange, double ActualDistance) : SimMessage;
+public sealed record SimTargetRefused(ulong SessionId, byte Command, string Reason, int TargetType, double DesiredRange, double ActualDistance, long SourceShip = 0) : SimMessage;
 
 /// <summary>The ship's numbers an effect changes.</summary>
 public sealed record SimNumbers(double Mass, double MaxVelocity, double SignatureRadius, IReadOnlyList<SimAttributeStack>? AttributeStacks = null);

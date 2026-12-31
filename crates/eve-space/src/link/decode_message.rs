@@ -3375,6 +3375,7 @@ impl Message {
                 target_type: r.i32()?,
                 desired_range: r.f64()?,
                 actual_distance: r.f64()?,
+                source_ship: r.i64()?,
             },
             other => return Err(DecodeError::UnknownKind(other)),
         };

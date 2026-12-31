@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 136;
+    public const ushort ProtocolVersion = 137;
     private const int CheckpointBytes = 4 + 8 + 4 * 8 + 3 * 8;
 
     private static SimStructureCheckpoint? ReadCheckpoint(ref Reader r)
@@ -1430,7 +1430,7 @@ public static partial class SimCodec
                     break;
                 }
             case Kind.TargetRefused:
-                message = new SimTargetRefused(r.U64(), r.U8(), r.Text(), r.I32(), r.F64(), r.F64());
+                message = new SimTargetRefused(r.U64(), r.U8(), r.Text(), r.I32(), r.F64(), r.F64(), r.I64());
                 break;
             case Kind.Activate:
                 message = new SimActivate(r.U64(), ReadEffect(ref r));

@@ -495,16 +495,23 @@ impl Sim {
             Out::ModuleActivityRefresh { session, module_id } => {
                 Message::ModuleActivityRefresh { session_id: session, module_id }
             }
-            Out::TargetRefused { session, command, reason, target_type, desired_range, actual_distance } => {
-                Message::TargetRefused {
-                    session_id: session,
-                    command,
-                    reason: reason.to_string(),
-                    target_type,
-                    desired_range,
-                    actual_distance,
-                }
-            }
+            Out::TargetRefused {
+                session,
+                command,
+                reason,
+                target_type,
+                desired_range,
+                actual_distance,
+                source_ship,
+            } => Message::TargetRefused {
+                session_id: session,
+                command,
+                reason: reason.to_string(),
+                target_type,
+                desired_range,
+                actual_distance,
+                source_ship,
+            },
         }
     }
 

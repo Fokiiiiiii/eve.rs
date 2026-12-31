@@ -133,7 +133,9 @@ impl Scene {
             return refused("BAD_WARP_POINT");
         }
         let immune = self.warp_immune(session);
-        if !immune && let Some((source_type, reach, away)) = self.warp_bubble_over(ship.position, now) {
+        if !immune
+            && let Some((source_type, reach, away, source_ship)) = self.warp_bubble_over(ship.position, now)
+        {
             // the client says how far from what the ship has to be
             return vec![Out::TargetRefused {
                 session,
@@ -142,6 +144,7 @@ impl Scene {
                 target_type: source_type,
                 desired_range: reach,
                 actual_distance: away,
+                source_ship,
             }];
         }
         if self.cloak_blocks_warp(session) {

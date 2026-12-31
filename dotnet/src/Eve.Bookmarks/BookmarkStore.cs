@@ -223,6 +223,7 @@ public sealed partial class BookmarkStore
         var access = lists ?? AccessLists.Empty;
         return InTransactionAsync(characterId, async (connection, tx) =>
         {
+            await LockFolderAsync(connection, tx, _schema, folderId, token);
             var folder = await FolderOfAsync(connection, tx, folderId, token, forUpdate: true);
             RequireAdmin(folder, characterId, access);
             if (groups is not null && !folder.IsPersonal)
@@ -252,6 +253,7 @@ public sealed partial class BookmarkStore
         var access = lists ?? AccessLists.Empty;
         return InTransactionAsync<IReadOnlyList<long>>(characterId, async (connection, tx) =>
         {
+            await LockFolderAsync(connection, tx, _schema, folderId, token);
             var folder = await FolderOfAsync(connection, tx, folderId, token, forUpdate: true);
             RequireAdmin(folder, characterId, access);
             var viewers = await IdsAsync(connection, tx,
@@ -333,9 +335,9 @@ public sealed partial class BookmarkStore
     public Task<BookmarkSubfolder> CreateSubfolderAsync(long characterId, long folderId, string? name, AccessLists? lists = null, CancellationToken token = default) =>
         InTransactionAsync(characterId, async (connection, tx) =>
         {
+            await LockFolderAsync(connection, tx, _schema, folderId, token);
             var folder = await FolderOfAsync(connection, tx, folderId, token);
             RequireLevel(folder, characterId, lists ?? AccessLists.Empty, FolderAccess.CanUse);
-            if (!folder.IsPersonal) await LockFolderAsync(connection, tx, _schema, folderId, token);
             if (await CountAsync(connection, tx, $"SELECT count(*) FROM {_schema}.subfolders WHERE folder_id=$1", token, folderId) >= BookmarkRules.MaxSubfolders)
                 throw new BookmarkError("MaxSubfolders", "A folder can hold at most 30 subfolders.");
             var subfolder = new BookmarkSubfolder(await NextIdAsync(connection, tx, token), folderId,
@@ -352,6 +354,7 @@ public sealed partial class BookmarkStore
     public Task<bool> UpdateSubfolderAsync(long characterId, long folderId, long subfolderId, string? name, AccessLists? lists = null, CancellationToken token = default) =>
         InTransactionAsync(characterId, async (connection, tx) =>
         {
+            await LockFolderAsync(connection, tx, _schema, folderId, token);
             var folder = await FolderOfAsync(connection, tx, folderId, token);
             var level = RequireLevel(folder, characterId, lists ?? AccessLists.Empty, FolderAccess.CanUse);
             var current = await SubfolderAsync(connection, tx, subfolderId, token);
@@ -369,9 +372,9 @@ public sealed partial class BookmarkStore
     public Task<IReadOnlyList<long>> DeleteSubfolderAsync(long characterId, long folderId, long subfolderId, AccessLists? lists = null, CancellationToken token = default) =>
         InTransactionAsync(characterId, async (connection, tx) =>
         {
+            await LockFolderAsync(connection, tx, _schema, folderId, token);
             var folder = await FolderOfAsync(connection, tx, folderId, token);
             var level = RequireLevel(folder, characterId, lists ?? AccessLists.Empty, FolderAccess.CanUse);
-            if (!folder.IsPersonal) await LockFolderAsync(connection, tx, _schema, folderId, token);
             var current = await SubfolderAsync(connection, tx, subfolderId, token);
             if (current is null || current.FolderId != folderId) throw new BookmarkError("BookmarkSubfolderNoLongerThere");
             if (!FolderAccess.CanManage(level) && current.CreatorId != characterId) throw new BookmarkError("FolderAccessDenied");
@@ -388,10 +391,10 @@ public sealed partial class BookmarkStore
         int expiryMode, long? subfolderId, AccessLists? lists = null, CancellationToken token = default) =>
         InTransactionAsync(characterId, async (connection, tx) =>
         {
+            await LockFolderAsync(connection, tx, _schema, folderId, token);
             var folder = await FolderOfAsync(connection, tx, folderId, token);
             RequireLevel(folder, characterId, lists ?? AccessLists.Empty, FolderAccess.CanUse);
-            if (!folder.IsPersonal) await LockFolderAsync(connection, tx, _schema, folderId, token);
-            if (await CountAsync(connection, tx, $"SELECT count(*) FROM {_schema}.bookmarks WHERE folder_id=$1", token, folderId) >= CapacityOf(folder))
+            if (await AvailableSlotsAsync(connection, tx, folder, token) == 0)
                 throw new BookmarkError("FolderCapacityExceeded", "This folder is full.");
             await RequireSubfolderInAsync(connection, tx, folderId, subfolderId, token);
             if ((target.X is null) != (target.Y is null) || (target.X is null) != (target.Z is null))
@@ -413,20 +416,17 @@ public sealed partial class BookmarkStore
         InTransactionAsync(characterId, async (connection, tx) =>
         {
             var access = lists ?? AccessLists.Empty;
+            foreach (var folderId in new[] { oldFolderId, newFolderId }.Distinct().Order())
+                await LockFolderAsync(connection, tx, _schema, folderId, token);
             var current = await BookmarkAsync(connection, tx, bookmarkId, token);
             if (current is null || current.FolderId != oldFolderId)
                 throw new BookmarkError("BookmarkNotAvailable");
-            var oldFolder = await FolderOfAsync(connection, tx, current.FolderId, token);
+            var oldFolder = await FolderOfAsync(connection, tx, oldFolderId, token);
             RequireEditable(oldFolder, current, characterId, access);
-            var newFolder = await FolderOfAsync(connection, tx, newFolderId, token);
+            var newFolder = oldFolderId == newFolderId ? oldFolder : await FolderOfAsync(connection, tx, newFolderId, token);
             RequireLevel(newFolder, characterId, access, FolderAccess.CanUse);
-            if (!newFolder.IsPersonal && (newFolderId != current.FolderId || subfolderId is not null))
-                await LockFolderAsync(connection, tx, _schema, newFolderId, token);
-            if (newFolderId != current.FolderId)
-            {
-                if (await CountAsync(connection, tx, $"SELECT count(*) FROM {_schema}.bookmarks WHERE folder_id=$1", token, newFolderId) >= CapacityOf(newFolder))
-                    throw new BookmarkError("FolderCapacityExceeded", "This folder is full.");
-            }
+            if (newFolderId != oldFolderId && await AvailableSlotsAsync(connection, tx, newFolder, token) == 0)
+                throw new BookmarkError("FolderCapacityExceeded", "This folder is full.");
             await RequireSubfolderInAsync(connection, tx, newFolderId, subfolderId, token);
             var updated = current with
             {
@@ -451,6 +451,7 @@ public sealed partial class BookmarkStore
         CancellationToken token = default) =>
         InTransactionAsync(characterId, async (connection, tx) =>
         {
+            await LockFolderAsync(connection, tx, _schema, folderId, token);
             var folder = await FolderOfAsync(connection, tx, folderId, token);
             var deletable = await DeletableAsync(connection, tx, folder, characterId, bookmarkIds, lists ?? AccessLists.Empty, token);
             if (deletable.Count == 0) return (IReadOnlyList<long>)[];
@@ -459,28 +460,28 @@ public sealed partial class BookmarkStore
         }, token);
 
     /// <summary>
-    /// Moves the listed bookmarks of one folder into another (and a subfolder of it), with the same edit rule as deleting. The target folder
-    /// must be one the character can use. Answers the moved bookmarks.
+    /// Moves the listed bookmarks from a folder the character can manage to a folder the character can use. Answers the moved bookmarks.
     /// </summary>
     public Task<BookmarkTransfer> MoveBookmarksAsync(long characterId, long fromFolderId, long toFolderId, long? subfolderId,
         IReadOnlyList<long> bookmarkIds, AccessLists? lists = null, CancellationToken token = default) =>
         InTransactionAsync(characterId, async (connection, tx) =>
         {
             var access = lists ?? AccessLists.Empty;
+            foreach (var folderId in new[] { fromFolderId, toFolderId }.Distinct().Order())
+                await LockFolderAsync(connection, tx, _schema, folderId, token);
             var from = await FolderOfAsync(connection, tx, fromFolderId, token);
             var to = await FolderOfAsync(connection, tx, toFolderId, token);
+            RequireLevel(from, characterId, access, FolderAccess.CanManage);
             RequireLevel(to, characterId, access, FolderAccess.CanUse);
             var movable = await DeletableAsync(connection, tx, from, characterId, bookmarkIds, access, token);
             if (movable.Count == 0) return new BookmarkTransfer([]);
-            if (!to.IsPersonal && (fromFolderId != toFolderId || subfolderId is not null))
-                await LockFolderAsync(connection, tx, _schema, toFolderId, token);
             await RequireSubfolderInAsync(connection, tx, toFolderId, subfolderId, token);
             var slots = fromFolderId == toFolderId ? movable.Count : await AvailableSlotsAsync(connection, tx, to, token);
             var capacityReached = slots < movable.Count ? CapacityOf(to) : (int?)null;
             if (slots == 0) return new BookmarkTransfer([], capacityReached);
             var moved = await BookmarkRowsAsync(connection, tx,
-                $"UPDATE {_schema}.bookmarks SET folder_id=$2, subfolder_id=$3 WHERE folder_id=$1 AND bookmark_id = ANY($4) RETURNING {BookmarkColumns}",
-                token, fromFolderId, toFolderId, subfolderId, SelectTransferIds(bookmarkIds, movable, slots));
+                $"UPDATE {_schema}.bookmarks SET folder_id=$2, subfolder_id=$3 WHERE folder_id=$1 AND bookmark_id = ANY($4) AND (expiry_ms IS NULL OR expiry_ms>$5) RETURNING {BookmarkColumns}",
+                token, fromFolderId, toFolderId, subfolderId, SelectTransferIds(bookmarkIds, movable, slots), _nowMs());
             return new BookmarkTransfer(moved, capacityReached);
         }, token);
 
@@ -493,14 +494,15 @@ public sealed partial class BookmarkStore
         InTransactionAsync(characterId, async (connection, tx) =>
         {
             var access = lists ?? AccessLists.Empty;
+            foreach (var folderId in new[] { fromFolderId, toFolderId }.Distinct().Order())
+                await LockFolderAsync(connection, tx, _schema, folderId, token);
             var from = await FolderOfAsync(connection, tx, fromFolderId, token);
             var to = await FolderOfAsync(connection, tx, toFolderId, token);
             RequireLevel(from, characterId, access, FolderAccess.CanView);
             RequireLevel(to, characterId, access, FolderAccess.CanUse);
-            if (!to.IsPersonal) await LockFolderAsync(connection, tx, _schema, toFolderId, token);
             var sources = await IdsAsync(connection, tx,
-                $"SELECT bookmark_id FROM {_schema}.bookmarks WHERE folder_id=$1 AND bookmark_id = ANY($2) ORDER BY bookmark_id FOR SHARE",
-                token, fromFolderId, bookmarkIds.ToArray());
+                $"SELECT bookmark_id FROM {_schema}.bookmarks WHERE folder_id=$1 AND bookmark_id = ANY($2) AND (expiry_ms IS NULL OR expiry_ms>$3) ORDER BY bookmark_id FOR SHARE",
+                token, fromFolderId, bookmarkIds.ToArray(), _nowMs());
             if (sources.Count == 0) return new BookmarkTransfer([]);
             await RequireSubfolderInAsync(connection, tx, toFolderId, subfolderId, token);
             var slots = await AvailableSlotsAsync(connection, tx, to, token);
@@ -612,7 +614,8 @@ public sealed partial class BookmarkStore
         var level = RequireLevel(folder, characterId, lists, FolderAccess.CanView);
         if (bookmarkIds.Count == 0) return [];
         var rows = await BookmarkRowsAsync(connection, tx,
-            $"SELECT {BookmarkColumns} FROM {_schema}.bookmarks WHERE folder_id=$1 AND bookmark_id = ANY($2)", token, folder.FolderId, bookmarkIds.ToArray());
+            $"SELECT {BookmarkColumns} FROM {_schema}.bookmarks WHERE folder_id=$1 AND bookmark_id = ANY($2) AND (expiry_ms IS NULL OR expiry_ms>$3)",
+            token, folder.FolderId, bookmarkIds.ToArray(), _nowMs());
         return rows.Where(bookmark => FolderAccess.CanManage(level) || (FolderAccess.CanUse(level) && bookmark.CreatorId == characterId))
             .Select(bookmark => bookmark.BookmarkId).ToList();
     }

@@ -79,6 +79,47 @@ public sealed class SharedFolderTests
     }
 
     [PgFact]
+    public async Task Two_pilots_compete_for_a_shared_slot_freed_by_expiry_before_the_sweep()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var folder = await SharedFolderAsync(rig);
+        var user = Lists((UseList, 0));
+        var expired = await rig.Store.CreateBookmarkAsync(Bob, folder, Station, "Temporary", "", 1, null, user);
+        var noManage = await Assert.ThrowsAsync<BookmarkError>(() =>
+            rig.Store.MoveBookmarksAsync(Bob, folder, folder, null, [expired.BookmarkId], user));
+        Assert.Equal("FolderAccessDenied", noManage.Code);
+        await using (var fill = rig.Source.CreateCommand(
+            $"INSERT INTO {rig.Schema}.bookmarks(bookmark_id,folder_id,item_id,type_id,location_id,memo,note,creator_id,created_ms) " +
+            $"SELECT nextval('{rig.Schema}.bookmark_ids'), $1, 60000001, 1529, 30000142, 'Saved', '', $2, 0 FROM generate_series(1, {BookmarkRules.MaxBookmarksInSharedFolder - 1})"))
+        {
+            fill.Parameters.Add(new() { Value = folder });
+            fill.Parameters.Add(new() { Value = Bob });
+            await fill.ExecuteNonQueryAsync();
+        }
+
+        rig.Now += 4L * 3_600_000;
+        var stale = await Assert.ThrowsAsync<BookmarkError>(() =>
+            rig.Store.UpdateBookmarkAsync(Bob, expired.BookmarkId, folder, "Renewed", "", null, folder, 0, user));
+        Assert.Equal("BookmarkNotAvailable", stale.Code);
+
+        async Task<bool> SaveAsync(long pilot)
+        {
+            try
+            {
+                await rig.Store.CreateBookmarkAsync(pilot, folder, Station, "New location", "", 0, null, user);
+                return true;
+            }
+            catch (BookmarkError error) when (error.Code == "FolderCapacityExceeded")
+            {
+                return false;
+            }
+        }
+
+        Assert.Single(await Task.WhenAll(SaveAsync(Bob), SaveAsync(Carol)), saved => saved);
+        Assert.Contains((folder, expired.BookmarkId), await rig.Store.ExpireAsync());
+    }
+
+    [PgFact]
     public async Task Shared_subfolder_delete_checks_bookmark_ownership_after_a_waiting_save_commits()
     {
         await using var rig = await Rig.CreateAsync();

@@ -552,7 +552,9 @@ public sealed partial class SpaceSessions
         var dx = from.X - to.X;
         var dy = from.Y - to.Y;
         var dz = from.Z - to.Z;
-        if (dx * dx + dy * dy + dz * dz > 6_500d * 6_500d)
+        const double maxBoardingDistance = 6_550;
+        var maxCenterDistance = maxBoardingDistance + Math.Max(0d, from.Radius ?? 0d) + Math.Max(0d, to.Radius ?? 0d);
+        if (dx * dx + dy * dy + dz * dz > maxCenterDistance * maxCenterDistance)
             throw MachoErrors.ThrowUserError("GenericTooFarAway");
 
         if (abandoned.OwnerCharacterId != characterId && IsTargetedByAnotherPlayer(id, shipId))

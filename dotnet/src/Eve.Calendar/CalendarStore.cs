@@ -114,6 +114,7 @@ public sealed class CalendarStore : ICalendarStore
         "event_id, owner_id, creator_id, tag, event_date_time, duration_minutes, title, event_text, importance, date_modified, is_deleted, auto_event_type";
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
+    private int _seededGlobalEventsYear;
 
     public CalendarStore(NpgsqlDataSource source, string schema = DefaultSchema)
     {
@@ -219,19 +220,42 @@ public sealed class CalendarStore : ICalendarStore
         return (eventId, new(eventId, oldDate, date));
     }
 
+    public async Task EnsureMonthlyGlobalEventsAsync(CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        if (Volatile.Read(ref _seededGlobalEventsYear) == now.Year)
+            return;
+
+        var date = new DateTime(now.Year, 1, 11, 11, 11, 0, DateTimeKind.Utc);
+        var occurrences = Enumerable.Range(0, 24).Select(date.AddMonths).ToArray();
+        var months = occurrences.Select(occurrence => occurrence.Year * 100 + occurrence.Month).ToArray();
+        var eventTimes = occurrences.Select(occurrence => occurrence.ToFileTimeUtc()).ToArray();
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(connection, null, Q("""
+            INSERT INTO {schema}.events
+                (owner_id, creator_id, tag, event_date_time, duration_minutes, title, event_text, date_modified, recurrence_month)
+            SELECT 1, 1, 8, event_time, 11, $3, $4, $5, month_key
+            FROM unnest($1::integer[], $2::bigint[]) AS occurrences(month_key, event_time)
+            ON CONFLICT (recurrence_month) DO NOTHING
+            """), months, eventTimes, "Make a wish", "The clock reads 11:11 — make a wish.", now.ToFileTimeUtc());
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        Volatile.Write(ref _seededGlobalEventsYear, now.Year);
+    }
+
     public async Task<IReadOnlyList<CalendarEvent>> ListMonthAsync(
         long characterId, long corporationId, long allianceId, int month, int year, CancellationToken cancellationToken = default)
     {
         if (month is < 1 or > 12 || year is < 1601 or > 9998)
             throw new ArgumentOutOfRangeException(nameof(month));
 
+        await EnsureMonthlyGlobalEventsAsync(cancellationToken);
         var start = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc).ToFileTimeUtc();
         var next = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1).ToFileTimeUtc();
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = Command(connection, null,
             Q($"SELECT {EventColumns} FROM {{schema}}.events e WHERE e.event_date_time >= $1 AND e.event_date_time < $2 AND " +
               "(e.owner_id = $3 OR ($4 > 0 AND e.owner_id = $4) OR ($5 > 0 AND e.owner_id = $5) OR " +
-              "EXISTS (SELECT 1 FROM {schema}.responses r WHERE r.event_id = e.event_id AND r.character_id = $3 AND r.status <> 0) OR e.tag IN (8,16)) " +
+              "EXISTS (SELECT 1 FROM {schema}.responses r WHERE r.event_id = e.event_id AND r.character_id = $3 AND r.status <> 0) OR e.tag = 8) " +
               "ORDER BY e.event_date_time, e.event_id"),
             start, next, characterId, corporationId, allianceId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

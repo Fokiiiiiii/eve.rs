@@ -608,7 +608,8 @@ internal sealed partial class CharacterServicesComposition
                 : [];
             // a container clears when its loot is taken: every move is announced in its transaction, and the container's hacks hear the moves it loses
             items.Events = foundations.Events;
-            var siteContainerHacks = new Eve.Services.Space.SiteContainerHacks(source, siteContainers, items, foundations.Events, () => foundations.Scheduler.Now, id => spaceContainers.RemoveSiteContainer(id));
+            var siteContainerHacks = new Eve.Services.Space.SiteContainerHacks(source, siteContainers, items, foundations.Events,
+                () => foundations.Scheduler.Now, id => spaceContainers.RemoveSiteContainer(id), dogma);
             Task<SiteCanLoot>? canLoot = null;
             siteContainerHacks.Loot = () => canLoot is null or { IsFaulted: true } or { IsCanceled: true } ? canLoot = SiteCanLoot.LoadAsync(sde) : canLoot;
             siteContainerHacks.CanOf = record => record.Template is { } id && templates.ById(id) is { } site

@@ -140,7 +140,9 @@ public sealed partial class BookmarkStore
     }
 
     private async Task<Bookmark?> BookmarkAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long bookmarkId, CancellationToken token) =>
-        (await BookmarkRowsAsync(connection, tx, $"SELECT {BookmarkColumns} FROM {_schema}.bookmarks WHERE bookmark_id=$1", token, bookmarkId))
+        (await BookmarkRowsAsync(connection, tx,
+            $"SELECT {BookmarkColumns} FROM {_schema}.bookmarks WHERE bookmark_id=$1 AND (expiry_ms IS NULL OR expiry_ms>$2) FOR UPDATE",
+            token, bookmarkId, _nowMs()))
         .FirstOrDefault();
 
     private async Task<BookmarkSubfolder?> SubfolderAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long subfolderId, CancellationToken token)
@@ -190,7 +192,9 @@ public sealed partial class BookmarkStore
 
     private async Task<int> AvailableSlotsAsync(NpgsqlConnection connection, NpgsqlTransaction tx, BookmarkFolder folder, CancellationToken token)
     {
-        var count = await CountAsync(connection, tx, $"SELECT count(*) FROM {_schema}.bookmarks WHERE folder_id=$1", token, folder.FolderId);
+        var count = await CountAsync(connection, tx,
+            $"SELECT count(*) FROM {_schema}.bookmarks WHERE folder_id=$1 AND (expiry_ms IS NULL OR expiry_ms>$2)",
+            token, folder.FolderId, _nowMs());
         return (int)Math.Max(0, CapacityOf(folder) - count);
     }
 

@@ -600,6 +600,7 @@ internal sealed partial class CharacterServicesComposition
         var moonRigRules = new MoonRigReadModel(items, dogma, moonRules, structureStore);
         await Eve.Calendar.CalendarStore.MigrateAsync(source, CancellationToken.None);
         calendarStore = new Eve.Calendar.CalendarStore(source);
+        await calendarStore.EnsureMonthlyGlobalEventsAsync();
         var moonCalendar = new MoonExtractionCalendar(calendarStore, foundations.Events, now);
         moonCalendar.Subscribe(characterSessions);
         moonExtractions = new Eve.Structures.MoonExtractions(structureStore, moonExtractionStore, foundations.Scheduler, foundations.Events, moonRules,

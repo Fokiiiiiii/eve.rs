@@ -602,14 +602,14 @@ public class ShipTests
         var request = new RepackageItemRequest(
             shipId, Rig.Station, character.CharacterId, Rig.Station, ItemFlags.Hangar);
         var (unchanged, confirmation, _) = await rig.Ships.RepackageItemsAsync(
-            character.CharacterId, [request], destroyable: false);
+            character.CharacterId, [request], destroyable: false, nowMs: 0);
         Assert.Empty(unchanged);
         Assert.Equal([shipId], confirmation);
         Assert.True((await rig.Items.GetAsync(shipId))!.Singleton);
         Assert.Empty(hook.Events);
 
         var (changes, secondConfirmation, _) = await rig.Ships.RepackageItemsAsync(
-            character.CharacterId, [request], destroyable: true);
+            character.CharacterId, [request], destroyable: true, nowMs: 0);
         var changed = Assert.Single(changes);
         Assert.Empty(secondConfirmation);
         Assert.False((await rig.Items.GetAsync(shipId))!.Singleton);
@@ -779,11 +779,15 @@ public class ShipTests
         }
 
         var (fuelFlag, fuelShip) = await HoldAsync("specialFuelBayCapacity", 133);
+        var iceProduct = (await rig.Statics.TypesInGroupsAsync(["Ice Product"])).First();
         var fuelBlock = (await rig.Statics.TypesInGroupsAsync(["Fuel Block"])).First();
+        var iceProductItem = await rig.GiveAsync(character.CharacterId, iceProduct.TypeId, singleton: false);
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(character.CharacterId, iceProductItem, Rig.Station, fuelShip, fuelFlag, null));
         var fuelBlockItem = await rig.GiveAsync(character.CharacterId, fuelBlock.TypeId, singleton: false);
-        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(character.CharacterId, fuelBlockItem, Rig.Station, fuelShip, fuelFlag, null));
+        Assert.Equal(ShipRefusal.NotAllowedInHold, Assert.IsType<ShipRefused>(await rig.Ships.MoveAsync(
+            character.CharacterId, fuelBlockItem, Rig.Station, fuelShip, fuelFlag, null)).Reason);
 
-        var (mobileFlag, mobileShip) = await HoldAsync("specialMobileDepotHoldCapacity", 176);
+        var (mobileFlag, mobileShip) = await HoldAsync("specialMobileDepotHoldCapacity", 183);
         var depot = (await rig.Statics.TypesInGroupsAsync(["Mobile Depot"])).First();
         var depotItem = await rig.GiveAsync(character.CharacterId, depot.TypeId, singleton: true);
         Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(character.CharacterId, depotItem, Rig.Station, mobileShip, mobileFlag, null));
@@ -791,18 +795,42 @@ public class ShipTests
         Assert.Equal(ShipRefusal.NotAllowedInHold, Assert.IsType<ShipRefused>(await rig.Ships.MoveAsync(
             character.CharacterId, wrongMobileItem, Rig.Station, mobileShip, mobileFlag, null)).Reason);
 
-        var (boosterFlag, boosterShip) = await HoldAsync("specialBoosterHoldCapacity", 177);
+        var (boosterFlag, boosterShip) = await HoldAsync("specialBoosterHoldCapacity", 176);
         var booster = (await rig.Statics.TypesInGroupsAsync(["Booster"])).First();
         var boosterItem = await rig.GiveAsync(character.CharacterId, booster.TypeId, singleton: true);
         Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(character.CharacterId, boosterItem, Rig.Station, boosterShip, boosterFlag, null));
 
-        var (subsystemFlag, subsystemShip) = await HoldAsync("specialSubsystemHoldCapacity", 183);
+        var (subsystemFlag, subsystemShip) = await HoldAsync("specialSubsystemHoldCapacity", 177);
         var subsystem = (await rig.Statics.TypesInCategoryAsync("Subsystem")).First();
         var subsystemItem = await rig.GiveAsync(character.CharacterId, subsystem.TypeId, singleton: true);
         Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(character.CharacterId, subsystemItem, Rig.Station, subsystemShip, subsystemFlag, null));
         var wrongSubsystemItem = await rig.GiveAsync(character.CharacterId, booster.TypeId, singleton: true);
         Assert.Equal(ShipRefusal.NotAllowedInHold, Assert.IsType<ShipRefused>(await rig.Ships.MoveAsync(
             character.CharacterId, wrongSubsystemItem, Rig.Station, subsystemShip, subsystemFlag, null)).Reason);
+    }
+
+    [PgFact]
+    public async Task Legacy_special_hold_flags_are_corrected_once_without_moving_current_items()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var depot = (await rig.Statics.TypesInGroupsAsync(["Mobile Depot"])).First();
+        var booster = (await rig.Statics.TypesInGroupsAsync(["Booster"])).First();
+        var subsystem = (await rig.Statics.TypesInCategoryAsync("Subsystem")).First();
+        var hull = (await rig.Statics.TypesInGroupsAsync(["Frigate"])).First();
+        var ship = await rig.GiveAsync(character.CharacterId, hull.TypeId);
+
+        var oldDepot = await rig.GiveAsync(character.CharacterId, depot.TypeId, location: ship, flag: 176);
+        var oldBooster = await rig.GiveAsync(character.CharacterId, booster.TypeId, location: ship, flag: 177);
+        var oldSubsystem = await rig.GiveAsync(character.CharacterId, subsystem.TypeId, location: ship, flag: 183);
+        var currentBooster = await rig.GiveAsync(character.CharacterId, booster.TypeId, location: ship, flag: 176);
+
+        Assert.Single(await CharacterShips.MigrateSpecialHoldFlagsAsync(rig.Source, rig.InventorySchema));
+        Assert.Empty(await CharacterShips.MigrateSpecialHoldFlagsAsync(rig.Source, rig.InventorySchema));
+        Assert.Equal(183, (await rig.Items.GetAsync(oldDepot))!.Flag);
+        Assert.Equal(176, (await rig.Items.GetAsync(oldBooster))!.Flag);
+        Assert.Equal(177, (await rig.Items.GetAsync(oldSubsystem))!.Flag);
+        Assert.Equal(176, (await rig.Items.GetAsync(currentBooster))!.Flag);
     }
 
     [PgFact]
@@ -817,7 +845,7 @@ public class ShipTests
 
         var drone = rig.Statics.Type(Rig.FixtureDrone)!;
         var fighter = await CategorySample("Fighter");
-        var fuelBlock = await GroupSample("Fuel Block");
+        var iceProduct = await GroupSample("Ice Product");
         var asteroidOre = rig.Statics.Type(Rig.FixtureAsteroidOre)!;
         var prismaticite = rig.Statics.Type(Rig.FixturePrismaticite)!;
         var ice = await GroupSample("Ice");
@@ -849,7 +877,7 @@ public class ShipTests
         {
             (CharacterShips.DroneBayFlag, "droneCapacity", drone, false),
             (CharacterShips.FighterBayFlag, "fighterCapacity", fighter, false),
-            (133, "specialFuelBayCapacity", fuelBlock, false),
+            (133, "specialFuelBayCapacity", iceProduct, false),
             (134, "generalMiningHoldCapacity", asteroidOre, false),
             (182, "specialAsteroidHoldCapacity", prismaticite, false),
             (181, "specialIceHoldCapacity", ice, false),
@@ -867,9 +895,9 @@ public class ShipTests
             (151, "specialMaterialBayCapacity", material, false),
             (154, "specialQuafeHoldCapacity", quafe, false),
             (174, "specialCorpseHoldCapacity", corpse, true),
-            (176, "specialMobileDepotHoldCapacity", mobileDepot, false),
-            (177, "specialBoosterHoldCapacity", booster, false),
-            (183, "specialSubsystemHoldCapacity", subsystem, false),
+            (183, "specialMobileDepotHoldCapacity", mobileDepot, false),
+            (176, "specialBoosterHoldCapacity", booster, false),
+            (177, "specialSubsystemHoldCapacity", subsystem, false),
             (185, "specialColonyResourcesHoldCapacity", colonyResource, false),
             (186, "outputMoonMaterialBayCapacity", moonMaterial, false),
             (188, "specialExpeditionHoldCapacity", expeditionItem, false),
@@ -943,9 +971,9 @@ public class ShipTests
             (151, "specialMaterialBayCapacity"),
             (154, "specialQuafeHoldCapacity"),
             (174, "specialCorpseHoldCapacity"),
-            (176, "specialMobileDepotHoldCapacity"),
-            (177, "specialBoosterHoldCapacity"),
-            (183, "specialSubsystemHoldCapacity"),
+            (183, "specialMobileDepotHoldCapacity"),
+            (176, "specialBoosterHoldCapacity"),
+            (177, "specialSubsystemHoldCapacity"),
             (185, "specialColonyResourcesHoldCapacity"),
             (186, "outputMoonMaterialBayCapacity"),
             (188, "specialExpeditionHoldCapacity"),

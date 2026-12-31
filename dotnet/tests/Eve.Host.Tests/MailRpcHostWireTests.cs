@@ -1,14 +1,135 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
+using Eve.Data;
+using Eve.GameStore;
 using Eve.Host;
+using Eve.Host.Persistence.Mail;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
+using Eve.Wallet;
+using Npgsql;
 
 namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [Fact]
+    public async Task A_replayed_send_returns_the_persisted_message_without_resolving_recipients_again()
+    {
+        const long sender = 90_000_001;
+        const long recipient = 90_000_002;
+        const string receipt = "71:12";
+        const long messageId = 42;
+        var saved = new JsonObject
+        {
+            ["messages"] = new JsonObject
+            {
+                ["42"] = new JsonObject
+                {
+                    ["messageID"] = messageId,
+                    ["senderID"] = sender,
+                    ["contactCostRequestID"] = receipt,
+                },
+            },
+        };
+        var adapter = new PersistenceMailSendHostAdapter(
+            _ => saved,
+            (_, _, _) => throw new InvalidOperationException("The replay must not write a message."),
+            (_, _) => Task.FromResult(0),
+            (_, _) => Task.FromResult(saved),
+            (_, _, _) => throw new InvalidOperationException("The saved delivery already resolved recipients."),
+            () => 0,
+            (_, _) => throw new InvalidOperationException("The replay must not send another notification."),
+            _ => throw new InvalidOperationException("The replay must not allocate an ID."));
+        var session = new ClientSession { SessionId = 71, CharacterId = sender };
+        var request = new MailSendRequest(sender, [recipient], null, null, "Subject", "Body", null, null,
+            CheckContactCost: true, ApprovedContactCost: 100, ContactCostRequestId: receipt);
+
+        Assert.Equal(messageId, await adapter.SendAsync(request, session, CancellationToken.None));
+    }
+
+    [PgFact]
+    public async Task Paid_mail_rolls_back_its_debit_when_delivery_fails_then_replays_after_reopening()
+    {
+        var sender = Random.Shared.NextInt64(6_000_000_000_000L, 9_000_000_000_000_000L);
+        var recipient = sender + 1;
+        var schema = $"mail_test_{Guid.NewGuid():N}";
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        await PgWalletStore.MigrateAsync(source);
+        var wallets = await SeedWalletAsync(source, sender);
+        var billing = new CalendarCspaBilling((_, _) => ValueTask.FromResult<int?>(500),
+            (_, _) => _ => ValueTask.FromResult(CalendarCspaRecipientRule.Charge), wallets);
+        var session = new ClientSession { SessionId = 71, CharacterId = sender };
+        var request = new MailSendRequest(sender, [recipient], null, null, "Subject", "Body", null, null,
+            CheckContactCost: true, ApprovedContactCost: 500, ContactCostRequestId: "71:12");
+        var deliveries = new List<long>();
+
+        async Task<long?> SendAsync(MailSendRequest mail, bool failDelivery = false)
+        {
+            await using var store = new PersistenceStore(source, schema);
+            await store.EnsureSchemaAsync();
+            await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, schema);
+            await using var cache = new GameStoreCache(store, owner, new() { ProcessRole = PersistenceRoles.World });
+            await cache.LoadAsync("mail");
+            if (failDelivery)
+            {
+                await using var block = source.CreateCommand(
+                    $"ALTER TABLE {schema}.mail ADD CONSTRAINT reject_delivery CHECK (NOT (doc ? 'contactCostRequestID'))");
+                await block.ExecuteNonQueryAsync();
+            }
+
+            var adapter = new PersistenceMailSendHostAdapter(
+                table => cache.Read(table, null).Data as JsonObject ?? new JsonObject(),
+                (table, path, value) => cache.Write(table, path, value),
+                cache.FlushTableAndWaitAsync,
+                (table, token) => store.LoadTableAsync(table, createIfMissing: false, token),
+                (_, _, _) => Task.FromResult<PersistenceMailSendRecipients?>(new([recipient], "Sender", 2,
+                    new Dictionary<long, int> { [recipient] = 1 })),
+                () => FixedNowMs, (_, _) => { }, store.NextNotificationIdAsync,
+                (pilot, _, _) => deliveries.Add(pilot), cache.WriteObjectFields)
+            {
+                ContactCosts = new PersistenceMailContactCosts(source, store, owner, cache, billing, () => FixedNowMs),
+            };
+            return await adapter.SendAsync(mail, session, CancellationToken.None);
+        }
+
+        try
+        {
+            var error = await Assert.ThrowsAsync<PostgresException>(() => SendAsync(request, failDelivery: true));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+            Assert.Equal(1_000_000m, await ReadWalletBalanceAsync(source, sender));
+            Assert.Empty(await CspaJournalAsync(wallets, sender));
+            Assert.Empty(deliveries);
+            await using (var unblock = source.CreateCommand($"ALTER TABLE {schema}.mail DROP CONSTRAINT reject_delivery"))
+                await unblock.ExecuteNonQueryAsync();
+
+            var first = Assert.IsType<long>(await SendAsync(request));
+            Assert.Equal(first, await SendAsync(request));
+            Assert.Equal(999_500m, await ReadWalletBalanceAsync(source, sender));
+            Assert.Single(await CspaJournalAsync(wallets, sender));
+            Assert.Equal([recipient, sender], deliveries);
+
+            var second = Assert.IsType<long>(await SendAsync(request with { ContactCostRequestId = "71:13" }));
+            Assert.NotEqual(first, second);
+            Assert.Equal(999_000m, await ReadWalletBalanceAsync(source, sender));
+            Assert.Equal(2, (await CspaJournalAsync(wallets, sender)).Count);
+
+            await using var reader = new PersistenceStore(source, schema);
+            var persisted = await reader.LoadTableAsync("mail", createIfMissing: false);
+            var mailbox = Assert.IsType<JsonObject>(persisted["mailboxes"]?[recipient.ToString(CultureInfo.InvariantCulture)]?["statuses"]);
+            Assert.Equal(2, mailbox.Count);
+            Assert.NotNull(mailbox[first.ToString(CultureInfo.InvariantCulture)]);
+            Assert.NotNull(mailbox[second.ToString(CultureInfo.InvariantCulture)]);
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
     [Fact]
     public async Task Mail_and_mailing_list_Rpcs_keep_registered_wire_shapes_and_mutation_arguments()
     {

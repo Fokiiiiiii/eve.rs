@@ -194,10 +194,17 @@ public partial class HostServerTests
 
         var virusTurn = await Call("UsedUtilityElementOnVirus", new PyInt(0));
         Assert.Equal("OnHackingTurnComplete", virusTurn.Name);
-        AssertHackingEvent(Assert.Single(TurnEvents(virusTurn.Args)), HackingWire.EventUeInUse, data =>
+        var virusEvents = TurnEvents(virusTurn.Args);
+        Assert.Equal(2, virusEvents.Length);
+        AssertHackingEvent(Assert.IsType<PyObject>(virusEvents[0]), HackingWire.EventUeInUse, data =>
         {
             Assert.Equal(new PyInt(0), HackingField(data, "index"));
             Assert.Same(PyBool.True, HackingField(data, "value"));
+        });
+
+        AssertHackingEvent(Assert.IsType<PyObject>(virusEvents[1]), HackingWire.EventSelfRepair, data =>
+        {
+            Assert.Equal(new PyInt(2), HackingField(data, "durationRemaining"));
         });
 
         var targetBoard = HackingBoard.Blank();

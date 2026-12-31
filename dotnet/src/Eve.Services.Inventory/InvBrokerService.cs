@@ -2553,6 +2553,15 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 }
                 if (!personalHangar && !corporationHangar)
                     continue;
+                if (corporationHangar)
+                {
+                    await statics.EnsureTypesAsync([item.TypeId], call.Cancellation);
+                    if (statics.Type(item.TypeId) is { GroupId: 12 or SecureCargoGroup or AuditContainerGroup or 649 } containerType &&
+                        (!await CorporationAccessAsync(characterId, corporationId, dockedStation, item.Flag,
+                            CorporationHangarOperation.TakeContainer, call.Cancellation) ||
+                         (containerType.GroupId is SecureCargoGroup or AuditContainerGroup && !CanManageSecureContainer(call.Session, item))))
+                        continue;
+                }
 
                 requests.Add(new RepackageItemRequest(
                     itemId, requestedStation, item.OwnerId, item.LocationId, item.Flag));
@@ -2569,7 +2578,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             _ => false,
         };
         var (changes, confirmationItemIds, hasDamagedItem) = await ships.RepackageItemsAsync(
-            characterId, requests, destroyable, call.Cancellation);
+            characterId, requests, destroyable, nowUnixMs(), call.Cancellation);
         foreach (var changed in changes)
             await SendDockedMoveAsync(call.Session, characterId, changed, office);
 

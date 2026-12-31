@@ -77,9 +77,9 @@ public sealed partial class CharacterShips
         {
             if (quantity == 0)
                 break;
-            if (!CanAddToShipHold(flag, type, false, quantity) || statics.AttributeId(rule.AttributeName) is not { } capacity)
+            if (!CanAddToShipHold(flag, type, false, quantity))
                 continue;
-            var free = snapshot.World.Get(shipId, capacity) - await VolumeOfAsync(aboard.Where(item => item.Flag == flag), cancellationToken);
+            var free = snapshot.World.Get(shipId, rule.CapacityAttribute) - await VolumeOfAsync(aboard.Where(item => item.Flag == flag), cancellationToken);
             var units = volume > 0 ? Math.Min(quantity, (long)Math.Floor((free + RoomTolerance) / volume)) : quantity;
             if (units <= 0 || await GrantToShipCargoAsync(connection, transaction, characterId, shipId, typeId, units, cancellationToken, flag: flag) is not { } granted)
                 continue;

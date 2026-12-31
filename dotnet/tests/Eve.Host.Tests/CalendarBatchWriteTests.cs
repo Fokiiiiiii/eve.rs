@@ -9,6 +9,29 @@ public sealed class CalendarBatchWriteTests
     private const long CreatorId = 90_800_001;
 
     [PgFact]
+    public async Task Monthly_global_events_are_visible_to_every_pilot_and_keep_their_ids_after_reopening()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        await CalendarStore.MigrateAsync(source);
+        var first = new CalendarStore(source);
+        var second = new CalendarStore(source);
+        var year = DateTime.UtcNow.Year + 1;
+
+        await Task.WhenAll(first.EnsureMonthlyGlobalEventsAsync(), second.EnsureMonthlyGlobalEventsAsync());
+        var reopened = new CalendarStore(source);
+        for (var month = 1; month <= 12; month++)
+        {
+            var events = await first.ListMonthAsync(CreatorId, 0, 0, month, year);
+            var recurring = Assert.Single(events, row => row.OwnerId == 1 && row.Title == "Make a wish");
+            Assert.Equal(CalendarTags.Ccp, recurring.Tag);
+            Assert.Equal(11, recurring.Duration);
+            Assert.Equal(new DateTime(year, month, 11, 11, 11, 0, DateTimeKind.Utc).ToFileTimeUtc(), recurring.EventDateTime);
+            Assert.Equal(recurring, await reopened.GetEventAsync(recurring.EventId, 1));
+            Assert.Contains(recurring, await reopened.ListMonthAsync(CreatorId + 1, 0, 0, month, year));
+        }
+    }
+
+    [PgFact]
     public async Task Rescheduling_preserves_only_the_event_owners_response_and_nonresettable_states()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));

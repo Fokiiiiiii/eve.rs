@@ -127,6 +127,14 @@ public static class HostInventoryServiceFactory
                 && ((roles.CorpRole & Eve.Corporations.CorporationRoles.Director) == 0
                     || divisionFlag is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7))
                 return false;
+            if (operation == Eve.Services.Inventory.CorporationHangarOperation.TakeContainer)
+            {
+                if (divisionFlag is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7)
+                    return false;
+                var containerTakeRole = 1L << (42 + divisionFlag - ItemFlags.CorpSAG1);
+                return (roles.CorpRole & containerTakeRole) != 0 &&
+                    Eve.Corporations.CorporationRoles.HasHangarAccess(roles, stationId, divisionFlag, take: false);
+            }
             if (divisionFlag == ItemFlags.CorpDeliveries)
                 return (roles.CorpRole & Eve.Corporations.CorporationRoles.MarketDeliveries) != 0;
             return Eve.Corporations.CorporationRoles.HasHangarAccess(

@@ -114,6 +114,7 @@ internal sealed partial class CharacterServicesComposition
             return ([], null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
         build = buildVersion.Value;
+        await CharacterShips.MigrateSpecialHoldFlagsAsync(source, inventorySchema);
         await LoadCatalogsAndStores();
         await ItemMutationsOmegaTraining();
         await ShipsAndDogma();

@@ -13,7 +13,7 @@ namespace Eve.Services.Space;
 public sealed partial class SpaceContainers
 {
     private const string MobileDepotKind = "mobile_depot";
-    private const int MobileDepotHoldFlag = 176;
+    internal const int MobileDepotHoldFlag = 183;
 
     /// <summary><c>ship.Scoop(itemID, password)</c> takes the target into cargo.</summary>
     public Task ScoopAsync(ClientSession session, long itemId, string? password, CancellationToken cancellationToken) =>

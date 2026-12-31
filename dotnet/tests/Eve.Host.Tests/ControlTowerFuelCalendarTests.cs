@@ -39,7 +39,10 @@ public sealed class ControlTowerFuelCalendarTests
             var row = Assert.Single(visible);
             Assert.Equal(CalendarStore.PosFuelAutoEventType, row.AutoEventType);
             Assert.Equal(Py.FileTimeFromUnixMs(refueled!.Value), row.EventDateTime);
-            Assert.DoesNotContain(await calendar.ListMonthAsync(pilot + 1, owner + 1, 0, 5, 2031),
+            var reopened = new CalendarStore(source);
+            Assert.DoesNotContain(await reopened.ListMonthAsync(pilot + 1, owner + 1, 0, 5, 2031),
+                entry => entry.EventId == created.EventId);
+            Assert.Contains(await reopened.ListMonthAsync(pilot, owner, 0, 5, 2031),
                 entry => entry.EventId == created.EventId);
 
             Assert.NotNull(await Save(null)); // Calendar disabled, or the tower went offline.

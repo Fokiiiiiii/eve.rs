@@ -720,9 +720,9 @@ internal static class CalendarWire
         calendarEvent.Tag switch
         {
             CalendarTags.Personal => true,
-            CalendarTags.Corporation => calendarEvent.OwnerId == corporationId && corporationId > 0,
+            CalendarTags.Corporation or CalendarTags.Automated => calendarEvent.OwnerId == corporationId && corporationId > 0,
             CalendarTags.Alliance => calendarEvent.OwnerId == allianceId && allianceId > 0,
-            CalendarTags.Ccp or CalendarTags.Automated => true,
+            CalendarTags.Ccp => true,
             _ => false,
         };
 

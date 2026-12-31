@@ -58,7 +58,8 @@ public static class ShipErrors
             case ShipRefusal.ConditionChanged:
                 return MachoErrors.ThrowUserError("DeniedShipChanged");
             case ShipRefusal.NotEnoughCargoSpace:
-                return MachoErrors.ThrowUserError("NotEnoughCargoSpace", ("available", Py.Number(refused.Available)), ("volume", Py.Number(refused.Volume)));
+            case ShipRefusal.NotEnoughFighterBaySpace:
+                return MachoErrors.ThrowUserError(refused.Reason.ToString(), ("available", Py.Number(refused.Available)), ("volume", Py.Number(refused.Volume)));
             case ShipRefusal.NotEnoughDroneBaySpace:
                 return MachoErrors.ThrowUserError("NotEnoughDroneBaySpace", ("type", new PyInt(refused.ModuleTypeId)), ("free", Py.Number(refused.Available)), ("required", Py.Number(refused.Volume)));
             case ShipRefusal.CargoWouldOverflow:

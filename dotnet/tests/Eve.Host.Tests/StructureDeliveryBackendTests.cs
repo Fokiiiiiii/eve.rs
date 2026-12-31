@@ -87,7 +87,7 @@ public sealed class StructureDeliveryBackendTests
 
         var repackaged = await ships.RepackageItemsAsync(fixture.RecipientID,
             [new RepackageItemRequest(assembled, StructureID, fixture.RecipientID, StructureID, ItemFlags.Hangar)],
-            destroyable: false);
+            destroyable: false, nowMs: 0);
         Assert.Single(repackaged.Changes);
         Assert.False((await fixture.Items.GetAsync(assembled))!.Singleton);
         await AssertItemAsync(fixture, shipModule, fixture.RecipientID, StructureID, ItemFlags.Hangar);

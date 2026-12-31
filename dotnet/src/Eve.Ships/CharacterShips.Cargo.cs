@@ -102,72 +102,84 @@ public sealed partial class CharacterShips
         public double Free => Math.Max(0, Capacity - Used);
     }
 
-    /// <summary>The attribute that says how big a bay is (a bay the ship has no word for holds nothing).</summary>
-private sealed record ShipHoldRule(
-        string AttributeName,
-        string[]? Categories = null,
-        string[]? Groups = null,
-        string[]? BlockedGroups = null,
-        string[]? Types = null,
-        string[]? BlockedTypes = null);
+    // Inventory flag, dogma attribute, and SDE IDs from inventoryFlagsCommon.
+    private sealed record ShipHoldRule(
+        int CapacityAttribute,
+        int[]? Categories = null,
+        int[]? Groups = null,
+        int[]? BlockedGroups = null,
+        int[]? Types = null);
 
-    // Flags, attributes, categories, groups, and types match the pinned client inventoryFlagsCommon.ShouldAllowAdd table.
     private static readonly IReadOnlyDictionary<int, ShipHoldRule> ShipHoldRules = new Dictionary<int, ShipHoldRule>
     {
-        [5] = new("capacity"),
-        [87] = new("droneCapacity", Categories: ["Drone"]),
-        [158] = new("fighterCapacity", Categories: ["Fighter"]),
-        [179] = new("frigateEscapeBayCapacity", Groups: ["Frigate", "Assault Frigate", "Logistics Frigate", "Electronic Attack Ship"], BlockedGroups: ["Capsule"]),
-        [90] = new("shipMaintenanceBayCapacity", Categories: ["Ship"], BlockedGroups: ["Capsule"]),
-        [155] = new("fleetHangarCapacity"),
-        [133] = new("specialFuelBayCapacity", Groups: ["Ice Product", "Fuel Block"]),
-        [134] = new("generalMiningHoldCapacity", Categories: ["Asteroid"], Groups: ["Harvestable Cloud", "Compressed Gas", "Prismaticite"], BlockedGroups: ["Scalable Decorative Asteroid", "Terran Artifacts", "Non-Interactable Asteroids"]),
-        [182] = new("specialAsteroidHoldCapacity", Categories: ["Asteroid"], Groups: ["Prismaticite"], BlockedGroups: ["Scalable Decorative Asteroid", "Terran Artifacts", "Ancient Compressed Ice", "Temporal Resources", "Ice", "Non-Interactable Asteroids"]),
-        [181] = new("specialIceHoldCapacity", Groups: ["Ice", "Temporal Resources", "Ancient Compressed Ice"]),
-        [135] = new("specialGasHoldCapacity", Groups: ["Harvestable Cloud", "Compressed Gas"]),
-        [136] = new("specialMineralHoldCapacity", Groups: ["Mineral", "Unrefined Mineral"]),
-        [137] = new("specialSalvageHoldCapacity", Groups: ["Ancient Salvage", "Salvaged Materials", "Refinables"]),
-        [138] = new("specialShipHoldCapacity", Categories: ["Ship"]),
-        [139] = new("specialSmallShipHoldCapacity", Groups: ["Frigate", "Assault Frigate", "Destroyer", "Interdictor", "Interceptor", "Covert Ops", "Electronic Attack Ship", "Stealth Bomber", "Expedition Frigate", "Tactical Destroyer", "Logistics Frigate", "Command Destroyer"]),
-        [140] = new("specialMediumShipHoldCapacity", Groups: ["Cruiser", "Combat Recon Ship", "Command Ship", "Heavy Assault Cruiser", "Heavy Interdiction Cruiser", "Logistics", "Strategic Cruiser", "Combat Battlecruiser", "Attack Battlecruiser", "Force Recon Ship", "Flag Cruiser", "Expedition Command Ship", "Special Edition Yachts"]),
-        [141] = new("specialLargeShipHoldCapacity", Groups: ["Battleship", "Black Ops", "Marauder"]),
-        [142] = new("specialIndustrialShipHoldCapacity", Groups: ["Blockade Runner", "Exhumer", "Hauler", "Mining Barge", "Deep Space Transport", "Expedition Frigate"]),
-        [AmmoBayFlag] = new("specialAmmoHoldCapacity", Categories: ["Charge"], Types: ["Nanite Repair Paste"]),
-        [148] = new("specialCommandCenterHoldCapacity", Groups: ["Command Centers"]),
-        [149] = new("specialPlanetaryCommoditiesHoldCapacity", Categories: ["Planetary Commodities", "Planetary Resources"], Types: ["Water", "Oxygen"]),
-        [151] = new("specialMaterialBayCapacity", Categories: ["Planetary Commodities", "Commodity", "Material"]),
-        [154] = new("specialQuafeHoldCapacity", Types: ["Large Crates of Quafe", "Quafe", "Quafe Ultra", "Quafe Ultra Special Edition", "Quafe Zero Classic", "Spiked Quafe", "Quafe Hyper"]),
-        [174] = new("specialCorpseHoldCapacity", Types: ["Corpse Male", "Corpse Female"]),
-        [176] = new("specialMobileDepotHoldCapacity", Groups: ["Mobile Depot"]),
-        [177] = new("specialBoosterHoldCapacity", Groups: ["Booster", "Drugs", "Biochemical Material"]),
-        [183] = new("specialSubsystemHoldCapacity", Categories: ["Subsystem"]),
-        [185] = new("specialColonyResourcesHoldCapacity", Categories: ["Planetary Commodities", "Planetary Resources", "Infrastructure Upgrades", "Orbitals", "Sovereignty Structures", "Structure", "Deployable", "Structure Module"], Groups: ["Colony Reagents", "Moon Materials", "Fuel Block", "Ice Product", "Structure Light Fighter", "Structure Support Fighter", "Structure Heavy Fighter", "Guided Bomb", "Structure Anti-Subcapital Missile", "Structure Anti-Capital Missile", "Structure ECM script", "Structure Area Denial Ammunition", "Command Centers", "Structure Warp Disruptor Script"], Types: ["Water", "Oxygen"]),
-        [186] = new("outputMoonMaterialBayCapacity", Groups: ["Moon Materials", "Mineral"]),
-        [188] = new("specialExpeditionHoldCapacity", Categories: ["Deployable", "Blueprint", "Personalization", "SKINs", "Commodity", "Apparel", "Skill", "Special Edition Assets", "Ancient Relics"], Groups: ["Harvestable Cloud", "Compressed Gas", "Generic Decryptor", "Salvaged Materials", "Ancient Salvage", "Booster", "Festival Charges", "Scanner Probe", "Survey Probe", "Structure Festival Charges", "Armor Command Burst Charges", "Expedition Command Burst Charges", "Information Command Burst Charges", "Mining Foreman Burst Charges", "Shield Command Burst Charges", "Skirmish Command Burst Charges", "Capacitor Booster Charge", "Rogue Drone Components", "Refinables", "Named Components"], Types: ["Nanite Repair Paste"]),
+        [CargoFlag] = new(38),
+        [DroneBayFlag] = new(283, Categories: [18]),
+        [FighterBayFlag] = new(2055, Categories: [87]),
+        [FrigateEscapeBayFlag] = new(3020, Groups: [25, 324, 1527, 893]),
+        [ShipMaintenanceBayFlag] = new(908, Categories: [6], BlockedGroups: [29]),
+        [FleetHangarFlag] = new(912),
+        [133] = new(1549, Groups: [423]),
+        [134] = new(1556, Categories: [25], Groups: [711, 4168, 4915], BlockedGroups: [4094, 519, 4714]),
+        [182] = new(3227, Categories: [25], Groups: [4915], BlockedGroups: [4094, 519, 903, 2022, 465, 4714]),
+        [181] = new(3136, Groups: [465, 2022, 903]),
+        [135] = new(1557, Groups: [711, 4168]),
+        [136] = new(1558, Groups: [18, 4932]),
+        [137] = new(1559, Groups: [966, 754, 355]),
+        [138] = new(1560, Categories: [6]),
+        [139] = new(1561, Groups: [25, 324, 420, 541, 831, 830, 893, 834, 1283, 1305, 1527, 1534]),
+        [140] = new(1562, Groups: [26, 906, 540, 358, 894, 832, 963, 419, 1201, 833, 1972, 4902, 5087]),
+        [141] = new(1563, Groups: [27, 898, 900]),
+        [142] = new(1564, Groups: [1202, 543, 28, 463, 380, 1283]),
+        [AmmoBayFlag] = new(1573, Categories: [8], Types: [28668]),
+        [148] = new(1646, Groups: [1027]),
+        [149] = new(1653, Categories: [43, 42], Types: [3645, 3683]),
+        [151] = new(1770, Categories: [43, 17, 4]),
+        [154] = new(1804, Types: [4090, 3699, 12865, 12994, 3898, 21661, 57422]),
+        [174] = new(2467, Types: [25, 29148]),
+        [176] = new(2657, Groups: [303, 313, 712]),
+        [177] = new(2675, Categories: [32]),
+        [183] = new(5325, Groups: [1246]),
+        [185] = new(5646, Categories: [43, 42, 39, 46, 40, 65, 22, 66],
+            Groups: [4729, 427, 1136, 423, 4777, 4778, 4779, 1548, 1547, 1546, 1549, 4186, 1027, 1551], Types: [3645, 3683]),
+        [186] = new(5693, Groups: [427, 18]),
+        [188] = new(5944, Categories: [22, 9, 2118, 91, 17, 30, 16, 63, 34, 18],
+            Groups: [711, 4168, 1304, 754, 966, 303, 500, 479, 492, 1976, 1774, 4905, 1773, 1771, 1769, 1772, 87, 355, 886, 1676],
+            Types: [28668]),
     };
+
+    public static Task<IReadOnlyList<string>> MigrateSpecialHoldFlagsAsync(NpgsqlDataSource source, string inventorySchema,
+        CancellationToken cancellationToken = default) =>
+        Eve.Data.Migrations.ApplyAsync(source, inventorySchema,
+        [
+            new("0011_special_ship_hold_flags", """
+                UPDATE items AS item
+                SET flag = CASE item.flag WHEN 176 THEN 183 WHEN 177 THEN 176 ELSE 177 END
+                FROM items AS hull
+                JOIN sde.types AS hull_type ON hull_type.key = hull.type_id
+                JOIN sde.groups AS hull_group ON hull_group.key = (hull_type.doc->>'groupID')::integer,
+                sde.types AS item_type
+                JOIN sde.groups AS item_group ON item_group.key = (item_type.doc->>'groupID')::integer
+                WHERE hull.id = item.location_id AND hull_group.doc->>'categoryID' = '6'
+                    AND item_type.key = item.type_id
+                    AND ((item.flag = 176 AND item_group.key = 1246)
+                      OR (item.flag = 177 AND item_group.key IN (303, 313, 712))
+                      OR (item.flag = 183 AND item_group.doc->>'categoryID' = '32'))
+                    AND NOT EXISTS (SELECT 1 FROM secure_container_protection(hull.id))
+                """),
+        ], cancellationToken);
 
     public static bool IsShipHoldFlag(int flag) => ShipHoldRules.ContainsKey(flag);
 
-    private bool CanAddToShipHold(int flag, TypeDef? type, bool singleton, long quantity)
+    private static bool CanAddToShipHold(int flag, TypeDef? type, bool singleton, long quantity)
     {
         if (!ShipHoldRules.TryGetValue(flag, out var rule)) return false;
         if ((flag is ShipMaintenanceBayFlag or FrigateEscapeBayFlag) && (!singleton || quantity != 1)) return false;
         if (rule.Categories is null && rule.Groups is null && rule.Types is null) return true;
         if (type is null) return false;
 
-        var category = statics.CategoryName(type.CategoryId);
-        var group = statics.GroupName(type.GroupId);
-        var categoryAllowed = rule.Categories?.Contains(category, StringComparer.OrdinalIgnoreCase) == true;
-        var groupAllowed = rule.Groups?.Contains(group, StringComparer.OrdinalIgnoreCase) == true;
-        var typeAllowed = rule.Types?.Contains(type.Name, StringComparer.OrdinalIgnoreCase) == true;
-        if (!categoryAllowed && !groupAllowed && !typeAllowed)
-            return false;
-
-        if (categoryAllowed
-            && (rule.BlockedGroups?.Contains(group, StringComparer.OrdinalIgnoreCase) == true
-                || rule.BlockedTypes?.Contains(type.Name, StringComparer.OrdinalIgnoreCase) == true))
-            return false;
-        return true;
+        if (rule.Categories?.Contains(type.CategoryId) == true)
+            return rule.BlockedGroups?.Contains(type.GroupId) != true;
+        return rule.Groups?.Contains(type.GroupId) == true || rule.Types?.Contains(type.TypeId) == true;
     }
 
     private async Task<bool> ShipContentsAllowedInBayAsync(Item candidate, int flag, DogmaWorld world, long ownerId, CancellationToken cancellationToken)
@@ -215,7 +227,7 @@ private sealed record ShipHoldRule(
         || type.Name.Contains("strontium", StringComparison.OrdinalIgnoreCase)
         || type.Name.Contains("mobile warp disruptor", StringComparison.OrdinalIgnoreCase);
 
-    private int? CapacityAttributeOf(int flag) => ShipHoldRules.TryGetValue(flag, out var rule) ? statics.AttributeId(rule.AttributeName) : null;
+    private static int? CapacityAttributeOf(int flag) => ShipHoldRules.GetValueOrDefault(flag)?.CapacityAttribute;
 
     private double ItemVolumeOf(TypeDef type) =>
         statics.AttributeId("volume") is { } attribute
@@ -815,8 +827,16 @@ private sealed record ShipHoldRule(
         {
             return null;
         }
-        return new ShipRefused(flag == DroneBayFlag ? ShipRefusal.NotEnoughDroneBaySpace : ShipRefusal.NotEnoughCargoSpace, ModuleTypeId: item.TypeId, ShipTypeId: snapshot.Ship.TypeId, Available: Math.Round(cargoRoom.Free, 6), Volume: Math.Round(required, 6));
+        return new ShipRefused(HoldSpaceRefusal(flag), ModuleTypeId: item.TypeId, ShipTypeId: snapshot.Ship.TypeId,
+            Available: Math.Round(cargoRoom.Free, 6), Volume: Math.Round(required, 6));
     }
+
+    private static ShipRefusal HoldSpaceRefusal(int flag) => flag switch
+    {
+        DroneBayFlag => ShipRefusal.NotEnoughDroneBaySpace,
+        FighterBayFlag => ShipRefusal.NotEnoughFighterBaySpace,
+        _ => ShipRefusal.NotEnoughCargoSpace,
+    };
 
     /// <summary>
     /// <c>StackAll</c>: the stacks of one type in a place (a hangar, a ship's hold) become one, the oldest, and the others are gone. What is not stackable (an assembled

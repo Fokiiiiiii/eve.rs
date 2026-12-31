@@ -416,7 +416,7 @@ public sealed class ShipScoopingHostTests
 
     [PgTheory]
     [InlineData("Mobile Depot", "mobile_depot", "Scoop", CharacterShips.CargoFlag)]
-    [InlineData("Mobile Depot", "mobile_depot", "ScoopToMobileDepotHold", 176)]
+    [InlineData("Mobile Depot", "mobile_depot", "ScoopToMobileDepotHold", 183)]
     [InlineData("Mobile Tractor Unit", "mobile_tractor_unit", "Scoop", CharacterShips.CargoFlag)]
     public async Task Mobile_storage_lists_legacy_and_new_cargo_then_ejects_both_on_scoop(
         string group, string kind, string method, int holdFlag)
@@ -513,14 +513,14 @@ public sealed class ShipScoopingHostTests
             .First(type => type.Name == "Mobile Depot");
         var (session, bound, systemId, characterId, shipId) = await MakeSpacePilotAsync(rig, shipTypeId: 77114);
         var depotId = await MakeMobileDepotAsync(rig, characterId, shipId, systemId, depotType.TypeId, depotType.GroupId);
-        var capacity = (await rig.Ships.RoomAsync(characterId, shipId, 176))!.Value.Capacity;
+        var capacity = (await rig.Ships.RoomAsync(characterId, shipId, 183))!.Value.Capacity;
         await rig.Statics.EnsureTypesAsync([34]);
         var unitVolume = rig.Statics.Type(34)!.Attributes[rig.Statics.AttributeId("volume")!.Value];
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             await rig.Items.CreateAsync(connection, transaction,
-                new NewItem(34, characterId, shipId, 176, (long)Math.Floor(capacity / unitVolume), Singleton: false));
+                new NewItem(34, characterId, shipId, 183, (long)Math.Floor(capacity / unitVolume), Singleton: false));
             await transaction.CommitAsync();
         }
         Events.Of(session);

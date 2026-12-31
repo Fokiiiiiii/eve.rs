@@ -17,10 +17,12 @@ public sealed record HackingEvent(int EventId, IReadOnlyDictionary<string, objec
 public enum HackingOutcome { Active, Won, Lost }
 
 /// <summary>An installed utility element. A slot holds one; an element in use keeps its slot until it runs out.</summary>
-public sealed class UtilityItem(int id, int subtype)
+public sealed class UtilityItem(int id, int subtype, int? amount = null, int? duration = null)
 {
     public int Id { get; } = id;
     public int Subtype { get; } = subtype;
+    public int? Amount { get; } = amount;
+    public int? Duration { get; } = duration;
     public bool InUse { get; set; }
     /// <summary>Turns left (self repair, secondary vector) or hits left (polymorphic shield).</summary>
     public int Remaining { get; set; }
@@ -46,15 +48,16 @@ public sealed class HackingGame
     public const int MaxSlots = 8;
 
     private readonly HackingAttempt _attempt;
-    private readonly Random _rng;
+    private readonly HackingRandom _rng;
     private readonly int _baseVirusStrength;
     private int _nextItemId = 1;
+    private Coord? _utilityClick;
 
     public HackingGame(HackingAttempt attempt, HackingBoard board)
     {
         _attempt = attempt;
         Board = board;
-        _rng = new Random(attempt.Seed);
+        _rng = board.Random ?? new HackingRandom(attempt.Seed);
         VirusCoherence = Math.Max(1, attempt.VirusCoherence);
         _baseVirusStrength = VirusStrength = Math.Max(1, attempt.VirusStrength);
         Slots = new UtilityItem?[Math.Clamp(attempt.VirusSlots, 0, MaxSlots)];
@@ -82,7 +85,7 @@ public sealed class HackingGame
             ("type", HackingWire.TypeVirus),
             ("strength", VirusStrength),
             ("coherence", VirusCoherence),
-            ("inventory", InventoryView()))));
+            ("inventory", InventoryView(initial: true)))));
         events.Add(new HackingEvent(HackingWire.EventGameStart, Dict(
             ("moduleTypeID", _attempt.ModuleTypeId),
             ("targetID", _attempt.TargetId),
@@ -93,7 +96,9 @@ public sealed class HackingGame
 
     public IReadOnlyList<HackingEvent> ClickTile(Coord coord)
     {
-        if (!Board.Tiles.TryGetValue(coord, out var tile))
+        var utilityClick = _utilityClick;
+        _utilityClick = null;
+        if (utilityClick == coord || !Board.Tiles.TryGetValue(coord, out var tile))
             return Ack();
 
         var revealedDefense = !tile.Hidden
@@ -112,7 +117,7 @@ public sealed class HackingGame
                 events.Add(new HackingEvent(HackingWire.EventDistanceIndicator, Dict(
                     ("coord", coord),
                     ("distanceIndicator", DistanceToResource(coord)))));
-            Finish(events, turn: true);
+            FinishTurn(events);
             return events;
         }
 
@@ -137,26 +142,30 @@ public sealed class HackingGame
             default:
                 return Ack();
         }
-        Finish(events, turn: true);
+        FinishTurn(events);
         return events;
     }
 
-    /// <summary>Applies a self repair or a polymorphic shield to the virus. Not a turn.</summary>
+    /// <summary>Applies a self repair or a polymorphic shield to the virus.</summary>
     public IReadOnlyList<HackingEvent> UseOnVirus(int index)
     {
+        _utilityClick = null;
         var item = ItemAt(index);
         if (Outcome != HackingOutcome.Active || item is null || item.InUse
             || item.Subtype is not (HackingWire.SubtypeUeSelfRepair or HackingWire.SubtypeUePolymorphicShield))
             return Ack();
 
         item.InUse = true;
-        item.Remaining = item.Subtype == HackingWire.SubtypeUePolymorphicShield ? PolymorphicShieldHits : SelfRepairTurns;
-        return [new HackingEvent(HackingWire.EventUeInUse, Dict(("index", index), ("value", true)))];
+        item.Remaining = item.Duration ?? (item.Subtype == HackingWire.SubtypeUePolymorphicShield ? PolymorphicShieldHits : SelfRepairTurns);
+        var events = new List<HackingEvent> { new(HackingWire.EventUeInUse, Dict(("index", index), ("value", true))) };
+        FinishTurn(events);
+        return events;
     }
 
-    /// <summary>Applies a kernel rot (once) or a secondary vector (for three turns) to a core or defensive subsystem. Not a turn.</summary>
+    /// <summary>Applies a kernel rot or a secondary vector to a revealed core or defensive subsystem.</summary>
     public IReadOnlyList<HackingEvent> UseOnTarget(int index, Coord coord)
     {
+        _utilityClick = null;
         var item = ItemAt(index);
         if (Outcome != HackingOutcome.Active || item is null || item.InUse
             || item.Subtype is not (HackingWire.SubtypeUeKernelRot or HackingWire.SubtypeUeSecondaryVector)
@@ -166,23 +175,23 @@ public sealed class HackingGame
             || target.Coherence <= 0)
             return Ack();
 
+        // OnTileClicked follows this RPC with ClickedOnTile for the same coordinate.
+        _utilityClick = coord;
         var events = new List<HackingEvent>();
         if (item.Subtype == HackingWire.SubtypeUeKernelRot)
         {
-            target.Coherence /= 2;
+            target.Coherence -= target.Coherence / 2;
             events.Add(new HackingEvent(HackingWire.EventKernelRot, TileView(target)));
             RemoveItem(item, events);
-            if (target.Coherence <= 0)
-                Destroy(target, events);
         }
         else
         {
             item.InUse = true;
             item.Target = coord;
-            item.Remaining = SecondaryVectorTurns;
+            item.Remaining = item.Duration ?? SecondaryVectorTurns;
             events.Add(new HackingEvent(HackingWire.EventUeInUse, Dict(("index", index), ("value", true))));
         }
-        Finish(events, turn: false);
+        FinishTurn(events);
         return events;
     }
 
@@ -213,13 +222,18 @@ public sealed class HackingGame
             HackingBoard.ApplyDefenceStats(tile, _attempt.Difficulty, fromDataCache: true);
             tile.Blocked = true;
         }
+        else
+        {
+            tile.UtilityAmount = tile.CacheUtilityAmount;
+            tile.UtilityDuration = tile.CacheUtilityDuration;
+        }
         events.Add(new HackingEvent(HackingWire.EventDataCacheOpen, TileView(tile)));
     }
 
     private void PickUp(Tile tile, List<HackingEvent> events)
     {
         var slot = FreeSlot();
-        Slots[slot] = new UtilityItem(_nextItemId++, tile.Subtype);
+        Slots[slot] = new UtilityItem(_nextItemId++, tile.Subtype, tile.UtilityAmount, tile.UtilityDuration);
         tile.Type = HackingWire.TypeSegment;
         tile.Subtype = HackingWire.SubtypeNone;
         events.Add(new HackingEvent(HackingWire.EventUePickedUp, Dict(
@@ -278,7 +292,6 @@ public sealed class HackingGame
         {
             Outcome = HackingOutcome.Won;
             events.Add(new HackingEvent(HackingWire.EventObjectKilled, TileView(target)));
-            events.Add(new HackingEvent(HackingWire.EventGameWon, Dict(("targetID", _attempt.TargetId))));
             return;
         }
         target.Type = HackingWire.TypeSegment;
@@ -288,49 +301,35 @@ public sealed class HackingGame
         events.Add(new HackingEvent(HackingWire.EventObjectKilled, TileView(target)));
     }
 
-    private void Finish(List<HackingEvent> events, bool turn)
+    private void FinishTurn(List<HackingEvent> events)
     {
-        if (Outcome != HackingOutcome.Active)
-            return;
-        if (turn)
+        if (Outcome == HackingOutcome.Active)
             TurnEnd(events);
-        SyncVirusStrength(events);
+        if (Outcome == HackingOutcome.Active)
+            SyncVirusStrength(events);
+        else if (Outcome == HackingOutcome.Won)
+            events.Add(new HackingEvent(HackingWire.EventGameWon, Dict(("targetID", _attempt.TargetId))));
     }
 
     private void TurnEnd(List<HackingEvent> events)
     {
-        foreach (var restoration in Board.Tiles.Values.OrderBy(t => t.Id)
-                     .Where(t => t is { Type: HackingWire.TypeDefenseSoftware, Subtype: HackingWire.SubtypeDsRestorationNode, Hidden: false })
-                     .ToList())
-        {
-            var alive = Board.Tiles.Values.Where(t => t.Type == HackingWire.TypeDefenseSoftware).OrderBy(t => t.Id).ToList();
-            var healed = alive[_rng.Next(alive.Count)];
-            healed.Coherence += RestorationHealing;
-            events.Add(new HackingEvent(HackingWire.EventRestorationHeal, Dict(
-                ("coord", restoration.Coord),
-                ("healedObject", TileView(healed)),
-                ("healingAmount", RestorationHealing))));
-        }
-
-        for (var i = 0; i < Slots.Length; i++)
-        {
-            var item = Slots[i];
-            if (item is not { Subtype: HackingWire.SubtypeUeSelfRepair, InUse: true })
-                continue;
-            VirusCoherence += _rng.Next(SelfRepairMin, SelfRepairMax + 1);
-            item.Remaining--;
-            events.Add(new HackingEvent(HackingWire.EventSelfRepair, Dict(
-                ("index", i),
-                ("durationRemaining", item.Remaining),
-                ("target", VirusView()))));
-            if (item.Remaining <= 0)
-                RemoveItem(item, events);
-        }
-
         for (var i = 0; i < Slots.Length && Outcome == HackingOutcome.Active; i++)
         {
-            var item = Slots[i];
-            if (item is not { Subtype: HackingWire.SubtypeUeSecondaryVector, InUse: true, Target: { } at })
+            if (Slots[i] is not { InUse: true } item)
+                continue;
+            if (item.Subtype == HackingWire.SubtypeUeSelfRepair)
+            {
+                VirusCoherence += item.Amount ?? SelfRepairMin;
+                item.Remaining--;
+                events.Add(new HackingEvent(HackingWire.EventSelfRepair, Dict(
+                    ("index", i),
+                    ("durationRemaining", item.Remaining),
+                    ("target", VirusView()))));
+                if (item.Remaining <= 0)
+                    RemoveItem(item, events);
+                continue;
+            }
+            if (item is not { Subtype: HackingWire.SubtypeUeSecondaryVector, Target: { } at })
                 continue;
             var target = Board.Tiles[at];
             if (target.Type is not (HackingWire.TypeCore or HackingWire.TypeDefenseSoftware))
@@ -338,7 +337,7 @@ public sealed class HackingGame
                 RemoveItem(item, events);
                 continue;
             }
-            target.Coherence = Math.Max(0, target.Coherence - SecondaryVectorDamage);
+            target.Coherence = Math.Max(0, target.Coherence - (item.Amount ?? SecondaryVectorDamage));
             item.Remaining--;
             var data = new Dictionary<string, object?>(TileView(target))
             {
@@ -350,6 +349,26 @@ public sealed class HackingGame
                 Destroy(target, events);
             if (item.Remaining <= 0 || target.Coherence <= 0)
                 RemoveItem(item, events);
+        }
+
+        if (Outcome != HackingOutcome.Active)
+            return;
+
+        var liveDefences = Board.Tiles.Values
+            .Where(tile => tile is { Type: HackingWire.TypeDefenseSoftware, Hidden: false, Coherence: > 0 })
+            .OrderBy(tile => tile.Id)
+            .ToArray();
+        foreach (var restoration in liveDefences.Where(tile => tile.Subtype == HackingWire.SubtypeDsRestorationNode))
+        {
+            var targets = liveDefences.Where(tile => tile != restoration).ToArray();
+            if (targets.Length == 0)
+                continue;
+            var healed = targets[_rng.Next(targets.Length)];
+            healed.Coherence += RestorationHealing;
+            events.Add(new HackingEvent(HackingWire.EventRestorationHeal, Dict(
+                ("coord", restoration.Coord),
+                ("healedObject", TileView(healed)),
+                ("healingAmount", RestorationHealing))));
         }
     }
 
@@ -399,11 +418,18 @@ public sealed class HackingGame
 
     private int FreeSlot() => Array.FindIndex(Slots, s => s is null);
 
-    private IReadOnlyList<object?> InventoryView() =>
-        Slots.Select(s => (object?)Dict(
-            ("id", s?.Id),
-            ("subtype", s?.Subtype ?? HackingWire.SubtypeNone),
-            ("info", null))).ToList();
+    private IReadOnlyList<object?> InventoryView(bool initial = false) =>
+        Slots.Select(item =>
+        {
+            var view = Dict(("id", item?.Id), ("subtype", item?.Subtype ?? HackingWire.SubtypeNone), ("info", item?.Amount));
+            if (!initial)
+            {
+                view["isInUse"] = item?.InUse ?? false;
+                view["durationRemaining"] = item?.InUse == true ? item.Remaining : item?.Duration;
+                view["totalDuration"] = item?.Duration;
+            }
+            return (object?)view;
+        }).ToList();
 
     private Dictionary<string, object?> VirusView() => Dict(
         ("id", VirusId),

@@ -32,6 +32,23 @@ public class CalendarMgrServiceTests
     }
 
     [Fact]
+    public async Task Automatic_corporation_events_are_visible_only_to_the_owning_corporation()
+    {
+        var eventDate = DateTime.UtcNow.AddDays(2);
+        var own = Event(101, CorporationId, CalendarTags.Automated, eventDate.ToFileTimeUtc(), "Fuel deadline") with { AutoEventType = 1 };
+        var other = own with { EventId = 102, OwnerId = CorporationId + 1 };
+        var (services, _) = CalendarServices(own, other);
+        var proxy = services.Lookup("calendarProxy")!;
+        var month = Assert.IsType<PyTuple>(await proxy.CallAsync(Request(
+            "GetEventList", Session(), new PyInt(eventDate.Month), new PyInt(eventDate.Year))));
+        Assert.Single(month.Items.OfType<PyList>().SelectMany(list => list.Items));
+        var details = await proxy.CallAsync(Request("GetEventDetails", Session(), new PyLong(own.EventId), new PyLong(own.OwnerId)));
+        Assert.Equal(MarshalCodec.Encode(Details(own)), MarshalCodec.Encode(details));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => proxy.CallAsync(
+            Request("GetEventDetails", Session(), new PyLong(other.EventId), new PyLong(other.OwnerId))).AsTask());
+    }
+
+    [Fact]
     public async Task Client_read_Rpcs_return_stored_events_details_and_responses()
     {
         var eventDate = DateTime.UtcNow.AddDays(2);

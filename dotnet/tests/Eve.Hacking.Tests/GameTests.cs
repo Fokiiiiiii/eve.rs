@@ -173,36 +173,50 @@ public sealed class HackingGameTests
     }
 
     [Fact]
-    public void A_restoration_node_heals_a_defence_at_the_end_of_the_turn()
+    public void A_restoration_node_only_heals_another_revealed_defence()
     {
         var game = Blank(coherence: 40, strength: 20);
         var node = Put(game, East, HackingWire.TypeDefenseSoftware, HackingWire.SubtypeDsRestorationNode, 30, 10);
+        var firewall = Put(game, Left, HackingWire.TypeDefenseSoftware, HackingWire.SubtypeDsFirewall, 40, 20);
+        var hidden = Put(game, Far, HackingWire.TypeDefenseSoftware, HackingWire.SubtypeDsAntiVirus, 30, 30);
 
-        var reveal = game.ClickTile(East);
-        Assert.Equal(new[] { Flipped, Healed }, Ids(reveal));
-        Assert.Equal(50, node.Coherence);
+        Assert.Equal(new[] { Flipped }, Ids(game.ClickTile(East)));
+        Assert.Equal(30, node.Coherence);
 
-        var events = game.ClickTile(East);
+        var events = game.ClickTile(Left);
 
-        Assert.Equal(new[] { Attack, Attack, Healed }, Ids(events));
-        Assert.Equal(50, node.Coherence);
         Assert.Equal(20, Only(events, Healed).Data["healingAmount"]);
+        Assert.Equal(60, firewall.Coherence);
+        Assert.Equal(30, node.Coherence);
+        Assert.Equal(30, hidden.Coherence);
+        Assert.True(hidden.Hidden);
     }
 
     [Fact]
-    public void Self_repair_heals_the_virus_for_three_turns_and_then_leaves_its_slot()
+    public void A_cache_repair_uses_the_same_advertised_amount_on_every_turn()
     {
         var game = Blank(coherence: 40, strength: 20);
-        game.Slots[0] = new UtilityItem(1, HackingWire.SubtypeUeSelfRepair);
+        var cache = Put(game, East, HackingWire.TypeDataCache, HackingWire.SubtypeNone);
+        cache.Contents = (HackingWire.TypeUtilityElementTile, HackingWire.SubtypeUeSelfRepair);
+        cache.CacheUtilityAmount = 9;
+        cache.CacheUtilityDuration = 3;
+        game.ClickTile(East);
+        game.ClickTile(East);
+        var pickedUp = Only(game.ClickTile(East), PickedUp);
+        var inventory = Assert.IsAssignableFrom<IReadOnlyList<object?>>(pickedUp.Data["inventory"]);
+        var slot = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(inventory[0]);
+        Assert.Equal(9, slot["info"]);
+        Assert.Equal(3, slot["totalDuration"]);
 
-        Assert.Equal(new[] { UeInUse }, Ids(game.UseOnVirus(0)));
-        var first = game.ClickTile(Left);
-        Assert.Equal(new[] { Flipped, Distance, SelfRepair }, Ids(first));
+        var first = game.UseOnVirus(0);
+        Assert.Equal(new[] { UeInUse, SelfRepair }, Ids(first));
         Assert.Equal(2, Only(first, SelfRepair).Data["durationRemaining"]);
-        Assert.Equal(new[] { Flipped, Distance, SelfRepair }, Ids(game.ClickTile(Down)));
-        Assert.Equal(new[] { Flipped, Distance, SelfRepair, UeRemoved }, Ids(game.ClickTile(East)));
+        Assert.Equal(49, game.VirusCoherence);
+        game.ClickTile(Left);
+        Assert.Equal(58, game.VirusCoherence);
+        Assert.Contains(UeRemoved, Ids(game.ClickTile(Down)));
 
-        Assert.InRange(game.VirusCoherence, 40 + 15, 40 + 30);
+        Assert.Equal(67, game.VirusCoherence);
         Assert.Null(game.Slots[0]);
     }
 
@@ -228,18 +242,21 @@ public sealed class HackingGameTests
     }
 
     [Fact]
-    public void Kernel_rot_halves_the_core_once_and_leaves_the_slot_empty()
+    public void Kernel_rot_rounds_up_and_the_clients_followup_click_does_not_attack()
     {
         var game = Blank();
-        var core = Put(game, Far, HackingWire.TypeCore, HackingWire.SubtypeCoreLow, 100, 10);
-        core.Hidden = false;
+        var core = Put(game, East, HackingWire.TypeCore, HackingWire.SubtypeCoreLow, 101, 10);
+        game.ClickTile(East);
         game.Slots[0] = new UtilityItem(1, HackingWire.SubtypeUeKernelRot);
 
-        var events = game.UseOnTarget(0, Far);
-
-        Assert.Equal(new[] { KernelRot, UeRemoved }, Ids(events));
-        Assert.Equal(50, core.Coherence);
+        Assert.Equal(new[] { KernelRot, UeRemoved }, Ids(game.UseOnTarget(0, East)));
+        Assert.Equal(new[] { Ack }, Ids(game.ClickTile(East)));
+        Assert.Equal(51, core.Coherence);
+        Assert.Equal(40, game.VirusCoherence);
         Assert.Null(game.Slots[0]);
+
+        Assert.Contains(Attack, Ids(game.ClickTile(East)));
+        Assert.Equal(31, core.Coherence);
     }
 
     [Fact]
@@ -260,10 +277,10 @@ public sealed class HackingGameTests
         core.Hidden = false;
         game.Slots[0] = new UtilityItem(1, HackingWire.SubtypeUeSecondaryVector);
 
-        Assert.Equal(new[] { UeInUse }, Ids(game.UseOnTarget(0, Far)));
+        Assert.Equal(new[] { UeInUse, Vector }, Ids(game.UseOnTarget(0, Far)));
+        Assert.Equal(new[] { Ack }, Ids(game.ClickTile(Far)));
         Assert.Equal(new[] { Flipped, Distance, Vector }, Ids(game.ClickTile(Left)));
-        game.ClickTile(Down);
-        Assert.Equal(new[] { Flipped, Distance, Vector, UeRemoved }, Ids(game.ClickTile(East)));
+        Assert.Equal(new[] { Flipped, Distance, Vector, UeRemoved }, Ids(game.ClickTile(Down)));
 
         Assert.Equal(100 - 3 * HackingGame.SecondaryVectorDamage, core.Coherence);
         Assert.Null(game.Slots[0]);

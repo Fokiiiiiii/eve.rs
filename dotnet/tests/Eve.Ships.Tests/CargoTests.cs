@@ -25,6 +25,40 @@ public class CargoTests
     }
 
     [PgFact]
+    public async Task A_drone_can_move_from_its_bay_to_the_expedition_hold()
+    {
+        const int expeditionHold = 188;
+        const int expeditionCapacity = 5944;
+        const int drone = 2454;
+        await using var rig = await Rig.CreateAsync(staticFixtures: statics =>
+        {
+            var withFixtures = Rig.WithShipFixtures(statics);
+            var hull = withFixtures.Type(Rig.FixtureFighterCarrier)!;
+            var attributes = hull.Attributes.ToDictionary();
+            attributes[expeditionCapacity] = 10;
+            attributes[statics.AttributeId("fighterCapacity")!.Value] = 1;
+            return withFixtures.WithFixtures([hull with { Attributes = attributes }]);
+        });
+        var pilot = await rig.NewCharacterAsync(shipTypeId: Rig.FixtureFighterCarrier);
+        var item = await rig.GiveAsync(pilot.CharacterId, drone, singleton: false, quantity: 2,
+            location: pilot.ShipId, flag: CharacterShips.DroneBayFlag);
+
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(pilot.CharacterId, item, pilot.ShipId, pilot.ShipId, expeditionHold, 1));
+
+        var room = Assert.NotNull(await rig.Ships.RoomAsync(pilot.CharacterId, pilot.ShipId, expeditionHold));
+        Assert.Equal((10d, 5d), (room.Capacity, room.Used));
+        Assert.Equal(1, (await rig.Items.GetAsync(item))!.Quantity);
+
+        const int templar = 23055;
+        var fighter = await rig.GiveAsync(pilot.CharacterId, templar, singleton: false, quantity: 1,
+            location: pilot.ShipId, flag: CharacterShips.CargoFlag);
+        var refused = Assert.IsType<ShipRefused>(await rig.Ships.MoveAsync(pilot.CharacterId, fighter, pilot.ShipId,
+            pilot.ShipId, CharacterShips.FighterBayFlag, null));
+        Assert.Equal(ShipRefusal.NotEnoughFighterBaySpace, refused.Reason);
+        Assert.Equal(CharacterShips.CargoFlag, (await rig.Items.GetAsync(fighter))!.Flag);
+    }
+
+    [PgFact]
     public async Task A_packaged_module_fits_when_only_its_packaged_volume_fits()
     {
         await using var rig = await Rig.CreateAsync();

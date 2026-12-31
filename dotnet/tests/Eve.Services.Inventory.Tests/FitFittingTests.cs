@@ -4,6 +4,7 @@ using Eve.Marshal;
 using Eve.Services;
 using Eve.Ships;
 using Eve.Skills;
+using Npgsql;
 
 namespace Eve.Services.Inventory.Tests;
 
@@ -54,7 +55,7 @@ public class FitFittingTests
     }
 
     [PgFact]
-    public async Task Fitting_past_the_last_turret_hardpoint_reports_that_the_hardpoints_are_full()
+    public async Task A_saved_fit_retries_a_turret_after_another_slot_frees_its_hardpoint()
     {
         await using var rig = await Rig.CreateAsync(activeShip: true);
         var ship = await rig.AddAsync(17738, Rig.Character, Rig.Station, singleton: true); // Machariel: eight high slots and seven turret hardpoints
@@ -69,19 +70,30 @@ public class FitFittingTests
         var session = Rig.Session();
         var shipInventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(ship)));
 
-        for (var slot = 0; slot < 7; slot++)
+        for (var slot = 1; slot <= 7; slot++)
         {
             var turret = await rig.AddAsync(450, Rig.Character, Rig.Station, singleton: true);
             Assert.Equal(InventoryWire.Id(turret), await AddToShipAsync(rig, session, shipInventory, turret, HighSlot + slot));
         }
         var eighthTurret = await rig.AddAsync(450, Rig.Character, Rig.Station, singleton: true);
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => AddToShipAsync(rig, session, shipInventory, eighthTurret, HighSlot + 7));
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => AddToShipAsync(rig, session, shipInventory, eighthTurret, HighSlot));
 
         Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
         var notify = Assert.IsType<PyStr>(UserErrorArguments(error)["notify"]);
         Assert.Equal("All turret hardpoints on this ship are already in use.", notify.Value);
         Assert.Equal(Rig.Station, (await rig.Items.GetAsync(eighthTurret))!.LocationId);
+
+        const int salvagerType = 25861;
+        var salvager = await rig.AddAsync(salvagerType, Rig.Character, Rig.Station, singleton: true);
+        var result = Assert.IsType<PyList>(await FitAsync(rig, session, ship, shipInventory,
+            Map((new PyInt(450), Set(new PyLong(eighthTurret))), (new PyInt(salvagerType), Set(new PyLong(salvager)))),
+            Map((new PyInt(HighSlot), new PyInt(450)), (new PyInt(HighSlot + 1), new PyInt(salvagerType))),
+            Map(), Map(), true));
+
+        Assert.Empty(result.Items);
+        Assert.Equal(HighSlot, (await rig.Items.GetAsync(eighthTurret))!.Flag);
+        Assert.Equal(HighSlot + 1, (await rig.Items.GetAsync(salvager))!.Flag);
     }
 
     /// <summary>The character trains what the test items ask: Civilian Miner (3386), Hobgoblin I (24241 and 3436), each at level 1 (the SDE's 182 and 277).</summary>
@@ -414,6 +426,24 @@ public class FitFittingTests
     }
 
     [PgFact]
+    public async Task An_installed_rig_does_not_count_as_missing()
+    {
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var ship = await rig.AddAsync(Ibis, Rig.Character, Rig.Station, singleton: true);
+        var installed = await rig.AddAsync(SmallRig, Rig.Character, ship, flag: RigFlag, singleton: true);
+        var session = Rig.Session();
+        var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(ship)));
+
+        const int smallCoreDefenseFieldExtender = 31788;
+        var reply = Assert.IsType<PyList>(await FitAsync(rig, session, ship, inventory, Map(),
+            Map((new PyInt(RigFlag), new PyInt(smallCoreDefenseFieldExtender))), Map(), Map(), true));
+
+        Assert.Empty(reply.Items);
+        var fitted = (await rig.Items.GetAsync(installed))!;
+        Assert.Equal((ship, RigFlag), (fitted.LocationId, fitted.Flag));
+    }
+
+    [PgFact]
     public async Task A_rig_that_is_not_fitted_goes_into_the_cargo_hold()
     {
         await using var rig = await Rig.CreateAsync(activeShip: true);
@@ -710,6 +740,32 @@ public class FitFittingTests
 
         Assert.Empty(reply.Items);
         Assert.Equal((1, 1), (sink.Named("OnMultiEvent"), sink.Named("OnItemsChanged")));
+    }
+
+    [PgFact]
+    public async Task Docked_fitting_does_not_notify_slot_changes_when_its_module_transaction_rolls_back()
+    {
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var ship = await rig.AddAsync(Ibis, Rig.Character, Rig.Station, singleton: true);
+        var miner = await rig.AddAsync(CivilianMiner, Rig.Character, Rig.Station, singleton: true);
+        var afterburner = await rig.AddAsync(Afterburner, Rig.Character, Rig.Station, singleton: true);
+        await using (var failMove = rig.Source.CreateCommand(FormattableString.Invariant(
+            $"ALTER TABLE {rig.InventorySchema}.items ADD CONSTRAINT reject_fitting CHECK (id <> {afterburner} OR flag <> {MediumSlot})")))
+            await failMove.ExecuteNonQueryAsync();
+        var sink = new RecordingSink();
+        var session = new ClientSession(sink) { SessionId = 1, ClientId = 1, UserId = 34, CharacterId = Rig.Character };
+        session.Set("stationid", new PyInt(Rig.Station));
+        var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(ship)));
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => FitAsync(rig, session, ship, inventory,
+            Map((new PyInt(CivilianMiner), Set(new PyLong(miner))), (new PyInt(Afterburner), Set(new PyLong(afterburner)))),
+            Map((new PyInt(HighSlot), new PyInt(CivilianMiner)), (new PyInt(MediumSlot), new PyInt(Afterburner))),
+            Map(), Map(), true));
+
+        Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(miner))!.LocationId);
+        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(afterburner))!.LocationId);
+        Assert.Equal((0, 0), (sink.Named("OnMultiEvent"), sink.Named("OnItemsChanged")));
     }
 
     [PgFact]

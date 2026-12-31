@@ -28,6 +28,8 @@ public sealed class RepackagingHostWireTests
         const int moduleTypeId = 1447;
         const int cargoContainerTypeId = CharacterShips.CargoContainerTypeId;
         const int freightContainerTypeId = 24445;
+        const int auditContainerTypeId = 17363;
+        const int secureContainerTypeId = 3465;
         const int hpAttributeId = 9;
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL is required.");
@@ -54,14 +56,19 @@ public sealed class RepackagingHostWireTests
                     new TypeDef(moduleTypeId, 40, 7, new Dictionary<int, double> { [hpAttributeId] = 40 }, [], "Module"),
                     new TypeDef(cargoContainerTypeId, 12, 2, new Dictionary<int, double>(), [], "Cargo Container"),
                     new TypeDef(freightContainerTypeId, 649, 2, new Dictionary<int, double>(), [], "Freight Container"),
+                    new TypeDef(auditContainerTypeId, 448, 2, new Dictionary<int, double>(), [], "Audit Log Secure Container"),
+                    new TypeDef(secureContainerTypeId, 340, 2, new Dictionary<int, double>(), [], "Secure Cargo Container"),
                 ],
                 categoryOfGroup: new Dictionary<int, int> { [25] = 6, [18] = 18, [40] = 7 },
                 categoryNames: new Dictionary<int, string> { [6] = "Ship", [18] = "Material", [7] = "Module" });
             var ships = new CharacterShips(source, statics, characters, items, skills, modules);
             var station = new Station(stationId, 1531, "Test Station", 0, "", null, "", 0, 0,
                 30000142, "", 0, "", 0, "", 0, 0, 0);
+            var canTakeContainer = false;
             var inventory = new InvBrokerService(items, new ItemTypeCatalog(new SdeReader(source)),
-                new StationCatalog([station]), ships, statics, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                new StationCatalog([station]), ships, statics, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                corporationHangarAccess: (_, _, _, _, operation, _) => ValueTask.FromResult(operation == CorporationHangarOperation.Take ||
+                    (operation == CorporationHangarOperation.TakeContainer && canTakeContainer)));
             var service = (IService)new RepackagingService(inventory);
             var registry = new ServiceRegistry();
             registry.Register(service);
@@ -185,6 +192,66 @@ public sealed class RepackagingHostWireTests
                 Assert.Equal(2, unloadedContents.Quantity);
                 Assert.Empty(await items.InContainerAsync(container));
             }
+
+            long auditContainer;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                auditContainer = await items.CreateAsync(connection, transaction,
+                    new NewItem(auditContainerTypeId, characterId, stationId, ItemFlags.Hangar, 1, Singleton: true));
+                await items.AppendSecureLogAsync(connection, transaction, auditContainer,
+                    new(0, now, stationId, stationId, ItemFlags.Hangar, characterId, 1, 0, 0, true), CancellationToken.None);
+                await transaction.CommitAsync();
+            }
+
+            var auditRequest = new PyDict([new KeyValuePair<PyValue, PyValue>(new PyLong(stationId),
+                Py.List(Py.Tuple(new PyLong(auditContainer), new PyLong(stationId))))]);
+            Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("itemsByStation", auditRequest, []), session));
+            Assert.True((await items.GetAsync(auditContainer))!.Singleton);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                var log = await items.ReadSecureLogAsync(connection, transaction, auditContainer, null, null, false, CancellationToken.None);
+                Assert.Contains(log, entry => entry.Action == 2 && !entry.Success);
+            }
+
+            long secureContainer;
+            var revision = Guid.NewGuid();
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                secureContainer = await items.CreateAsync(connection, transaction,
+                    new NewItem(secureContainerTypeId, characterId, stationId, ItemFlags.Hangar, 1, Singleton: true,
+                        CustomName: "Named container"));
+                await items.SetSecurePasswordAsync(connection, transaction, secureContainer, 1, new byte[48], revision,
+                    audit: false, CancellationToken.None);
+                await transaction.CommitAsync();
+            }
+            session.GrantSecureContainerAccess(secureContainer, 1, revision);
+
+            await Repackage(secureContainer, false, "itemsByStation");
+            Assert.Null((await items.GetAsync(secureContainer))!.CustomName);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+                Assert.Null(await items.ReadSecurePasswordAsync(connection, transaction, secureContainer, 1, CancellationToken.None));
+
+            const long corporation = 98_000_001;
+            session.Set("corpid", new PyLong(corporation));
+            long corporationContainer;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                corporationContainer = await items.CreateAsync(connection, transaction,
+                    new NewItem(cargoContainerTypeId, corporation, stationId, ItemFlags.CorpSAG1, 1, Singleton: true));
+                await transaction.CommitAsync();
+            }
+            var corporationRequest = new PyDict([new KeyValuePair<PyValue, PyValue>(new PyLong(stationId),
+                Py.List(Py.Tuple(new PyLong(corporationContainer), new PyLong(stationId))))]);
+            Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("itemsByStation", corporationRequest, []), session));
+            Assert.True((await items.GetAsync(corporationContainer))!.Singleton);
+
+            canTakeContainer = true;
+            await Repackage(corporationContainer, false, "itemsByStation");
 
             const long structureId = 1_990_400_001;
             long structureModule;

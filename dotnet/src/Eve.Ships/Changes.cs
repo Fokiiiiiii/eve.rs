@@ -70,6 +70,8 @@ public enum ShipRefusal
 
     /// <summary>The module has no remaining hit points.</summary>
     ModuleTooDamagedToBeOnlined,
+
+    NotEnoughFighterBaySpace,
 }
 
 public abstract record ShipOutcome;

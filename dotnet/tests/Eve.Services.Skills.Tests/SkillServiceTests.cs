@@ -80,6 +80,9 @@ internal sealed class Rig : IAsyncDisposable
             [new Eve.Dogma.Modifier(Eve.Dogma.ModifierFunc.Item, "charID", Eve.Dogma.Operation.ModAdd, 445, 9950)]),
         new Eve.Dogma.EffectDef(7001, "boosterPrimary", Eve.Dogma.EffectDef.Activation,
             [new Eve.Dogma.Modifier(Eve.Dogma.ModifierFunc.Item, "charID", Eve.Dogma.Operation.ModAdd, 164, 1126)]),
+        new Eve.Dogma.EffectDef(7004, "boosterSelfModifier", Eve.Dogma.EffectDef.Activation,
+            [new Eve.Dogma.Modifier(Eve.Dogma.ModifierFunc.Item, "itemID", Eve.Dogma.Operation.ModAdd, 9999, 1127)])
+            { ChanceAttributeId = 9999 },
         new Eve.Dogma.EffectDef(7002, "boosterSideEffect", Eve.Dogma.EffectDef.Activation,
             [new Eve.Dogma.Modifier(Eve.Dogma.ModifierFunc.Item, "charID", Eve.Dogma.Operation.ModAdd, 165, 1127)])
             { ChanceAttributeId = 9999 },
@@ -94,8 +97,8 @@ internal sealed class Rig : IAsyncDisposable
         }, [7001, 7002]),
         new Eve.Dogma.TypeDef(91_009, 988, 20, new Dictionary<int, double>
         {
-            [1087] = 2, [330] = 60_000, [1126] = 2,
-        }, [7001]),
+            [1087] = 2, [330] = 60_000, [1126] = 2, [1127] = -1, [9999] = 0.5,
+        }, [7001, 7004]),
         new Eve.Dogma.TypeDef(23, 12, 0, new Dictionary<int, double> { [38] = 100 }, []),
         new Eve.Dogma.TypeDef(91_010, 25, 6, new Dictionary<int, double>(), []),
     ], groupNames: new Dictionary<int, string> { [12] = "Cargo Container" },
@@ -1799,6 +1802,10 @@ public class SkillHandlerTests
 
         var active = Assert.IsType<PyDict>(await Rig.CallAsync(rig.Handler, session, "GetBoosters"));
         Assert.Equal([1L, 2L], active.Entries.Select(entry => Notes.Number(Notes.Fields(entry.Value)["boosterSlot"])).Order());
+        var readAfterRestart = SkillHandlerService.CreateAugmentationReader(rig.ItemStore, rig.Dogma, rig.Store,
+            () => rig.Now, () => throw new InvalidOperationException("An active booster must not be rolled again."));
+        var reopened = await readAfterRestart(character, CancellationToken.None);
+        Assert.Equal([7004], Assert.Single(reopened.ActiveBoosters, booster => booster.ItemId == second).SideEffectIds);
     }
 
     [PgFact]

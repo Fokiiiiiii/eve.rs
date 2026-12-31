@@ -1,7 +1,9 @@
 using Eve.Data;
+using Eve.Dogma;
 using Eve.Events;
 using Eve.Inventory;
 using Eve.Scheduler;
+using Eve.Sde;
 using Npgsql;
 
 namespace Eve.Services.Space.Tests;
@@ -66,7 +68,8 @@ internal sealed class SiteContainerRig : IAsyncDisposable
 
     public SiteContainerStore Store => new(Source, SitesSchema);
 
-    public SiteContainerHacks Hacks() => new(Source, Store, new PgItemStore(Source, ItemsSchema), Bus, () => Now, id => Removed.Add(id));
+    public SiteContainerHacks Hacks(DogmaStatic? statics = null) =>
+        new(Source, Store, new PgItemStore(Source, ItemsSchema), Bus, () => Now, id => Removed.Add(id), statics);
 
     public async Task InsertAsync(params SiteContainerRecord[] records)
     {
@@ -103,6 +106,26 @@ public sealed class SiteContainerTests
     private static SiteContainerRecord Secure(long expiresMs, long container = Container, bool relic = false) => new(
         container, Site, SiteContainerRig.SolarSystemId, relic ? "research_laboratory" : "containment_facility", relic, 17, 306,
         [1_000, 2_000, 3_000], 50, 4, 0, "secure", expiresMs);
+
+    [PgFact]
+    public async Task A_hack_uses_the_container_type_tier_when_the_site_difficulty_is_different()
+    {
+        await using var rig = await SiteContainerRig.CreateAsync();
+        var statics = (await DogmaStatic.LoadAsync(new SdeReader(rig.Source))).WithFixtures(
+        [
+            new TypeDef(91_010_001, 306, 2, new Dictionary<int, double> { [1919] = 1 }, []),
+            new TypeDef(91_010_002, 306, 2, new Dictionary<int, double>(), []),
+        ]);
+        var hacks = rig.Hacks(statics);
+        await rig.InsertAsync(
+            Secure(rig.Now + 60_000) with { TypeId = 91_010_001 },
+            Secure(rig.Now + 60_000, Container + 1) with { TypeId = 91_010_002 });
+
+        var standard = Assert.IsType<HackableTarget>(await hacks.FindAsync(Container, CancellationToken.None));
+        var fallback = Assert.IsType<HackableTarget>(await hacks.FindAsync(Container + 1, CancellationToken.None));
+        Assert.Equal(1, standard.Difficulty);
+        Assert.Equal(4, fallback.Difficulty);
+    }
 
     private static async Task EndAsync(SiteContainerHacks hacks, HackableTarget target, bool won)
     {

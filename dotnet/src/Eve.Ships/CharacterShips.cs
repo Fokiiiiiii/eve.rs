@@ -804,6 +804,7 @@ public sealed partial class CharacterShips(
         long characterId,
         IReadOnlyList<RepackageItemRequest> requests,
         bool destroyable,
+        long nowMs,
         CancellationToken cancellationToken = default)
     {
         if (characterId <= 0 || requests.Count == 0) return ([], [], false);
@@ -825,7 +826,7 @@ public sealed partial class CharacterShips(
         var hasDamagedItem = false;
         foreach (var request in unique)
         {
-            var (change, confirmationRequired, damaged) = await RepackageItemAsync(characterId, request, destroyable, cancellationToken);
+            var (change, confirmationRequired, damaged) = await RepackageItemAsync(characterId, request, destroyable, nowMs, cancellationToken);
             if (change is not null) changes.Add(change);
             if (confirmationRequired) confirmations.Add(request.ItemId);
             hasDamagedItem |= damaged;
@@ -865,6 +866,7 @@ public sealed partial class CharacterShips(
         long characterId,
         RepackageItemRequest request,
         bool destroyable,
+        long nowMs,
         CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -899,6 +901,19 @@ public sealed partial class CharacterShips(
             return (null, false, false);
         if (isShip && (item.OwnerId != characterId || item.Id == active.Ship.Id))
             return (null, false, false);
+
+        const int auditLogSecureContainerGroup = 448;
+        const int auditRepackageAction = 2;
+        if (type.GroupId == auditLogSecureContainerGroup &&
+            (await items.ReadSecureLogAsync(connection, transaction, item.Id,
+                nowMs - (long)TimeSpan.FromDays(21).TotalMilliseconds, null, true, cancellationToken)).Count > 0)
+        {
+            await items.AppendSecureLogAsync(connection, transaction, item.Id,
+                new(0, nowMs, dockedLocationId, item.LocationId, item.Flag, characterId, auditRepackageAction, 0, 0, false),
+                cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return (null, false, false);
+        }
 
         var contents = await items.LockContainerAsync(connection, transaction, item.Id, cancellationToken);
         if (contents.Any(content => content.OwnerId != item.OwnerId))
@@ -940,7 +955,8 @@ public sealed partial class CharacterShips(
                     content.LocationId, content.Flag));
             }
 
-            var packaged = await items.RepackageAsync(connection, transaction, item.Id, ship: false, cancellationToken);
+            var packaged = await items.RepackageAsync(connection, transaction, item.Id, ship: false, cancellationToken,
+                resetContainerState: type.GroupId is 12 or 340 or auditLogSecureContainerGroup or 649);
             if (packaged is null) return (null, false, false);
             await transaction.CommitAsync(cancellationToken);
             return (new ShipChanged(item.Id, active.Ship.Id, unloaded, [],

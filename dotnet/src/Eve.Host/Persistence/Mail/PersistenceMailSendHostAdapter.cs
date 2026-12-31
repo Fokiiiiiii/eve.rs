@@ -101,6 +101,24 @@ public sealed class PersistenceMailSendHostAdapter(
         await _sendGate.WaitAsync(cancellationToken);
         try
         {
+            var mailState = readCacheTable("mail");
+            var messages = mailState["messages"] as JsonObject ?? new JsonObject();
+            if (request.ContactCostRequestId is { } requestId)
+            {
+                foreach (var (key, row) in messages)
+                {
+                    if (row is not JsonObject sent || Number(sent["senderID"]) != request.SenderCharacterId ||
+                        Text(sent["contactCostRequestID"]) != requestId)
+                        continue;
+
+                    await FlushUntilVisibleAsync("mail", persisted =>
+                        (persisted["messages"] as JsonObject)?[key] is JsonObject saved &&
+                        Number(saved["senderID"]) == request.SenderCharacterId &&
+                        Text(saved["contactCostRequestID"]) == requestId, cancellationToken);
+                    return Number(sent["messageID"]);
+                }
+            }
+
             var recipients = joinedList is null
                 ? await resolveRecipientsAsync(request, session, cancellationToken)
                 : new PersistenceMailSendRecipients([request.SenderCharacterId], Text(joinedList["displayName"]), 0,
@@ -108,16 +126,7 @@ public sealed class PersistenceMailSendHostAdapter(
             if (recipients is null)
                 return null;
 
-            var mailState = readCacheTable("mail");
-            var messages = mailState["messages"] as JsonObject ?? new JsonObject();
             var mailboxes = mailState["mailboxes"] as JsonObject ?? new JsonObject();
-            if (request.ContactCostRequestId is { } requestId)
-            {
-                foreach (var (_, row) in messages)
-                    if (row is JsonObject sent && Number(sent["senderID"]) == request.SenderCharacterId &&
-                        Text(sent["contactCostRequestID"]) == requestId)
-                        return Number(sent["messageID"]);
-            }
 
             var charges = request.CheckContactCost && ContactCosts is { } billing
                 ? await billing.CheckAsync(request, cancellationToken)

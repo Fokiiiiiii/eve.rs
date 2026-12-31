@@ -1045,7 +1045,9 @@ public class SpaceServiceTests
         Assert.IsType<PyTuple>(await rig.Space.EjectAsync(outsiderSession, CancellationToken.None));
         await Task.Delay(25);
         var outsiderCapsuleId = (await rig.Characters.GetAsync(outsider.CharacterId))!.ShipId!.Value;
-        rig.Sim.PositionAnswers[outsiderCapsuleId] = [6_500, 0, 0];
+        rig.Sim.PositionAnswers[outsiderCapsuleId] = [6_650, 0, 0];
+        rig.Sim.PositionRadiusAnswers[ownerShipId] = 60;
+        rig.Sim.PositionRadiusAnswers[outsiderCapsuleId] = 40;
 
         rig.Sim.TargetAnswer = new CommandReply(true, 0, null) { Pending = false, Targets = [ownerShipId] };
         Assert.True((await rig.Space.OrderAsync(
@@ -1077,6 +1079,12 @@ public class SpaceServiceTests
         rig.Sim.TargetAnswer = new CommandReply(true, 0, null) { Pending = false, Targets = [] };
         await rig.Space.OrderAsync(observerSession, TargetingOrder.Remove, [ownerShipId], CancellationToken.None);
 
+        rig.Sim.PositionAnswers[outsiderCapsuleId] = [6_651, 0, 0];
+        var tooFar = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Space.BoardAsync(
+            outsiderSession, ownerShipId, outsiderCapsuleId, CancellationToken.None).AsTask());
+        Assert.Equal("GenericTooFarAway", tooFar.Error.UserErrorMessage);
+
+        rig.Sim.PositionAnswers[outsiderCapsuleId] = [6_650, 0, 0];
         var outsiderBoard = await rig.Space.BoardAsync(
             outsiderSession, ownerShipId, outsiderCapsuleId, CancellationToken.None);
 

@@ -131,7 +131,7 @@ public partial class HostServerTests
         var declined = await SendCalendarCallAsync(front, open, 1, "calendarMgr", "CreatePersonalEvent",
             CreatePersonalEventArgs(date, declinedInvitee));
         AssertContactCostNotApproved(declined, 200);
-        Assert.Empty(await store.ListMonthAsync(ownerId, 0, 0, date.Month, date.Year));
+        Assert.DoesNotContain(await store.ListMonthAsync(ownerId, 0, 0, date.Month, date.Year), row => row.OwnerId == ownerId);
         Assert.Equal(1_000_000m, await ReadWalletBalanceAsync(dataSource, ownerId));
         Assert.Empty(await CspaJournalAsync(wallets, ownerId));
         Assert.Equal(0, announcements);
@@ -146,7 +146,7 @@ public partial class HostServerTests
         var malformed = await SendCalendarCallWithKwargsAsync(front, open, 4, "CreatePersonalEvent",
             new PyStr("1000"), paidCreateArgs);
         AssertContactCostNotApproved(malformed, 1_000);
-        Assert.Empty(await store.ListMonthAsync(ownerId, 0, 0, date.Month, date.Year));
+        Assert.DoesNotContain(await store.ListMonthAsync(ownerId, 0, 0, date.Month, date.Year), row => row.OwnerId == ownerId);
         Assert.Equal(1_000_000m, await ReadWalletBalanceAsync(dataSource, ownerId));
         Assert.Empty(await CspaJournalAsync(wallets, ownerId));
         Assert.Equal(0, announcements);
@@ -193,7 +193,7 @@ public partial class HostServerTests
         Assert.Equal(2, (await store.GetResponsesToEventAsync(updateEventId, ownerId)).Count);
         Assert.Equal(998_500m, await ReadWalletBalanceAsync(dataSource, ownerId));
         Assert.Equal(3, (await CspaJournalAsync(wallets, ownerId)).Count);
-        Assert.Equal(2, (await store.ListMonthAsync(ownerId, 0, 0, date.Month, date.Year)).Count);
+        Assert.Equal(2, (await store.ListMonthAsync(ownerId, 0, 0, date.Month, date.Year)).Count(row => row.OwnerId == ownerId));
         Assert.Equal(2, announcements);
 
         // Repeating the same addition sees an active participant and does not debit again.

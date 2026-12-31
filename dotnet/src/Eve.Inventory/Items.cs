@@ -836,13 +836,16 @@ public sealed partial class PgItemStore
         NpgsqlTransaction transaction,
         long id,
         bool ship,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool resetContainerState = false)
     {
         var item = await LockAndGetAsync(connection, transaction, id, cancellationToken);
         if (item is null || !item.Singleton) return null;
         EnsureUnlocked(item);
+        await ApplySecureAccessAsync(connection, transaction, cancellationToken);
 
-        var resetName = ship ? ", custom_name = NULL" : string.Empty;
+        var resetName = resetContainerState ? ", custom_name = NULL, custom_info = NULL"
+            : ship ? ", custom_name = NULL" : string.Empty;
         await using var command = new NpgsqlCommand(
             $"UPDATE {_schema}.items SET singleton = false, quantity = 1{resetName} WHERE id = $1 AND singleton = true RETURNING {Columns}",
             connection,
@@ -856,6 +859,9 @@ public sealed partial class PgItemStore
             if (!await reader.ReadAsync(cancellationToken)) return null;
             packaged = Read(reader);
         }
+
+        if (resetContainerState)
+            await Sql.ExecuteAsync(connection, transaction, $"DELETE FROM {_schema}.secure_containers WHERE item_id = $1", cancellationToken, id);
 
         // Persist the void in the same transaction so it is visible only if the repackage commits.
         if (ship && ShipInsuranceInvalidator is { } invalidator)

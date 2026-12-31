@@ -776,7 +776,8 @@ public sealed partial class CharacterShips
         {
             return null;
         }
-        return new ShipRefused(ShipRefusal.NotEnoughCargoSpace, ModuleTypeId: batch[0].TypeId, ShipTypeId: shipTypeId, Available: Math.Round(roomByVolume.Free, 6), Volume: Math.Round(required, 6));
+        return new ShipRefused(HoldSpaceRefusal(flag), ModuleTypeId: batch[0].TypeId, ShipTypeId: shipTypeId,
+            Available: Math.Round(roomByVolume.Free, 6), Volume: Math.Round(required, 6));
     }
 
     /// <summary>Checks generated stacks against the ship hold after any removals in the caller's inventory transaction.</summary>

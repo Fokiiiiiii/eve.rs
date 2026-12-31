@@ -48,6 +48,7 @@ internal sealed class Rig : IAsyncDisposable
     ]);
 
     private readonly string _schema = $"inv_{Guid.NewGuid():N}"[..20];
+    public string InventorySchema => _schema;
 
     private Rig(
         NpgsqlDataSource source,

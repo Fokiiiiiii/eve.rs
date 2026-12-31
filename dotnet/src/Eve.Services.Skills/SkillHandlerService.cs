@@ -167,7 +167,7 @@ public static SkillAugmentationReader CreateAugmentationReader(
 
             var type = dogma.Type(item.TypeId)!;
             var outcome = RollBoosterEffects(
-                characterId, item.Id, type, inventory, skills, active, dogma, nextBoosterRoll);
+                characterId, item.Id, type, inventory, skills, dogma, nextBoosterRoll);
             var expiry = Py.FileTimeFromUnixMs(checked(nowMs + (long)Math.Ceiling(outcome.DurationMs)));
             if (!await skillStore.TryPersistActiveBoosterAsync(
                     connection, transaction, characterId, item.Id, item.TypeId, expiry, outcome.SideEffectIds, cancellationToken))
@@ -258,14 +258,12 @@ public static SkillAugmentationReader CreateAugmentationReader(
         Eve.Dogma.TypeDef boosterType,
         IReadOnlyList<Eve.Inventory.Item> inventory,
         IReadOnlyList<CharacterSkill> skills,
-        IReadOnlyDictionary<long, StoredSkillBooster> active,
         Eve.Dogma.DogmaStatic dogma,
         Func<double>? nextBoosterRoll)
     {
-        var (world, _) = BuildAugmentationWorld(characterId, inventory, skills, active, dogma);
-        var effectIds = boosterType.EffectIds.ToHashSet();
+        var (world, _) = BuildAugmentationWorld(characterId, inventory, skills, new Dictionary<long, StoredSkillBooster>(), dogma);
         var booster = new Eve.Dogma.DogmaItem(itemId, boosterType.TypeId, characterId, characterId, BoosterFlag,
-            Eve.Dogma.ItemState.Active, effectIds);
+            Eve.Dogma.ItemState.Active, new HashSet<int>());
         world.Add(booster);
         var duration = world.Get(itemId, BoosterDurationAttributeId);
         if (!double.IsFinite(duration) || duration <= 0)
@@ -399,7 +397,7 @@ public static SkillAugmentationReader CreateAugmentationReader(
             }
             await PruneExpiredBoosterRowsAsync(store, items, connection, transaction, characterId, nowFileTime, ct);
             var outcome = RollBoosterEffects(
-                characterId, item.Id, candidateType, state.Inventory, rebased?.View.Skills ?? state.Skills, state.Active, dogmaStatic, nextBoosterRoll);
+                characterId, item.Id, candidateType, state.Inventory, rebased?.View.Skills ?? state.Skills, dogmaStatic, nextBoosterRoll);
             var expiryFileTime = Py.FileTimeFromUnixMs(checked(nowMs + (long)Math.Ceiling(outcome.DurationMs)));
             var changes = new List<ItemChanged>();
             long activeItemId;

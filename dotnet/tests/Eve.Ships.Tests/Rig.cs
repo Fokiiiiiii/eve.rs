@@ -117,8 +117,8 @@ internal sealed class Rig : IAsyncDisposable
     {
         const int battleshipGroup = 900_002_001;
         const int carrierGroup = 900_002_002;
-        const int frigateGroup = 900_002_003;
-        const int prismaticiteGroup = 900_002_004;
+        const int frigateGroup = 25;
+        const int prismaticiteGroup = 4915;
         const int asteroidOreGroup = 900_002_005;
         int Attribute(string name) => statics.AttributeId(name)
             ?? throw new InvalidOperationException($"SDE attribute {name} is missing");

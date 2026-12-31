@@ -20,6 +20,7 @@ public enum CorporationHangarOperation
     Take,
     Deposit,
     Trash,
+    TakeContainer,
 }
 
 public delegate ValueTask<bool> CorporationHangarAccess(

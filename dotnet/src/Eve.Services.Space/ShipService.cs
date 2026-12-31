@@ -342,7 +342,7 @@ public sealed partial class ShipService(
     /// <summary><c>ScoopToMobileDepotHold(itemID)</c>: recovers an owned, active Mobile Depot into the Mobile Depot hold.</summary>
     [Method("ScoopToMobileDepotHold")]
     public async ValueTask<PyValue> ScoopToMobileDepotHold(ServiceCall call) =>
-        await ScoopToHoldAsync(call, 176);
+        await ScoopToHoldAsync(call, SpaceContainers.MobileDepotHoldFlag);
 
     private async ValueTask<PyValue> ScoopToHoldAsync(ServiceCall call, int destinationFlag, string? password = null)
     {

@@ -1,3 +1,4 @@
+using Eve.Dogma;
 using Eve.Events;
 using Eve.Inventory;
 using Eve.Scheduler;
@@ -11,7 +12,8 @@ namespace Eve.Services.Space;
 /// A win unlocks a site container (<c>looted</c>); the last item taken clears it and publishes the site's objective fact.
 /// Ordinary containers survive one failure. A ghost research cache detonates on the first failure.
 /// </summary>
-public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerStore store, PgItemStore items, EventBus events, Func<long> nowMs, Action<long> removeFromScene)
+public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerStore store, PgItemStore items, EventBus events,
+    Func<long> nowMs, Action<long> removeFromScene, DogmaStatic? statics = null)
 {
     public const int DestroyAfterFailures = 2;
 
@@ -110,7 +112,17 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
         {
             return null;
         }
-        return new HackableTarget(record.ContainerId, record.SolarSystemId, record.Difficulty, record.Relic, record.TypeId);
+        const int tierDifficulty = 1919;
+        var difficulty = record.Difficulty;
+        if (statics is not null)
+        {
+            await statics.EnsureTypesAsync([record.TypeId], cancellationToken);
+            if (statics.Type(record.TypeId) is { } type && type.Attributes.TryGetValue(tierDifficulty, out var tier)
+                && double.IsFinite(tier) && tier >= 0)
+                difficulty = (int)Math.Min(5, tier);
+        }
+
+        return new HackableTarget(record.ContainerId, record.SolarSystemId, difficulty, record.Relic, record.TypeId);
     }
 
     public ValueTask<bool> TryReserveAsync(HackableTarget target, Guid reservationId, long characterId, long sessionId, CancellationToken cancellationToken) =>

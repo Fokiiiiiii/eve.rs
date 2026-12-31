@@ -556,7 +556,7 @@ public class SpaceContainerTests
         Assert.Null(await rig.Containers.OpenAsync(flying.Session, flying.Character.ShipId, CancellationToken.None));
         Assert.Null(await rig.Containers.OpenAsync(flying.Session, 12345, CancellationToken.None));
         rig.Sim.MeasureAnswer = 2501;
-        Assert.Equal("TargetTooFar", UserError(await Assert.ThrowsAsync<MachoWrappedException>(async () => await rig.Containers.OpenAsync(flying.Session, can, CancellationToken.None))).Name);
+        Assert.Equal("NotCloseEnoughToOpen", UserError(await Assert.ThrowsAsync<MachoWrappedException>(async () => await rig.Containers.OpenAsync(flying.Session, can, CancellationToken.None))).Name);
         rig.Sim.MeasureAnswer = 2500;
         Assert.NotNull(await rig.Containers.OpenAsync(flying.Session, can, CancellationToken.None));
         rig.Sim.MeasureAnswer = null;
@@ -584,7 +584,7 @@ public class SpaceContainerTests
             command.Code == SimCommands.Measure &&
             command.Args.SequenceEqual(new[] { (double)officeId, (double)shipId }));
         rig.Sim.MeasureAnswer = 2501;
-        Assert.Equal("TargetTooFar", UserError(await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        Assert.Equal("NotCloseEnoughToOpen", UserError(await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await rig.Containers.OpenAsync(flying.Session, officeId, CancellationToken.None))).Name);
     }
 
@@ -2199,7 +2199,7 @@ public class SpaceContainerTests
         var distant = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(
                 flying.Session, can, stack.Id, CancellationToken.None));
-        Assert.Equal("TargetTooFar", UserError(distant).Name);
+        Assert.Equal("NotCloseEnoughToOpen", UserError(distant).Name);
 
         rig.Sim.MeasureAnswer = 100;
         var absentItem = await Assert.ThrowsAsync<MachoWrappedException>(async () =>

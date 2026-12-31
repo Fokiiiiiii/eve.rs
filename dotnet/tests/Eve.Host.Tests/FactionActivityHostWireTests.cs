@@ -68,7 +68,7 @@ public partial class HostServerTests
         ClientSession? session = null;
         var service = new FwCharacterEnlistmentMgrService(new FwCharacterEnlistmentRpcCallbacks(
             ReadCharacterStateAsync: (_, _) => ValueTask.FromResult<FwCharacterWarfareState?>(state),
-            ReadCorporationFactionIdAsync: (_, _) => ValueTask.FromResult<long?>(500_002),
+            ReadCorporationFactionIdAsync: (_, _) => ValueTask.FromResult<long?>(null),
             ReadAllowedFactionsAsync: (_, _) => ValueTask.FromResult<IReadOnlyList<long>>([factionId]),
             SaveCharacterStateAsync: (_, enlistedFaction, cooldown, _) =>
             {
@@ -112,7 +112,7 @@ public partial class HostServerTests
         var envelope = Assert.IsType<PyTuple>(notificationPacket.Payload);
         var inner = Assert.IsType<PyBuffer>(Assert.IsType<PyTuple>(Assert.Single(envelope.Items)).Items[1]);
         Assert.Equal(MarshalCodec.Encode(new PyTuple([new PyInt(0),
-            new PyTuple([new PyInt(1), new PyTuple([new PyInt(factionId), new PyInt(factionId), new PyInt(500_002)])])])),
+            new PyTuple([new PyInt(1), new PyTuple([new PyInt(factionId), new PyInt(factionId), PyNone.Instance])])])),
             inner.Value.ToArray());
     }
 }

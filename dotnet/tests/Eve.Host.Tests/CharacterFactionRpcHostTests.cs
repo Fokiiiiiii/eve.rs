@@ -55,6 +55,7 @@ public partial class HostServerTests
         const long characterId = 90_000_165;
         const long corporationId = 98_000_165;
         const long corporationFactionId = 500_002;
+        long? organizationFaction = corporationFactionId;
         const long directFactionId = 500_001;
         const long cooldown = 133_000_000_000_000_000;
         FwCharacterWarfareState? character = new(null, 0);
@@ -62,7 +63,7 @@ public partial class HostServerTests
 
         var service = new FwCharacterEnlistmentMgrService(new FwCharacterEnlistmentRpcCallbacks(
             ReadCharacterStateAsync: (id, _) => ValueTask.FromResult(id == characterId ? character : null),
-            ReadCorporationFactionIdAsync: (id, _) => ValueTask.FromResult<long?>(id == corporationId ? corporationFactionId : null),
+            ReadCorporationFactionIdAsync: (id, _) => ValueTask.FromResult(id == corporationId ? organizationFaction : null),
             ReadAllowedFactionsAsync: (id, _) => ValueTask.FromResult<IReadOnlyList<long>>(id == corporationId ? allowedFactions : []),
             SetAllowedFactionsAsync: (actor, corp, factions, _) =>
             {
@@ -139,11 +140,14 @@ public partial class HostServerTests
         Assert.Equal(updatedPolicy.Items,
             Assert.IsType<PyList>(await Call(5, "GetCorpAllowedEnlistmentFactions", new PyInt(corporationId))).Items);
 
+        // A pilot whose corporation is in a militia cannot enlist alone.
+        organizationFaction = null;
         Assert.Equal(PyNone.Instance, await Call(6, "CreateMyDirectEnlistment", new PyInt(directFactionId)));
-        await AssertEnlistmentNotification(new PyInt(directFactionId), new PyInt(directFactionId), new PyInt(corporationFactionId));
-        Assert.Equal(new PyValue[] { new PyInt(directFactionId), new PyInt(directFactionId), new PyInt(corporationFactionId) },
+        await AssertEnlistmentNotification(new PyInt(directFactionId), new PyInt(directFactionId), PyNone.Instance);
+        Assert.Equal(new PyValue[] { new PyInt(directFactionId), new PyInt(directFactionId), PyNone.Instance },
             Assert.IsType<PyList>(await Call(7, "GetMyEnlistment")).Items);
 
+        organizationFaction = corporationFactionId;
         Assert.Equal(PyNone.Instance, await Call(8, "RemoveMyDirectEnlistment"));
         await AssertEnlistmentNotification(new PyInt(corporationFactionId), PyNone.Instance, new PyInt(corporationFactionId));
         Assert.Equal(new PyValue[] { new PyInt(corporationFactionId), PyNone.Instance, new PyInt(corporationFactionId) },

@@ -99,13 +99,9 @@ public sealed partial class SpaceSessions
     }
 
     private bool HasTargetLocks(ulong sessionId, long shipId) =>
-        _lockedTargets.TryGetValue(sessionId, out var own) && own.Count > 0
-        || _lockedTargets.Any(entry => entry.Key != sessionId
-            && _pilots.ContainsKey(entry.Key)
-            && entry.Value.Contains(shipId));
+        _pilots.TryGetValue(sessionId, out var pilot) && !pilot.TargetLocks.IsEmpty
+        || IsTargetedByAnotherPlayer(sessionId, shipId);
 
     private bool IsTargetedByAnotherPlayer(ulong sessionId, long shipId) =>
-        _lockedTargets.Any(entry => entry.Key != sessionId
-            && _pilots.ContainsKey(entry.Key)
-            && entry.Value.Contains(shipId));
+        _pilots.Any(entry => entry.Key != sessionId && entry.Value.TargetLocks.ContainsKey(shipId));
 }

@@ -776,6 +776,54 @@ fn layers(scene: &Scene, at: i64) -> crate::health::Layers {
 }
 
 #[test]
+fn combat_logoff_finishes_the_paid_repair_once_and_does_not_start_a_new_cycle() {
+    let (mut scene, t) = hurt();
+    let before = layers(&scene, t).armor;
+    let repair = repairer(Layer::Armor, 10.0, Applies::CycleEnd);
+    assert!(accepted(&scene.activate(A, repair, t)));
+    scene.leave(A, crate::scene::Departure::CombatLogoff, t + SECOND).unwrap();
+    let hull = scene.unpiloted[&spec().ship_id];
+    let (_, at) = poll_until(&mut scene, t + SECOND, 3.75);
+    assert_eq!(scene.pilots[&hull].ship.health.layers_at(at).armor, before);
+    let (settled, at) = poll_until(&mut scene, at, 10.5);
+    let armor = scene.pilots[&hull].ship.health.layers_at(at).armor;
+    assert!((armor - before - 10.0).abs() < 1e-3, "{armor} from {before}");
+    assert_eq!(ended(&settled).len(), 1);
+    assert!(scene.pilots[&hull].modules.running.is_empty());
+}
+
+#[test]
+fn combat_logoff_does_not_retry_mining_on_an_unpiloted_session() {
+    for pending in [false, true] {
+        let rock = 99_300_110;
+        let (mut scene, now) = mining_rock(rock);
+        assert!(accepted(&scene.activate(A, mining_on(rock, 1_000), now)));
+        let (out, at) = poll_until(&mut scene, now, if pending { 2.0 } else { 1.0 });
+        assert_eq!(!work_cycles(&out).is_empty(), pending);
+        scene.leave(A, crate::scene::Departure::CombatLogoff, at).unwrap();
+        let hull = scene.unpiloted[&spec().ship_id];
+        let (later, _) = poll_until(&mut scene, at, 30.0);
+        assert!(work_cycles(&later).is_empty());
+        assert!(scene.pilots[&hull].modules.running.is_empty());
+        assert!(scene.pilots[&hull].modules.pending_mining.is_empty());
+    }
+}
+
+#[test]
+fn combat_logoff_cancels_a_start_waiting_for_fuel_in_the_original_session() {
+    let (mut scene, t) = crowd();
+    let mut effect = afterburner();
+    effect.burns_fuel = true;
+    let started = scene.activate(A, effect, t);
+    assert_eq!(work_cycles(&started).len(), 1);
+    scene.leave(A, crate::scene::Departure::CombatLogoff, t + SECOND).unwrap();
+    let hull = scene.unpiloted[&spec().ship_id];
+    assert!(scene.pilots[&hull].modules.pending_starts.is_empty());
+    let (later, _) = poll_until(&mut scene, t + SECOND, 30.0);
+    assert!(work_cycles(&later).is_empty());
+}
+
+#[test]
 fn an_armor_repairer_mends_the_armor_when_a_cycle_ends_and_tells_the_pilot_and_those_who_look_on() {
     let (mut scene, t) = hurt();
     let armor_before = layers(&scene, t).armor;
@@ -2508,6 +2556,25 @@ fn a_jammer_that_beats_the_sensor_breaks_the_locks_of_its_target_and_keeps_it_fr
         "{:?}",
         labels(&landed)
     );
+    let events: Vec<_> = landed
+        .iter()
+        .filter_map(|event| match event {
+            Out::Notify { session: B, name, args, .. } => Some((*name, args)),
+            _ => None,
+        })
+        .collect();
+    let clear = events.iter().position(|(name, _)| *name == "OnMultiEvent").unwrap();
+    assert_eq!(events[clear + 1].0, "OnJamStart");
+    let keep = tuple([word("OnTargetClear"), Value::python_set(vec![id(mine)])]);
+    let message = tuple([
+        word("OnCombatMessage"),
+        word("OnECMJamDefender"),
+        dict([("type", id(i64::from(spec().type_id))), ("specialObject", id(mine))]),
+    ]);
+    assert_eq!(
+        events[clear].1.first(),
+        Some(&Value::List(vec![tuple([keep, filetime(t)]), tuple([message, filetime(t)])]))
+    );
     assert!(scene.pilots[&B].incoming.jammed());
     // the ship that jams is the one it can still lock
     assert_eq!(scene.locked_by(B), vec![mine]);
@@ -2523,7 +2590,7 @@ fn a_jammed_ship_loses_the_locks_that_are_not_on_its_jammer_and_cannot_make_new_
     scene.pilots.get_mut(&A).unwrap().incoming.upsert(777, 888, crate::ewar::Lasting::Jam, until);
     let broken = scene.break_locks_except(A, &[777], t);
     assert!(scene.locked_by(A).is_empty(), "{:?}", labels(&broken));
-    assert!(told_hud(&broken, A, "OnTarget"), "{:?}", labels(&broken));
+    assert!(!told_hud(&broken, A, "OnTarget"), "{:?}", labels(&broken));
     assert!(
         told_hud(&broken, B, "OnTarget"),
         "the ship that was locked is told it is not: {:?}",
@@ -3032,6 +3099,15 @@ fn microwarpdrive() -> Effect {
     Effect { effect_id: MICROWARPDRIVE, module_id: MODULE + 100, ..afterburner() }
 }
 
+fn assert_jump_cooldown(out: &[Out], session: SessionId) {
+    // The 180 s delay began at spool end, one second before this activation.
+    let expected = Out::ActivationRefused {
+        session,
+        detail: crate::link::ActivationRefusal::Reactivating { elapsed_ms: 1_000, remaining_ms: 179_000 },
+    };
+    assert!(out.contains(&expected), "{out:?}");
+}
+
 #[test]
 fn jump_field_selects_at_spool_end_and_accounts_for_capitals_separately() {
     for (capital, capitals, carried) in [(false, 0, true), (true, 0, false), (true, 1, true)] {
@@ -3057,12 +3133,7 @@ fn jump_field_selects_at_spool_end_and_accounts_for_capitals_separately() {
         let travel = (p.x - before.x).hypot(p.y - before.y).hypot(p.z - before.z);
         assert!((travel - if carried { 100_000.0 } else { 0.0 }).abs() < 0.01);
         assert_eq!(passenger.warp_blocked_until > deadline, carried);
-        assert!(
-            scene
-                .activate(A, drive, deadline + SECOND)
-                .iter()
-                .any(|out| matches!(out, Out::Refused { reason: "MJD_COOLDOWN", .. }))
-        );
+        assert_jump_cooldown(&scene.activate(A, drive, deadline + SECOND), A);
     }
 }
 
@@ -3088,8 +3159,7 @@ fn an_uninterrupted_mjd_jumps_at_spool_end_and_starts_cooldown() {
         (direction.x, direction.y, direction.z)
     );
 
-    let cooling = scene.activate(A, micro_jump_drive(), deadline + SECOND);
-    assert!(cooling.iter().any(|out| matches!(out, Out::Refused { reason: "MJD_COOLDOWN", .. })));
+    assert_jump_cooldown(&scene.activate(A, micro_jump_drive(), deadline + SECOND), A);
 }
 
 #[test]
@@ -3143,8 +3213,7 @@ fn a_scram_at_mjd_spool_end_aborts_and_cooldown_expires() {
     assert_eq!(scene.ship(B, deadline).unwrap().position, position_before);
     assert!(!scene.pilots[&B].modules.running.iter().any(|run| run.effect.module_id == MODULE + 200));
 
-    let cooling = scene.activate(B, micro_jump_drive(), deadline + SECOND);
-    assert!(cooling.iter().any(|out| matches!(out, Out::Refused { reason: "MJD_COOLDOWN", .. })));
+    assert_jump_cooldown(&scene.activate(B, micro_jump_drive(), deadline + SECOND), B);
     let expired = scene.activate(B, micro_jump_drive(), deadline + 180 * SECOND);
     assert!(expired.iter().any(|out| matches!(out, Out::Accepted { .. })));
 }
@@ -3766,6 +3835,46 @@ fn a_short_cycled_ice_cycle_mines_nothing_short_and_runs_to_its_boundary() {
 }
 
 #[test]
+fn mining_reports_the_stop_reason_once_with_the_module_type_and_no_repeat() {
+    for depleted in [true, false] {
+        let rock = 99_200_002;
+        let (mut scene, t) = mining_rock(rock);
+        let laser = mining_on(rock, 1_000);
+        let module = tuple([int(4), int(i64::from(laser.module_type))]);
+        scene.activate(A, laser, t);
+        let (first, at) = poll_until(&mut scene, t, 2.5);
+        let (cycle_id, ..) = work_cycles(&first)[0];
+        let answer = || ModuleWorkAnswer {
+            target_id: rock,
+            cycle_id,
+            accepted: depleted,
+            reason: if depleted { "" } else { "CARGO_FULL" },
+            depleted,
+        };
+        let out = scene.module_work_result(A, MODULE, answer(), at);
+        assert_eq!(effect_states(&out, A, MODULE), [false]);
+        let stop = out
+            .iter()
+            .find_map(|event| match event {
+                Out::Notify { session: A, name: "OnGodmaShipEffect", args, .. } => Some(args),
+                _ => None,
+            })
+            .unwrap();
+        let expected = if depleted {
+            tuple([
+                word("MiningDronesDeactivatedAsteroidEmpty"),
+                dict([("asteroidname", word("")), ("modulename", module)]),
+            ])
+        } else {
+            tuple([word("MiningDronesDeactivatedCargoHoldNowFull"), dict([("modulename", module)])])
+        };
+        assert_eq!(stop[8], int(0));
+        assert_eq!(stop[9], expected);
+        assert!(scene.module_work_result(A, MODULE, answer(), at).is_empty());
+    }
+}
+
+#[test]
 fn a_depleted_rock_stops_the_effect_as_its_target_is_lost_and_no_next_cycle_is_asked() {
     let (mut scene, t) = reaching(0.0);
     scene.activate(A, mining(3), t);
@@ -3903,7 +4012,16 @@ fn lifecycle_cycles_stop_and_restart_match_the_last_effect() {
                         "manual" => out.extend(scene.deactivate(A, MODULE, at)),
                         "offline" => out.extend(scene.offline_module(A, MODULE, at)),
                         "unlock" => {
-                            out.extend(scene.target_order(A, Order::Remove(vec![effect.target_id]), at));
+                            let lost = scene.target_order(A, Order::Remove(vec![effect.target_id]), at);
+                            let before_loss = lost
+                                .iter()
+                                .position(|event| {
+                                    matches!(event, Out::Notify { session: A, name: "OnTarget", .. })
+                                })
+                                .expect("the pilot loses the lock");
+                            assert_eq!(effect_states(&lost[..before_loss], A, MODULE), [false], "{name}");
+                            assert_eq!(ended(&lost), [2], "{name}");
+                            out.extend(lost);
                         }
                         "capacitor" => {
                             scene.take_capacitor(A, 1_000.0, at);
@@ -4138,9 +4256,9 @@ fn a_parked_work_cycle_stops_at_once_when_its_target_is_lost() {
     assert_eq!(work_cycles(&first).len(), 1);
 
     let dropped = scene.target_order(A, crate::targeting::Order::Remove(vec![partner()]), at);
-    assert!(!dropped.is_empty());
+    assert_eq!(ended(&dropped), [2]);
     let (out, _) = poll_until(&mut scene, at, 0.5);
-    assert_eq!(ended(&out), [2], "the target is gone: reason 2 once: {out:?}");
+    assert!(ended(&out).is_empty());
     assert!(work_cycles(&out).is_empty(), "no resend once the target is gone");
     assert_eq!(scene.pilots[&A].modules.running.len(), 0);
 }
@@ -4165,10 +4283,11 @@ fn a_work_cycle_that_ends_with_the_target_gone_is_not_asked_for() {
     let (mut scene, t) = reaching(0.0);
     scene.activate(A, mining(3), t);
     let dropped = scene.target_order(A, crate::targeting::Order::Remove(vec![partner()]), t + SECOND / 2);
-    assert!(!dropped.is_empty());
+    assert_eq!(ended(&dropped), [2]);
+    assert_eq!(effect_states(&dropped, A, MODULE), [false]);
     let (out, _) = poll_until(&mut scene, t, 3.0);
     assert!(work_cycles(&out).is_empty(), "no yield is owed for a cycle with no target: {out:?}");
-    assert_eq!(ended(&out), [2]);
+    assert!(ended(&out).is_empty());
 }
 
 #[test]
@@ -5262,6 +5381,24 @@ fn homefront_ship_scan_samples_the_transit_hull_before_requesting_the_reveal() {
     assert!(out[..scan].iter().any(|event| matches!(event,
         Out::ServiceNotify { service: "homefront", method: "TrafficCharge", args, .. }
             if args == &vec![id(partner()), real(expected)])));
+}
+
+#[test]
+fn clearing_locks_cancels_the_scan_before_a_new_lock_can_revive_it() {
+    for cargo in [true, false] {
+        let (mut scene, t) = reaching(0.0);
+        let started = scene.activate(A, scanner(cargo, 50_000.0, 0.0), t);
+        assert_eq!(effect_states(&started, A, MODULE), [true]);
+        let cleared = scene.target_order(A, Order::Clear, t + SECOND);
+        assert_eq!(effect_states(&cleared, A, MODULE), [false]);
+        assert_eq!(ended(&cleared), [2]);
+        scene.pilots.get_mut(&A).unwrap().ship.spec.scan_resolution = 1.0e12;
+        scene.target_order(A, Order::Lock(partner()), t + SECOND);
+        assert_eq!(scene.locked_by(A), [partner()]);
+        let (later, _) = poll_until(&mut scene, t + SECOND, 3.0);
+        assert!(work_cycles(&later).is_empty());
+        assert!(ended(&later).is_empty());
+    }
 }
 
 #[test]
@@ -7288,6 +7425,40 @@ fn a_structure_bomb_answer_under_another_lease_or_naming_a_ship_outside_its_ques
         "the granted ship is hit"
     );
     assert!(scene.deployables.is_empty());
+}
+
+#[test]
+fn releasing_a_structure_removes_each_target_indicator_once() {
+    let (mut scene, structure_id, _, now) = controlled_structure_point_defense();
+    let mut hull = spec();
+    hull.ship_id = structure_id;
+    hull.scan_resolution = 1.0e9;
+    hull.max_target_range = 100_000.0;
+    hull.max_locked_targets = 5;
+    scene.respec(A, hull, now);
+    let locked = scene.target_order(A, Order::Lock(partner()), now);
+    assert_eq!(scene.locked_by(A), [partner()], "{locked:?}");
+    let released = scene.control_structure(
+        A,
+        scene.solar_system_id(),
+        structure_id,
+        spec().character_id,
+        false,
+        39,
+        now + 1,
+    );
+    for (pilot, what) in [(A, "clear"), (B, "otherlost")] {
+        let count = released
+            .iter()
+            .filter(|out| {
+                matches!(out,
+                    Out::Notify { session, name: "OnTarget", args, .. }
+                        if *session == pilot && args[0] == crate::wire::word(what)
+                )
+            })
+            .count();
+        assert_eq!(count, 1, "{what}: {released:?}");
+    }
 }
 
 #[test]

@@ -55,7 +55,7 @@ use crate::world::StructureStatus;
 pub use crate::wreck::ContainerAnchor;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 138;
+pub const PROTOCOL_VERSION: u16 = 139;
 
 /// Simulation state needed by the client for specific activation errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,6 +473,13 @@ pub struct ProbePlacement {
     pub corporation_id: i32,
     pub alliance_id: i32,
     pub ship_id: i64,
+    pub flight: Option<ProbeFlight>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProbeFlight {
+    pub velocity: [f64; 3],
+    pub destination: [f64; 3],
 }
 
 #[derive(Debug, Clone, PartialEq)]

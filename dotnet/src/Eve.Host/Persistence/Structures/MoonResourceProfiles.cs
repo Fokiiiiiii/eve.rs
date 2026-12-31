@@ -62,13 +62,15 @@ public sealed class MoonResourceProfiles(
         if (await store.ProfileAsync(connection, transaction, structureId, token) is { Resources.Count: > 0 })
             return;
 
-        var band = rules.RulesOf(typeId, systemId).Band;
-        var resources = Generate(moonId, band, oresByTier);
+        var resources = Survey(systemId, moonId);
         await dogma.EnsureTypesAsync([typeId], token);
         var yield = dogma.Type(typeId)?.Attributes.GetValueOrDefault(MoonYieldMultiplier) ?? 0;
         await store.SeedProfileAsync(connection, transaction,
             new MoonResourceProfile(structureId, moonId, systemId, ownerId, yield > 0 ? yield : 1, resources), token);
     }
+
+    internal IReadOnlyDictionary<long, double> Survey(int systemId, long moonId) =>
+        Generate(moonId, rules.BandOf(systemId), oresByTier);
 
     // The SDE has ore types but no per-moon assay. The moon ID is the seed, so a new owner or refinery gets the same mix.
     private static IReadOnlyDictionary<long, double> Generate(long moonId, SecurityBand band, IReadOnlyList<long[]> tiers)

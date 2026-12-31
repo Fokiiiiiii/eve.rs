@@ -363,6 +363,66 @@ fn abyssal_entry_accepts_warp_dropout_but_not_active_warp() {
 }
 
 #[test]
+fn abyssal_transfer_clears_locks_but_only_the_final_exit_stops_local_modules() {
+    let mut sim = sim();
+    let first = SceneKey { location_id: SYSTEM, instance_id: 889, room_index: 1 };
+    let second = SceneKey { room_index: 2, ..first };
+    for scene in [first, second] {
+        ensure_abyssal(&mut sim, scene, NOON, 75_000.0, 0.0);
+    }
+    let ship_id = 8_890_001;
+    let target = 8_890_002;
+    sim.handle(abyssal_enter(SESSION, first, ship_id, [0.0; 3]), NOON).unwrap();
+    sim.handle(abyssal_enter(SESSION + 1, first, target, [2_000.0, 0.0, 0.0]), NOON).unwrap();
+    sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    let lock = Message::Command { session_id: SESSION, command: 10, args: vec![target as f64] };
+    sim.handle(lock, NOON).unwrap();
+    let now = NOON + 10 * SECOND;
+    sim.poll(now);
+    assert_eq!(sim.scenes[&first].locked_by(SESSION), [target]);
+    let module = 8_890_003;
+    let activate = Message::Activate { session_id: SESSION, effect: Box::new(afterburner(module)) };
+    sim.handle(activate, now).unwrap();
+    assert_eq!(sim.scenes[&first].pilots[&SESSION].modules.running_count(), 1);
+
+    let transfer = |request_id, source, destination| Message::MoveAbyssalParticipant {
+        request_id,
+        ship_id,
+        source,
+        destination,
+        preserve_source_pose: false,
+        session_handoff: false,
+        position: [0.0; 3],
+        direction: [0.0, 0.0, 1.0],
+    };
+    let moved = sim.handle(transfer(1, first, second), now + SECOND).unwrap();
+    assert!(sim.scenes[&second].locked_by(SESSION).is_empty());
+    let clears: Vec<_> = moved
+        .iter()
+        .filter_map(|event| match event {
+            Message::Notify { session_id: SESSION, name, args, .. } if name == "OnTarget" => {
+                Some(eve_marshal::decode_exact(args).unwrap())
+            }
+            _ => None,
+        })
+        .collect();
+    let [Value::Tuple(args)] = clears.as_slice() else { panic!("{clears:?}") };
+    assert_eq!(args.len(), 1);
+    assert_eq!(wire_text(&args[0]).as_deref(), Some("clear"));
+    assert_eq!(sim.scenes[&second].pilots[&SESSION].modules.running_count(), 1);
+    assert!(!moved.iter().any(|m| matches!(m, Message::ModuleEnded { .. })));
+
+    let origin = SceneKey::solar_system(SYSTEM);
+    let returned = sim.handle(transfer(2, second, origin), now + 2 * SECOND).unwrap();
+    assert_eq!(sim.scenes[&origin].pilots[&SESSION].modules.running_count(), 0);
+    assert!(returned.iter().any(|m| matches!(
+        m,
+        Message::ModuleEnded { session_id: SESSION, module_id, .. } if *module_id == module
+    )));
+    assert_eq!(names(&returned).iter().filter(|name| *name == "OnGodmaShipEffect").count(), 1);
+}
+
+#[test]
 fn abyssal_gameplay_warp_and_cloak_guards_do_not_block_manager_room_transitions() {
     let mut sim = sim();
     let first = SceneKey { location_id: SYSTEM, instance_id: 889, room_index: 1 };

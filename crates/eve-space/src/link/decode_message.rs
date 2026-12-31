@@ -1877,6 +1877,10 @@ impl Message {
                     corporation_id,
                     alliance_id,
                     ship_id,
+                    flight: match read_optional_vector(&mut r)? {
+                        Some(velocity) => Some(ProbeFlight { velocity, destination: read_vector(&mut r)? }),
+                        None => None,
+                    },
                 }))
             }
             kind::PLACE_STRUCTURE => {

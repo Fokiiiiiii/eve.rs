@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 138;
+    public const ushort ProtocolVersion = 139;
     private const int CheckpointBytes = 4 + 8 + 4 * 8 + 3 * 8;
 
     private static SimStructureCheckpoint? ReadCheckpoint(ref Reader r)
@@ -1789,7 +1789,8 @@ public static partial class SimCodec
                     {
                         throw new SimLinkException(SimLinkError.BadValue, "bad probe");
                     }
-                    message = new SimPlaceProbe(probe, system, name, type, group, position, radius, owner, corporation, alliance, ship);
+                    var flight = ReadOptionalVector(ref r) is { } velocity ? new SimProbeFlight(velocity, ReadVector(ref r)) : null;
+                    message = new SimPlaceProbe(probe, system, name, type, group, position, radius, owner, corporation, alliance, ship, flight);
                     break;
                 }
             case Kind.PlaceWormhole:

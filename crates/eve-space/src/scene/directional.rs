@@ -48,7 +48,9 @@ impl Scene {
             });
         }
         for deployable in self.deployables.values() {
-            if deployable.role == Role::ScanProbe && deployable.ends_at > now {
+            if matches!(deployable.role, Role::ScanProbe | Role::SurveyProbe { .. })
+                && deployable.ends_at > now
+            {
                 let p = deployable.position;
                 targets.push(DirectionalTarget {
                     id: deployable.id,
@@ -142,6 +144,7 @@ mod tests {
         let (mut scene, own, other) = two_ships();
         scene.place_probe(
             ProbePlacement {
+                flight: None,
                 probe_id: PROBE,
                 solar_system_id: 30_000_142,
                 name: "Core Scanner Probe I".to_string(),

@@ -40,7 +40,7 @@ public sealed class SpaceDirectionalScans
     private const byte KindDrone = 3;
     private const byte KindProbe = 5;
     private const byte KindWreck = 6;
-    private const byte KindCelestial = 7;
+    internal const byte KindCelestial = 7;
 
     /// <summary>The directional scan query on the simulation (command 28, protocol 54).</summary>
     private const byte DirectionalScanCommand = 28;
@@ -159,7 +159,7 @@ public sealed class SpaceDirectionalScans
 
     private static double Length(double[] v) => Math.Sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 
-    private static double[]? Normalize(double[] v)
+    internal static double[]? Normalize(double[] v)
     {
         var length = Length(v);
         return double.IsFinite(length) && length > 0 ? [v[0] / length, v[1] / length, v[2] / length] : null;

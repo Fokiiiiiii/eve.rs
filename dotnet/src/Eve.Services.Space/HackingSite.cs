@@ -24,9 +24,6 @@ public interface IHackingSite
     ValueTask<string?> AnalyzerStartRefusalAsync(
         ClientSession session, HackableTarget target, double maxRange, CancellationToken cancellationToken);
 
-    /// <summary>Whether the pilot's ship is within the analyzer's reach of the container (surface distance, the simulation's positions).</summary>
-    ValueTask<bool> InReachAsync(ClientSession session, long targetId, double maxRange, CancellationToken cancellationToken);
-
     /// <summary>Atomically reserves the still-secure target before the analyzer waits for simulation acceptance.</summary>
     ValueTask<bool> TryReserveAsync(ClientSession session, HackableTarget target, Guid reservationId, CancellationToken cancellationToken) =>
         ValueTask.FromResult(true);
@@ -66,10 +63,6 @@ public sealed class SpaceHackingSite(SpaceSessions? space) : IHackingSite
         space is null
             ? ValueTask.FromResult<string?>("NOT_IN_SPACE")
             : space.AnalyzerStartRefusalAsync(session, target, maxRange, cancellationToken);
-
-    /// <summary>Without a space simulation nothing is in reach, so an open window closes.</summary>
-    public async ValueTask<bool> InReachAsync(ClientSession session, long targetId, double maxRange, CancellationToken cancellationToken) =>
-        space is not null && await space.SurfaceDistanceToItemAsync(session, targetId, cancellationToken) is { } distance && distance <= maxRange + 1;
 
     public ValueTask<bool> TryReserveAsync(ClientSession session, HackableTarget target, Guid reservationId, CancellationToken cancellationToken) =>
         Reserve(session, target, reservationId, cancellationToken);

@@ -79,7 +79,7 @@ impl Scene {
                 .collect();
             locked.sort_unstable_by_key(|(sequence, _)| std::cmp::Reverse(*sequence));
             for (_, target) in locked.into_iter().take(release) {
-                out.extend(self.remove_locked(session, target, None, true, now));
+                out.extend(self.remove_locked(session, target, None, LockNotices::Both, now));
             }
         }
         out
@@ -126,15 +126,18 @@ impl Scene {
                         session,
                         target,
                         Some("TargetingAttemptCancelled"),
-                        true,
+                        LockNotices::Both,
                         now,
                     ));
                     continue;
                 };
                 if let Err(refusal) = self.check_lock(session, &subject, false) {
-                    let reason =
-                        (refusal.reason == "TARGET_NOT_FOUND").then_some("TargetingAttemptCancelled");
-                    out.extend(self.remove_locked(session, target, reason, true, now));
+                    let reason = match refusal.reason {
+                        "TARGET_NOT_FOUND" => Some("TargetingAttemptCancelled"),
+                        "TARGET_WARPING" => Some("WarpingOut"),
+                        _ => None,
+                    };
+                    out.extend(self.remove_locked(session, target, reason, LockNotices::Both, now));
                 }
             }
         }

@@ -1529,6 +1529,32 @@ fn a_weapon_stops_at_the_end_of_the_cycle_when_its_target_is_gone() {
 }
 
 #[test]
+fn a_player_weapon_finishes_its_paid_cycle_when_the_target_explodes() {
+    use crate::modules::tests::effect_states;
+
+    for mut effect in
+        [laser_effect(NPC_SHIP, laser()), missile_effect(NPC_SHIP, launcher(100.0, 5_000.0, 56.0))]
+    {
+        let (mut scene, npc, now) = duel();
+        let now = lock_target(&mut scene, PLAYER, NPC_SHIP, now);
+        let module = spec().ship_id + 1;
+        effect.module_id = module;
+        effect.repeat = 1_000;
+        let started = scene.activate(PLAYER, effect, now);
+        assert_eq!(effect_states(&started, PLAYER, module), [true]);
+        let lost = scene.destroy(npc, Some(PLAYER), now + SECOND / 2);
+        assert!(scene.locked_by(PLAYER).is_empty());
+        assert!(effect_states(&lost, PLAYER, module).is_empty());
+        let before = scene.poll(now + 2 * SECOND);
+        assert!(effect_states(&before, PLAYER, module).is_empty());
+        let boundary = scene.poll(now + 5 * SECOND / 2);
+        assert_eq!(effect_states(&boundary, PLAYER, module), [false]);
+        assert!(boundary.iter().any(|e| matches!(e, Out::ModuleEnded { reason: 2, .. })));
+        assert!(scene.pilots[&PLAYER].modules.running.is_empty());
+    }
+}
+
+#[test]
 fn a_gun_whose_later_shot_destroys_its_target_is_told_off_last() {
     let (mut scene, npc, now) = duel();
     scene.activate(npc, charged_gun(10), now);

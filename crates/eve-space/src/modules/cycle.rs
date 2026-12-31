@@ -49,6 +49,7 @@ impl Scene {
                 .as_ref()
                 .and_then(|action| action.with_charges(run.charged_this_cycle))
                 .filter(|action| action.is_work() && !matches!(action, Action::CommandBurst { .. }))
+            && self.unpiloted.get(&pilot.ship.spec.ship_id) != Some(&session)
         {
             return self.park_work_cycle(session, run.effect.module_id, work, at, 1.0);
         }
@@ -230,7 +231,7 @@ impl Scene {
         if next.effect.turret.is_none() {
             // The mining laser's cycle indicator repeats locally from the initial start.
             if !matches!(next.effect.action, Some(Action::Mining { .. })) {
-                out.push(Self::effect_told(session, owner, ship_id, &next, at, true, at, None));
+                out.push(Self::effect_told(session, owner, ship_id, &next, at, at, None));
             }
             out.extend(self.act(session, &next.effect, Applies::CycleStart, at));
             if npc_self_repair && let Some(brains) = self.brains.as_mut() {
@@ -267,7 +268,7 @@ impl Scene {
             return out;
         }
         if run.pending_reload && next.effect.turret.as_ref().is_some_and(|t| t.missile.is_some()) {
-            out.push(Self::effect_told(session, owner, ship_id, &next, at, true, at, None));
+            out.push(Self::effect_told(session, owner, ship_id, &next, at, at, None));
         }
         let Some(goes_on) =
             self.fire_cycle_and_spend_round(session, &next.effect, next.charged_this_cycle, at, &mut out)
@@ -280,7 +281,7 @@ impl Scene {
             if next.effect.turret.as_ref().is_none_or(|turret| turret.missile.is_none())
                 && self.running_mut(session, next.effect.module_id).is_some()
             {
-                out.push(Self::effect_told(session, owner, ship_id, &next, at, true, at, None));
+                out.push(Self::effect_told(session, owner, ship_id, &next, at, at, None));
             }
         } else if !self.park_for_reload(session, next.effect.module_id, at, &mut out)
             && let Some(pilot) = self.pilots.get_mut(&session)
@@ -1309,18 +1310,21 @@ impl Scene {
         let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         let fuel = pilot.modules.running[index].pending_work.is_some_and(|pending| pending.fuel);
-        if !accepted {
+        let mining =
+            !fuel && matches!(pilot.modules.running[index].effect.action, Some(Action::Mining { .. }));
+        let ending = match (accepted, reason) {
+            (false, "NO_FUEL") if fuel => Some(Ending::NoFuel),
+            (false, "CARGO_FULL") if mining => Some(Ending::MiningHoldFull),
+            (false, _) => Some(Ending::WorkRefused),
+            (true, "CRYSTAL_BURNED_OUT") if mining => Some(Ending::NoRounds),
+            (true, _) if mining && depleted => Some(Ending::AsteroidEmpty),
+            _ => None,
+        };
+        if let Some(ending) = ending {
             let run = pilot.modules.running.remove(index);
-            let ending = if fuel && reason == "NO_FUEL" { Ending::NoFuel } else { Ending::WorkRefused };
             return self.effect_ended(session, run, owner, ship_id, now, ending);
         }
         pilot.modules.running[index].pending_work = None;
-        if reason == "CRYSTAL_BURNED_OUT"
-            && matches!(pilot.modules.running[index].effect.action, Some(Action::Mining { .. }))
-        {
-            let run = pilot.modules.running.remove(index);
-            return self.effect_ended(session, run, owner, ship_id, now, Ending::NoRounds);
-        }
         let run = pilot.modules.running[index].clone();
         if !fuel && run.effect.command_burst(run.charged_this_cycle).is_some() {
             // Only the pulse has settled. Keep the original cycle boundary.

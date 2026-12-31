@@ -41,16 +41,17 @@ public sealed class SpaceFightersTests
     }
 
     [PgFact]
-    public async Task A_squadron_that_is_not_in_the_ship_is_refused_with_its_reason_and_a_tube_that_is_empty_says_so()
+    public async Task Missing_squadrons_and_empty_tubes_return_false_but_launch_reports_the_empty_tube()
     {
         await using var rig = await Rig.CreateAsync();
         var pilot = await rig.NewCharacterAsync("Fighter Pilot");
         var session = await rig.SessionAsync(pilot);
         var fighters = new SpaceFighters(new FakeSim(), rig.Ships, rig.Statics, _ => null);
 
-        var load = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            fighters.LoadFightersToTubeAsync(Call("LoadFightersToTube", session, new PyInt(NoSquadron), new PyInt(159))).AsTask());
-        Assert.Equal("That squadron is not in your ship's fighter bay.", UserMessage(load.Error.Payload));
+        Assert.Equal(PyBool.False, await fighters.LoadFightersToTubeAsync(
+            Call("LoadFightersToTube", session, new PyInt(NoSquadron), new PyInt(159))));
+        Assert.Equal(PyBool.False, await fighters.UnloadTubeToFighterBayAsync(
+            Call("UnloadTubeToFighterBay", session, new PyInt(159))));
 
         var launch = Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(Call("LaunchFightersFromTubes", session, new PyList([new PyInt(159)]))));
         Assert.Equal("That launch tube is empty.", UserMessage(Assert.Single(launch.Entries).Value));
@@ -77,17 +78,14 @@ public sealed class SpaceFightersTests
             Assert.Equal("That fighter is not in space.", UserMessage(entry.Value));
         }
 
-        var abandon = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            fighters.CmdAbandonFighterAsync(Call("CmdAbandonFighter", session, new PyInt(NoSquadron))).AsTask());
-        Assert.Equal("That fighter is not in space.", UserMessage(abandon.Error.Payload));
-
-        var movement = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            fighters.ExecuteMovementCommandOnFightersAsync(Call("ExecuteMovementCommandOnFighters", session, ids, new PyStr("STOP"))).AsTask());
-        Assert.Equal("None of the selected fighters is in space.", UserMessage(movement.Error.Payload));
+        Assert.Equal(PyBool.False, await fighters.CmdAbandonFighterAsync(
+            Call("CmdAbandonFighter", session, new PyInt(NoSquadron))));
+        Assert.IsType<PyNone>(await fighters.ExecuteMovementCommandOnFightersAsync(
+            Call("ExecuteMovementCommandOnFighters", session, ids, new PyStr("STOP"))));
     }
 
     [Fact]
-    public async Task Fighter_scoop_routes_cargo_and_fleet_hangar_to_the_squadron_lookup()
+    public async Task Scooping_a_missing_squadron_returns_false_without_a_dialog_or_simulation_order()
     {
         var session = new ClientSession { CharacterId = 1 };
         session.Set("shipid", new PyInt(2));
@@ -95,11 +93,11 @@ public sealed class SpaceFightersTests
         using var fighters = new SpaceFighters(sim, null!, null!, _ => null);
         IService service = new FighterMgrService { Provider = fighters };
 
-        foreach (var flag in new[] { Eve.Ships.CharacterShips.CargoFlag, Eve.Ships.CharacterShips.FleetHangarFlag })
+        foreach (var flag in new[] { Eve.Ships.CharacterShips.CargoFlag, Eve.Ships.CharacterShips.FleetHangarFlag,
+            Eve.Ships.CharacterShips.FighterBayFlag, 159 })
         {
-            var result = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call(
-                "CmdScoopAbandonedFighterFromSpace", session, new PyInt(NoSquadron), new PyInt(flag))).AsTask());
-            Assert.Equal("That fighter is not in space.", UserMessage(result.Error.Payload));
+            Assert.Equal(PyBool.False, await service.CallAsync(Call(
+                "CmdScoopAbandonedFighterFromSpace", session, new PyInt(NoSquadron), new PyInt(flag))));
         }
 
         var answer = await service.CallAsync(Call("CmdScoopAbandonedFighterFromSpace", session,

@@ -23,6 +23,104 @@ public sealed class HackingMgrServiceTests
     private static AnalyzerValues Analyzer(double maxRange = 54_000, bool data = true, bool relic = false) =>
         new(22329, data, relic, maxRange, 40, 20, 3, 0);
 
+    [Fact]
+    public async Task Analyzer_locks_follow_the_jam_keep_set_and_never_transfer_to_a_replacement_ship()
+    {
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
+        var session = new ClientSession { SessionId = 1, CharacterId = CharacterId };
+        space.EnterPilotForTest(session, CharacterId, 3, 587, 30_000_142);
+        sim.PositionRadiusAnswers[3] = 40;
+        sim.PositionRadiusAnswers[4] = 40;
+        var other = Data with { ItemId = ContainerId + 1 };
+        foreach (var target in new[] { Data, other })
+        {
+            var add = Py.Tuple(new PyStr("add"), new PyLong(target.ItemId));
+            sim.Deliver(new SimNotify(1, "OnTarget", "shipid", MarshalCodec.Encode(add)));
+            Assert.Null(await space.AnalyzerStartRefusalAsync(session, target, 5_000, CancellationToken.None));
+        }
+
+        var clear = Py.Tuple(new PyStr("OnTargetClear"), PyValue.PythonSet([new PyLong(other.ItemId)]));
+        var batch = Py.Tuple(new PyList([Py.Tuple(clear, new PyLong(Py.FileTimeFromUnixMs(1)))]));
+        sim.Deliver(new SimNotify(1, "OnMultiEvent", "clientID", MarshalCodec.Encode(batch)));
+        Assert.Equal("TARGET_NOT_LOCKED", await space.AnalyzerStartRefusalAsync(session, Data, 5_000, CancellationToken.None));
+        Assert.Null(await space.AnalyzerStartRefusalAsync(session, other, 5_000, CancellationToken.None));
+
+        space.EnterPilotForTest(session, CharacterId, 4, 587, 30_000_142);
+        Assert.Equal("TARGET_NOT_LOCKED", await space.AnalyzerStartRefusalAsync(session, other, 5_000, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Analyzer_requires_a_completed_lock_even_when_the_lock_order_was_accepted()
+    {
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
+        var session = new ClientSession { SessionId = 1, CharacterId = CharacterId };
+        space.EnterPilotForTest(session, CharacterId, 3, 587, 30_000_142);
+        sim.PositionRadiusAnswers[3] = 40;
+        var order = await space.OrderAsync(session, TargetingOrder.Lock, [ContainerId], CancellationToken.None);
+        Assert.True(order!.Pending);
+        Assert.Equal("TARGET_NOT_LOCKED", await space.AnalyzerStartRefusalAsync(session, Data, 5_000, CancellationToken.None));
+        var add = Py.Tuple(new PyStr("add"), new PyLong(ContainerId));
+        sim.Deliver(new SimNotify(1, "OnTarget", "shipid", MarshalCodec.Encode(add)));
+        Assert.Null(await space.AnalyzerStartRefusalAsync(session, Data, 5_000, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("lost")]
+    [InlineData("clear")]
+    [InlineData("jam")]
+    [InlineData("click")]
+    public async Task Losing_a_lock_ends_the_open_hack_once_even_in_range(string trigger)
+    {
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
+        var session = new ClientSession(new Sink()) { SessionId = 1, CharacterId = CharacterId };
+        space.EnterPilotForTest(session, CharacterId, 3, 587, 30_000_142);
+        sim.PositionRadiusAnswers[3] = 40;
+        var settlements = new List<bool>();
+        var site = new SpaceHackingSite(space)
+        {
+            Find = (_, _, _) => ValueTask.FromResult<HackableTarget?>(Data),
+            Reserve = (_, _, _, _) => ValueTask.FromResult(true),
+            Settle = (_, _, _, won, _) =>
+            {
+                settlements.Add(won);
+                return ValueTask.FromResult<IReadOnlyList<HackingLootItem>>([]);
+            },
+        };
+        var attempts = new HackingAttempts();
+        var service = new HackingMgrService(attempts, site);
+        // In the click case the next command wins the race with the background recheck.
+        if (trigger != "click") space.HackingService = service;
+        var add = Py.Tuple(new PyStr("add"), new PyLong(ContainerId));
+        sim.Deliver(new SimNotify(1, "OnTarget", "shipid", MarshalCodec.Encode(add)));
+        await service.OpenAnalyzerAttemptAsync(session, CharacterId, ContainerId, Analyzer(), CancellationToken.None);
+        Assert.NotNull(attempts.Get(CharacterId));
+        sim.Deliver(new SimNotify(1, "DoDestinyUpdate", "clientID", MarshalCodec.Encode(Py.Tuple(new PyList([]), PyBool.False))));
+        await space.QuiesceAsync();
+        Events.Of(session);
+
+        if (trigger == "jam")
+        {
+            var clear = Py.Tuple(new PyStr("OnTargetClear"), PyValue.PythonSet([new PyLong(1001)]));
+            var batch = Py.Tuple(new PyList([Py.Tuple(clear, new PyLong(Py.FileTimeFromUnixMs(1)))]));
+            sim.Deliver(new SimNotify(1, "OnMultiEvent", "clientID", MarshalCodec.Encode(batch)));
+        }
+        else
+        {
+            var loss = trigger == "clear" ? Py.Tuple(new PyStr("clear")) : Py.Tuple(new PyStr("lost"), new PyLong(ContainerId));
+            sim.Deliver(new SimNotify(1, "OnTarget", "shipid", MarshalCodec.Encode(loss)));
+        }
+        if (trigger == "click")
+            await service.CallAsync(Call("ClickedOnTile", session, Tile(0, 3)));
+        await space.QuiesceAsync();
+        Assert.Null(attempts.Get(CharacterId));
+        Assert.Equal([false], settlements);
+        var terminal = Assert.Single(Events.Of(session), e => e.Name == "OnHackingTurnComplete");
+        Assert.Equal([HackingWire.EventGameLost], EventIds(terminal));
+    }
+
     private sealed class FakeSite : IHackingSite
     {
         public HackableTarget? Target { get; set; } = Data;
@@ -38,10 +136,7 @@ public sealed class HackingMgrServiceTests
 
         public ValueTask<string?> AnalyzerStartRefusalAsync(
             ClientSession session, HackableTarget target, double maxRange, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<string?>(null);
-
-        public ValueTask<bool> InReachAsync(ClientSession session, long targetId, double maxRange, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(InReach);
+            ValueTask.FromResult<string?>(InReach ? null : "TARGET_OUT_OF_RANGE");
 
         public ValueTask<bool> TryReserveAsync(ClientSession session, HackableTarget target, Guid reservationId, CancellationToken cancellationToken) =>
             ValueTask.FromResult(ActiveReservations.Add(reservationId));

@@ -52,6 +52,27 @@ internal abstract class ScannerEffect : ShipEffect
     }
 }
 
+/// <summary>The button starts one cycle. SpaceProbes launches a scanner formation or one survey probe.</summary>
+internal sealed class ScanProbeLauncherEffect : ShipEffect
+{
+    public override IReadOnlyCollection<string> EffectNames { get; } = [MissileEffect.LauncherEffectName];
+
+    protected override bool Handles(ModuleEffectContext module) =>
+        module.Type.GroupId is Eve.Ships.CharacterShips.ScanProbeLauncherGroup or Eve.Ships.CharacterShips.SurveyProbeLauncherGroup;
+
+    protected override SimEffect Build(ModuleEffectContext module)
+    {
+        var (duration, capacitor, durationAttribute) = module.Cycle();
+        SimChange[] told =
+        [
+            new(module.ModuleId, CapacitorNeed, capacitor),
+            new(module.ModuleId, durationAttribute, Three(duration)),
+        ];
+        return new SimEffect(module.ModuleId, module.Module.TypeId, module.Effect.Id, module.Effect.Guid,
+            duration, capacitor, 1, 0, null, null, told, told);
+    }
+}
+
 /// <summary>The Cargo Scanner (<c>cargoScan</c>, effect 47): the target's hold, one container deep, at a hard cutoff of its range.</summary>
 internal sealed class CargoScanEffect : ScannerEffect
 {

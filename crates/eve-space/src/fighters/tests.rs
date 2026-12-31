@@ -650,6 +650,58 @@ fn a_squadron_let_go_too_far_from_its_ship_is_not_scooped() {
 }
 
 #[test]
+fn logoff_recovers_fighters_up_to_five_kilometres_between_surfaces() {
+    for why in [crate::scene::Departure::LoggedOff, crate::scene::Departure::CombatLogoff] {
+        for gap in [5_000.0, 5_001.0] {
+            let (mut scene, fighter, _) = launched();
+            let carrier = &scene.pilots[&PLAYER].ship;
+            let mut position = carrier.position;
+            position.x += carrier.spec.radius + scene.pilots[&fighter].ship.spec.radius + gap;
+            scene.pilots.get_mut(&fighter).unwrap().ship.position = position;
+            let out = scene.leave(PLAYER, why, LATER).unwrap();
+            assert_eq!(out.iter().any(|o| matches!(o, Out::FighterLanded { .. })), gap == 5_000.0);
+            assert_eq!(out.iter().any(|o| matches!(o, Out::FighterReleased { .. })), gap > 5_000.0);
+        }
+    }
+}
+
+#[test]
+fn recall_keeps_mobility_until_landing_but_ends_the_attack_once() {
+    let (mut scene, fighter, _) = launched();
+    rat_at(&mut scene, 30_000.0);
+    let attack = kamikaze(RAT_SHIP, 1.0, 1.0);
+    let propulsion = crate::modules::tests::afterburner();
+    let mobility = Effect {
+        module_id: SQUADRON_SHIP * 8 + 1,
+        action: None,
+        on: propulsion.on,
+        off: propulsion.off,
+        ..kamikaze(0, 0.0, 0.0)
+    };
+    for ability in [attack.clone(), mobility.clone()] {
+        let start = scene.activate(fighter, ability, LATER);
+        assert!(matches!(start.first(), Some(Out::Accepted { command: 17, .. })), "{start:?}");
+    }
+    let recalled = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Recall, LATER);
+    let ended: Vec<_> = recalled
+        .iter()
+        .filter_map(|out| match out {
+            Out::ModuleEnded { module_id, .. } => Some(*module_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [attack.module_id]);
+    assert_eq!(scene.pilots[&fighter].modules.running[0].effect.module_id, mobility.module_id);
+    let landed = run(&mut scene, LATER + SECOND, 20);
+    assert!(landed.iter().any(|o| matches!(o, Out::FighterLanded { .. })));
+    assert!(
+        !landed
+            .iter()
+            .any(|o| matches!(o, Out::ModuleEnded { module_id, .. } if *module_id == attack.module_id))
+    );
+}
+
+#[test]
 fn a_logoff_recovers_near_fighters_and_releases_far_ones() {
     for why in [crate::scene::Departure::LoggedOff, crate::scene::Departure::CombatLogoff] {
         let (mut scene, _squadron, _) = launched();
@@ -944,9 +996,13 @@ fn lifecycle_fighter_slots_end_once_on_the_link_and_can_start_again() {
             let mut out = poll_all(&mut scene, at, elapsed);
             at += elapsed * SECOND;
             if slot == 0 {
-                out.extend(scene.deactivate(squadron, effect.module_id, at));
+                let stopped = scene.deactivate(squadron, effect.module_id, at);
+                assert!(stopped.iter().any(|event| matches!(event, Out::ModuleEnded { .. })));
+                assert!(scene.pilots[&squadron].modules.running.is_empty());
+                out.extend(stopped);
+            } else {
+                assert_eq!(scene.pilots[&squadron].modules.running.len(), 1);
             }
-            assert_eq!(scene.pilots[&squadron].modules.running.len(), 1);
             out.extend(poll_all(&mut scene, at + SECOND, 2));
             assert!(scene.pilots[&squadron].modules.running.is_empty());
             let messages = Sim::messages(out);

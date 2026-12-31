@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 138
+PROTOCOL_VERSION = 139
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "HeatProfile": 41, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -836,7 +836,8 @@ def build(m):
     if k == "PlaceProbe":
         return frame(k, i64(m["probeId"]) + struct.pack("<i", m["solarSystemId"]) + s(m["typeName"]) + struct.pack("<ii", m["typeId"], m["groupId"])
                      + struct.pack("<3d", *m["position"]) + struct.pack("<d", m["radius"]) + i64(m["ownerId"])
-                     + struct.pack("<ii", m["corporationId"], m["allianceId"]) + i64(m["shipId"]))
+                     + struct.pack("<ii", m["corporationId"], m["allianceId"]) + i64(m["shipId"])
+                     + (struct.pack("<B6d", 1, *m["velocity"], *m["destination"]) if "velocity" in m else bytes(1)))
     if k == "RemoveProbe":
         return frame(k, i64(m["probeId"]))
     if k == "PlaceStructure":
@@ -1800,6 +1801,7 @@ valid = [
      "typeName": "Scanner Probe I", "typeId": 19415, "groupId": 479,
      "position": [311989835983.1308, -13069154020.916222, 156646308895.76187], "radius": 40.0, "ownerId": "1790646377000015",
      "corporationId": 98000001, "allianceId": 0, "shipId": "9988400001943"},
+    {"name": "survey probe flying along the launch heading", "kind": "PlaceProbe", "probeId": "990000000000002", "solarSystemId": 30100032, "typeName": "Survey Probe", "typeId": 18626, "groupId": 492, "position": [10, 20, 30], "radius": 1, "ownerId": "42", "corporationId": 0, "allianceId": 0, "shipId": "43", "velocity": [3, 4, 0], "destination": [310, 420, 30]},
     {"name": "scanner probe recalled by its pilot", "kind": "RemoveProbe", "probeId": "990000000000001"},
     {"name": "structure put in space by the host with a running timer", "kind": "PlaceStructure", "structureId": "1040000000000001", "solarSystemId": 30100032,
      "typeName": "Astrahus", "typeId": 35832, "groupId": 1657, "yaw": 1.25, "planetId": 0, "modules": [], "closestMoonId": "0",

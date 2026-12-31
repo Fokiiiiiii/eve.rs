@@ -307,10 +307,9 @@ impl Scene {
         let mut out = self.release_fighters(session, true, now);
         out.extend(self.settle_modules(now));
         self.with_controlled_structure_modules(now, |scene| {
-            let held = scene.pilots.get(&session).map(|pilot| pilot.targeting.clone()).unwrap_or_default();
             out.extend(scene.stop_controlled_structure_modules(session, now));
             out.extend(scene.clear_locks(session, true, now));
-            out.extend(scene.drop_targeting(structure_id, &held, None, now));
+            out.extend(scene.drop_incoming_locks(structure_id, None, now));
         });
         out
     }

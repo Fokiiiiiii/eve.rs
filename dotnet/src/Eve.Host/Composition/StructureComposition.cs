@@ -575,6 +575,8 @@ internal sealed partial class CharacterServicesComposition
         structureDeployment = new StructureDeploymentAuthority(source, structureStore, structureTimers, foundations.Scheduler, foundations.Events);
 
         var moonProfiles = await MoonResourceProfiles.LoadAsync(sde, moonExtractionStore, rules, refineryTypeIds, dogma);
+        if (spaceSessions?.Probes is { } probes)
+            probes.MoonResources = moonProfiles.Survey;
         structureAnchor = new StructureAnchorAuthority(source, structureStore, structureTimers, rules, foundations.Scheduler, foundations.Events, items, dogma,
             CorporationCreatedMsAsync, ShipPositionForAnchorAsync, session => spaceSessions is not null && spaceSessions.IsWarping(session),
             async structureId => { if (spaceStructures is not null) await spaceStructures.PlaceAsync(structureId); },

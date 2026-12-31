@@ -37,7 +37,7 @@ public sealed partial class SpaceSessions
             return "TARGET_NOT_FOUND";
         }
 
-        if (!_lockedTargets.TryGetValue(sessionId, out var lockedTargets) || !lockedTargets.Contains(target.ItemId))
+        if (!pilot.TargetLocks.TryGetValue(target.ItemId, out var state) || state != TargetLockState.Locked)
             return "TARGET_NOT_LOCKED";
         if (!double.IsFinite(maxRange) || maxRange <= 0)
             return "ANALYZER_RANGE_UNAVAILABLE";

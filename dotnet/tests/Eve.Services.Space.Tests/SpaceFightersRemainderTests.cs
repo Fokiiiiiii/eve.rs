@@ -287,7 +287,8 @@ public sealed class SpaceFightersRemainderTests
             var notices = Events.Of(session).Where(e => IsTubeStatus(e, "READY") || e.Name == "OnFighterTubeContentUpdate").ToArray();
             Assert.Equal(new[] { "OnFighterTubeTaskStatus", "OnFighterTubeContentUpdate" }, notices.Select(e => e.Name));
             Assert.Equal(id, Events.Number(notices[1].Args[1]));
-            await fighters.UnloadTubeToFighterBayAsync(Call("UnloadTubeToFighterBay", session, new PyInt(159)));
+            Assert.Equal(PyBool.True, await fighters.UnloadTubeToFighterBayAsync(
+                Call("UnloadTubeToFighterBay", session, new PyInt(159))));
         }
     }
 
@@ -364,8 +365,8 @@ public sealed class SpaceFightersRemainderTests
         {
             Fighters = [new(second, "NO_TARGET"), new(first, "")],
         };
-        await Assert.ThrowsAsync<MachoWrappedException>(() => fighters.ExecuteMovementCommandOnFightersAsync(
-            Call("ExecuteMovementCommandOnFighters", session, new PyList([new PyLong(second), new PyLong(first)]), new PyStr("ORBIT"), new PyLong(Target))).AsTask());
+        Assert.IsType<PyNone>(await fighters.ExecuteMovementCommandOnFightersAsync(
+            Call("ExecuteMovementCommandOnFighters", session, new PyList([new PyLong(second), new PyLong(first)]), new PyStr("ORBIT"), new PyLong(Target))));
         Assert.Single(Events.Of(session, clear: false), e => IsTubeStatus(e, "INSPACE"));
         Assert.DoesNotContain(Events.Of(session), e => IsTubeStatus(e, "INSPACE", 160));
 
@@ -394,7 +395,10 @@ public sealed class SpaceFightersRemainderTests
         sim.Say(new SimFighterSize((ulong)session.SessionId, fighter, 1));
         sim.Say(new SimFighterLanded((ulong)session.SessionId, fighter));
         await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => IsTubeStatus(e, "REFUELLING")));
-        var landed = Events.Of(session).Single(e => e.Name == "OnFighterTubeContentUpdate");
+        var landing = Events.Of(session).SkipWhile(e => !IsTubeStatus(e, "LANDING")).ToArray();
+        Assert.Equal(new[] { "OnFighterTubeTaskStatus", "OnFighterRemovedFromController", "OnItemChange",
+            "OnFighterTubeContentUpdate", "OnFighterTubeTaskStatus" }, landing.Select(e => e.Name));
+        var landed = landing[3];
         Assert.Equal(1, Events.Number(landed.Args[3]));
         Assert.Equal(1, (await rig.Items.GetAsync(fighter))!.Quantity);
 
@@ -485,8 +489,7 @@ public sealed class SpaceFightersRemainderTests
                     Fighters = [.. ids.Select(id => new SimFighterResult(id, "TOO_FAR"))],
                 };
             };
-            var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(cancelAfterMove).AsTask());
-            Assert.Equal("That fighter is too far away to be scooped back into your ship.", UserMessage(refused.Error.Payload));
+            Assert.Equal(PyBool.False, await service.CallAsync(cancelAfterMove));
             var released = Assert.IsType<Item>(await rig.Items.GetAsync(fighterId));
             Assert.Equal((owner.CharacterId, (long)SolarSystem, CharacterShips.InSpaceFlag),
                 (released.OwnerId, released.LocationId, released.Flag));
@@ -662,6 +665,56 @@ public sealed class SpaceFightersRemainderTests
     }
 
     [Fact]
+    public void Stopping_a_repeating_fighter_ability_clears_it_once_and_keeps_the_current_cycle_deadline()
+    {
+        var session = new ClientSession();
+        var slot = new SpaceFighters.AbilitySlot();
+        Assert.Null(slot.Begin(1000, null));
+        slot.Started(1000, 2000, null);
+        var events = new List<string>();
+        slot.QueueStart(session, () => events.Add("start"), () => events.Add("stop"));
+        session.RunAfterResponse();
+        var saved = slot.Interrupt(5500, session, () => events.Add("stop"));
+        slot.Stop(() => events.Add("duplicate"));
+        Assert.False(slot.IsActive);
+        Assert.Equal(["start"], events);
+        session.RunAfterResponse();
+        Assert.Equal(["start", "stop"], events);
+        Assert.Equal(7000, saved.ReactivateNotBeforeMs);
+        var resumed = SpaceFighters.AbilitySlot.Resumed(saved.Charges, saved.CooldownUntilMs, saved.NextChargeMs, saved.ReactivateNotBeforeMs);
+        Assert.Equal("FINISHING_CYCLE", resumed.Begin(6999, null));
+        Assert.Null(resumed.Begin(7000, null));
+    }
+
+    [Fact]
+    public void Fighter_cooldown_starts_at_cycle_end_and_rearming_does_not_block_remaining_charges()
+    {
+        var slot = new SpaceFighters.AbilitySlot();
+        Assert.Null(slot.Begin(1000, null));
+        slot.Started(1000, 2000, 5);
+        slot.Stop();
+        Assert.Equal(8000, slot.Snapshot(3000, null).CooldownUntilMs);
+        Assert.Equal("COOLING_DOWN", slot.Begin(7999, null));
+        Assert.Null(slot.Begin(8000, null));
+
+        var charges = new Effects.FighterCharges(3, 5);
+        var missiles = new SpaceFighters.AbilitySlot();
+        Assert.Null(missiles.Begin(1000, charges));
+        missiles.Started(1000, 2000, null);
+        missiles.Stop();
+        var window = Assert.IsType<PyList>(missiles.CooldownNotice(t => new PyLong(t)));
+        Assert.Equal([3000L, 8000L], window.Items.Select(Events.Number));
+        Assert.Equal(8000, missiles.ScheduleDeadline());
+        Assert.Null(missiles.Begin(3000, charges));
+        missiles.Started(3000, 2000, null);
+        Assert.Equal(10000, missiles.ScheduleDeadline());
+        Assert.False(missiles.IsScheduled(8000));
+        Assert.Equal(10000, missiles.Snapshot(5000, charges).NextChargeMs);
+        Assert.Equal(1, missiles.Snapshot(9999, charges).Charges);
+        Assert.Equal(2, missiles.Snapshot(10000, charges).Charges);
+    }
+
+    [Fact]
     public void Charge_rearm_preserves_partial_intervals_and_caps_at_the_magazine_size()
     {
         var charges = new Effects.FighterCharges(3, 5);
@@ -675,8 +728,9 @@ public sealed class SpaceFightersRemainderTests
         Assert.Null(slot.Begin(6000, charges));
         slot.Started(6000, 100, null);
         slot.Stop();
-        Assert.Equal(0, slot.Snapshot(10999, charges).Charges);
-        Assert.Equal(2, slot.Snapshot(16000, charges).Charges);
+        Assert.Equal(0, slot.Snapshot(11099, charges).Charges);
+        Assert.Equal(1, slot.Snapshot(11100, charges).Charges);
+        Assert.Equal(2, slot.Snapshot(16100, charges).Charges);
         Assert.Equal(3, slot.Snapshot(30000, charges).Charges);
         Assert.Equal(0, slot.Snapshot(30000, charges).NextChargeMs);
     }
@@ -835,28 +889,31 @@ public sealed class SpaceFightersRemainderTests
             Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(reply).Entries).Value);
         }
 
-        var stopped = await fighters.CmdDeactivateAbilitySlotsAsync(Call("CmdDeactivateAbilitySlots", session, new PyList([new PyInt(squadron)]), new PyInt(2)));
+        session.RunAfterResponse();
+        var ids = new PyList([new PyInt(squadron)]);
+        var repeat = Call("CmdActivateAbilitySlots", session, ids, new PyInt(2), new PyInt(Target));
+        var active = await fighters.CmdActivateAbilitySlotsAsync(repeat);
+        Assert.Equal("That fighter ability is already active.", UserMessage(Assert.Single(Assert.IsType<PyDict>(active).Entries).Value));
+        session.RunAfterResponse();
+        Assert.Equal(2, Events.Of(session).Count(e => e.Name == "OnFighterAbilitySlotActivated"));
+
+        var stop = Call("CmdDeactivateAbilitySlots", session, ids, new PyInt(2));
+        var stopped = await fighters.CmdDeactivateAbilitySlotsAsync(stop);
         Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(stopped).Entries).Value);
-        session.RunAfterResponse();
-        // the cycle runs to its end: a start asked for until then is no refusal, and the stop is told when the simulation tells it
-        var again = await fighters.CmdActivateAbilitySlotsAsync(Call("CmdActivateAbilitySlots", session, new PyList([new PyInt(squadron)]), new PyInt(2), new PyInt(Target)));
-        Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(again).Entries).Value);
-        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnFighterAbilitySlotDeactivated");
         var flight = sim.Heard.OfType<SimActivate>().First().SessionId;
-        sim.Say(new SimModuleEnded(flight + 1, squadron * 8 + 2, SimModuleEndReasons.Done));
+        sim.Say(new SimModuleEnded(flight, squadron * 8 + 2, SimModuleEndReasons.Done));
         Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnFighterAbilitySlotDeactivated");
         session.RunAfterResponse();
-        sim.Say(new SimModuleEnded(flight, squadron * 8 + 2, SimModuleEndReasons.Done));
-        var told = new List<Events.Event>();
-        await WaitAsync(() =>
-        {
-            told.AddRange(Events.Of(session));
-            return Task.FromResult(told.Any(e => e.Name == "OnFighterAbilitySlotDeactivated"));
-        });
-        var deactivated = Assert.Single(told, e => e.Name == "OnFighterAbilitySlotDeactivated");
+        var deactivated = Assert.Single(Events.Of(session), e => e.Name == "OnFighterAbilitySlotDeactivated");
         Assert.Equal(3, deactivated.Args.Length);
         Assert.Equal((squadron, 2L), (Events.Number(deactivated.Args[0]), Events.Number(deactivated.Args[1])));
         Assert.IsType<PyNone>(deactivated.Args[2]);
+        var again = await fighters.CmdActivateAbilitySlotsAsync(repeat);
+        Assert.Equal("That fighter ability is still finishing its cycle.", UserMessage(Assert.Single(Assert.IsType<PyDict>(again).Entries).Value));
+        var idle = await fighters.CmdDeactivateAbilitySlotsAsync(stop);
+        Assert.Equal("That fighter ability is not currently active.", UserMessage(Assert.Single(Assert.IsType<PyDict>(idle).Entries).Value));
+        session.RunAfterResponse();
+        Assert.DoesNotContain(Events.Of(session), e => e.Name is "OnFighterAbilitySlotActivated" or "OnFighterAbilitySlotDeactivated");
         var missiles = sim.Heard.OfType<SimActivate>().Select(activate => activate.Effect.Action).ToList();
         Assert.Equal(2, missiles.Count);
         // the gun (slot 0) fires until it is stopped, the missiles (slot 2, with charges) once
@@ -908,7 +965,8 @@ public sealed class SpaceFightersRemainderTests
         var fighter = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 3);
         var clock = new FighterClock(rig);
         var cooldown = rig.Now + 3_600_000;
-        var nextCharge = rig.Now + 4_000; // Templar slot 2 rearms every four seconds.
+        await rig.Statics.EnsureTypesAsync([Templar], CancellationToken.None);
+        var nextCharge = rig.Now + (long)rig.Statics.Type(Templar)!.Attributes[2182] + 4_000;
         await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, fighter, StateOf(pilot.ShipId, (1, null, cooldown), (2, 1, 0)));
         var sim = new FakeSim();
         using var fighters = Host(sim, rig, clock);

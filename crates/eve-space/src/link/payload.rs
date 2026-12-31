@@ -1849,6 +1849,10 @@ impl Message {
                 out.extend_from_slice(&probe.corporation_id.to_le_bytes());
                 out.extend_from_slice(&probe.alliance_id.to_le_bytes());
                 out.extend_from_slice(&probe.ship_id.to_le_bytes());
+                put_optional_vector(out, probe.flight.map(|flight| flight.velocity));
+                if let Some(flight) = probe.flight {
+                    put_vector(out, &flight.destination);
+                }
             }
             Self::PlaceStructure(structure) => {
                 out.extend_from_slice(&structure.structure_id.to_le_bytes());

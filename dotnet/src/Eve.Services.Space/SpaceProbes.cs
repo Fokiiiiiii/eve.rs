@@ -16,7 +16,7 @@ namespace Eve.Services.Space;
 /// The scanner probes of the ships in space (EVE.js <c>probeRuntimeState</c> and <c>Handle_LaunchProbes</c>): a launch from a probe launcher that the pilot has online
 /// puts up to eight probes around the ship, each as a record and a ball in space; a probe is recalled, or leaves when its time is up, and the pilot is told.
 /// </summary>
-public sealed class SpaceProbes : ISpaceProbes
+public sealed partial class SpaceProbes : ISpaceProbes
 {
     /// <summary>The most probes a character controls in a system (EVE.js <c>MAX_ACTIVE_PROBES</c>).</summary>
     public const int MaxActiveProbes = 8;
@@ -91,9 +91,17 @@ public sealed class SpaceProbes : ISpaceProbes
     private SimPlaceProbe BallOf(ScanProbeRecord record)
     {
         var type = _statics.Type(record.TypeId);
+        var position = record.Position;
+        SimProbeFlight? flight = null;
+        if (record.Survey is { } survey)
+        {
+            var seconds = Math.Clamp(_nowUnixMs() - (record.ExpiresAtMs - survey.DelayMs), 0, survey.DelayMs) / 1000d;
+            position = [.. position.Select((value, i) => value + seconds * survey.Velocity[i])];
+            flight = new SimProbeFlight(survey.Velocity, record.Destination);
+        }
         return new SimPlaceProbe(
-            record.ProbeId, record.SolarSystemId, type?.Name ?? "Scanner Probe", record.TypeId, record.GroupId, record.Position, RadiusOf(type),
-            record.CharacterId, 0, 0, record.ShipId);
+            record.ProbeId, record.SolarSystemId, type?.Name ?? "Scanner Probe", record.TypeId, record.GroupId, position, RadiusOf(type),
+            record.CharacterId, 0, 0, record.ShipId, flight);
     }
 
     internal async Task CompleteScanWarpAsync(long[] probeIds, long characterId, int system, int warpingState, int scanningState,
@@ -123,7 +131,19 @@ public sealed class SpaceProbes : ISpaceProbes
         return [Math.Cos(angle) * radius, 0, Math.Sin(angle) * radius];
     }
 
-    public async Task LaunchAsync(ClientSession session, long moduleId, int count, CancellationToken cancellationToken)
+    public Task LaunchAsync(ClientSession session, long moduleId, int count, CancellationToken cancellationToken) =>
+        LaunchCoreAsync(session, moduleId, count, null, cancellationToken);
+
+    internal static int ProbesToLaunch(long loaded, int active) =>
+        (int)Math.Min(loaded, Math.Max(0, MaxActiveProbes - active));
+
+    internal async Task<CommandReply> LaunchToCapacityAsync(ClientSession session, long moduleId,
+        Func<Task<CommandReply>> startCycle, CancellationToken cancellationToken) =>
+        await LaunchCoreAsync(session, moduleId, MaxActiveProbes, startCycle, cancellationToken)
+            ?? throw new InvalidOperationException("The launcher cycle returned no reply.");
+
+    private async Task<CommandReply?> LaunchCoreAsync(ClientSession session, long moduleId, int count,
+        Func<Task<CommandReply>>? startCycle, CancellationToken cancellationToken, ShipSnapshot? surveyFit = null)
     {
         // Expired records must not consume launch slots while the periodic sweep is pending.
         await SweepAsync(cancellationToken);
@@ -132,7 +152,7 @@ public sealed class SpaceProbes : ISpaceProbes
         await gate.WaitAsync(cancellationToken);
         try
         {
-            await LaunchInSystemAsync(session, system, moduleId, count, cancellationToken);
+            return await LaunchInSystemAsync(session, system, moduleId, count, startCycle, cancellationToken, surveyFit);
         }
         finally
         {
@@ -140,7 +160,8 @@ public sealed class SpaceProbes : ISpaceProbes
         }
     }
 
-    private async Task LaunchInSystemAsync(ClientSession session, int system, long moduleId, int count, CancellationToken cancellationToken)
+    private async Task<CommandReply?> LaunchInSystemAsync(ClientSession session, int system, long moduleId, int count,
+        Func<Task<CommandReply>>? startCycle, CancellationToken cancellationToken, ShipSnapshot? surveyFit)
     {
         if (session.CharacterId is not { } character || session.GetInt("shipid") is not { } shipId || shipId <= 0)
         {
@@ -152,39 +173,69 @@ public sealed class SpaceProbes : ISpaceProbes
         {
             throw Refusal("DeniedShipChanged");
         }
-        var state = await _ships.ProbeLaunchStateAsync(character, shipId, moduleId, cancellationToken);
+        var state = await _ships.ProbeLaunchStateAsync(character, shipId, moduleId, cancellationToken, surveyFit is not null);
         if (state.Refusal is { } refusal)
         {
             throw RefusalOf(refusal, state.ModuleTypeId);
         }
+        if (startCycle is not null && surveyFit is null)
+        {
+            var active = await _store.ActiveCountAsync(character, system, cancellationToken);
+            count = ProbesToLaunch(state.Quantity, active);
+            if (count == 0)
+                throw MachoErrors.Notice("You cannot control more than eight active probes.");
+        }
         if (count > state.Quantity)
         {
+            if (surveyFit is not null) throw RefusalOf("NO_CHARGES", state.ModuleTypeId);
             throw MachoErrors.Notice("You do not have enough loaded scanner probes.");
         }
-        var profiles = await ReadScanProfilesAsync(session, shipId, [state.ProbeTypeId], cancellationToken);
-        var bonuses = profiles.GetValueOrDefault(state.ProbeTypeId)?.Bonuses;
-        var committed = await _ships.LaunchProbesAndRecordAsync(character, shipId, system, state, count, MaxActiveProbes, _store,
-            (active, ids) =>
-            {
-                var now = _nowUnixMs();
-                var records = new List<ScanProbeRecord>(count);
-                for (var index = 0; index < count; index++)
-                {
-                    var offset = RingOffset(active + index, MaxActiveProbes, LaunchRingRadiusMeters);
-                    var position = new[] { origin.X + offset[0], origin.Y + offset[1], origin.Z + offset[2] };
-                    records.Add(new ScanProbeRecord(
-                        ids[index], character, system, state.ProbeTypeId, CharacterShips.ScanProbeGroup, moduleId, shipId,
-                        position, [.. position], 0, LaunchRangeStep, IdleState, now + state.LifetimeMs));
-                }
-                return records;
-            }, cancellationToken);
-        if (committed.Refusal is { } commitRefusal)
+        var survey = surveyFit is null ? null : await PrepareSurveyAsync(session, surveyFit, state, origin, cancellationToken);
+        var bonuses = survey is null
+            ? (await ReadScanProfilesAsync(session, shipId, [state.ProbeTypeId], cancellationToken)).GetValueOrDefault(state.ProbeTypeId)?.Bonuses
+            : null;
+        if (!IsCurrentPilot(session, character, shipId, system))
+            throw Refusal("DeniedShipChanged");
+        var reply = startCycle is null ? null : await startCycle();
+        if (reply is { Accepted: false })
+            return reply;
+
+        ProbeLaunchCommit committed;
+        try
         {
-            if (commitRefusal == "ACTIVE_PROBE_LIMIT")
-                throw MachoErrors.Notice("You cannot control more than eight active probes.");
-            if (commitRefusal == "NO_CHARGES")
-                throw MachoErrors.Notice("You do not have enough loaded scanner probes.");
-            throw RefusalOf(commitRefusal, state.ModuleTypeId);
+            if (!IsCurrentPilot(session, character, shipId, system))
+                throw Refusal("DeniedShipChanged");
+            committed = await _ships.LaunchProbesAndRecordAsync(character, shipId, system, state, count, MaxActiveProbes, _store,
+                (active, ids) =>
+                {
+                    var now = _nowUnixMs();
+                    if (survey is not null)
+                        return [survey with { ProbeId = ids[0], ExpiresAtMs = now + survey.Survey!.DelayMs }];
+                    var records = new List<ScanProbeRecord>(count);
+                    for (var index = 0; index < count; index++)
+                    {
+                        var offset = RingOffset(active + index, MaxActiveProbes, LaunchRingRadiusMeters);
+                        var position = new[] { origin.X + offset[0], origin.Y + offset[1], origin.Z + offset[2] };
+                        records.Add(new ScanProbeRecord(
+                            ids[index], character, system, state.ProbeTypeId, CharacterShips.ScanProbeGroup, moduleId, shipId,
+                            position, [.. position], 0, LaunchRangeStep, IdleState, now + state.LifetimeMs));
+                    }
+                    return records;
+                }, reply is null ? cancellationToken : CancellationToken.None, survey is null ? null : ScheduleSurveyAsync);
+            if (committed.Refusal is { } commitRefusal)
+            {
+                if (commitRefusal == "ACTIVE_PROBE_LIMIT")
+                    throw MachoErrors.Notice("You cannot control more than eight active probes.");
+                if (commitRefusal == "NO_CHARGES" && survey is null)
+                    throw MachoErrors.Notice("You do not have enough loaded scanner probes.");
+                throw RefusalOf(commitRefusal, state.ModuleTypeId);
+            }
+        }
+        catch
+        {
+            if (reply is not null)
+                await _sim.OfflineModuleAsync((ulong)session.SessionId, moduleId, CancellationToken.None);
+            throw;
         }
         if (committed.Charge is { } spent && IsCurrentPilot(session, character, shipId, system))
         {
@@ -193,10 +244,14 @@ public sealed class SpaceProbes : ISpaceProbes
         }
         foreach (var record in committed.Records)
         {
+            var current = IsCurrentPilot(session, character, shipId, system);
+            if (current && record.Survey is not null)
+                TellSurvey(session, record);
             PlaceBall(record);
-            if (IsCurrentPilot(session, character, shipId, system))
+            if (current && record.Survey is null)
                 session.SendNotification("OnNewProbe", "clientID", ProbeKeyVal(record, bonuses));
         }
+        return reply;
     }
 
     /// <summary>The ball radius of a probe: its radius attribute (162), or a fallback when its type gives none (the Core probes of the SDE have none).</summary>
@@ -217,7 +272,7 @@ public sealed class SpaceProbes : ISpaceProbes
         await gate.WaitAsync(cancellationToken);
         try
         {
-            if (await _store.GetAsync(probeId, cancellationToken) is { } record && record.CharacterId == character &&
+            if (await _store.GetAsync(probeId, cancellationToken) is { Survey: null } record && record.CharacterId == character &&
                 record.SolarSystemId == system && session.CharacterId == character && _space.ProbeControlSystemOf(session) == system &&
                 await _store.RemoveAsync(probeId, cancellationToken))
             {
@@ -242,7 +297,10 @@ public sealed class SpaceProbes : ISpaceProbes
                 await gate.WaitAsync(cancellationToken);
                 try
                 {
-                    await Forget(record, cancellationToken);
+                    if (record.Survey is not null)
+                        await CompleteSurveyAsync(record, cancellationToken);
+                    else
+                        await Forget(record, cancellationToken);
                 }
                 finally
                 {
@@ -295,7 +353,7 @@ public sealed class SpaceProbes : ISpaceProbes
     /// still in their life and not inactive are put back on the pilot's screen: each is told as new (<c>OnNewProbe</c>), then all are told idle (<c>OnProbesIdle</c>).
     /// Their balls are put in space again where they are (the simulation keeps a ball already there as it is).
     /// </summary>
-    public async Task ReconnectAsync(ClientSession session, CancellationToken cancellationToken)
+    public async Task ReconnectAsync(ClientSession session, CancellationToken cancellationToken, bool replaySurveys = false)
     {
         if (session.CharacterId is not { } character || _space.ShipIdOf(session) is not { } shipId || _space.ProbeControlSystemOf(session) is not { } system)
         {
@@ -305,6 +363,20 @@ public sealed class SpaceProbes : ISpaceProbes
         await gate.WaitAsync(cancellationToken);
         try
         {
+            if (replaySurveys)
+            {
+                foreach (var survey in await _store.SurveysAsync(character, system, cancellationToken))
+                {
+                    if (!IsCurrentPilot(session, character, shipId, system)) return;
+                    if (survey.ExpiresAtMs <= _nowUnixMs())
+                        await CompleteSurveyAsync(survey, cancellationToken);
+                    else
+                    {
+                        TellSurvey(session, survey);
+                        PlaceBall(survey);
+                    }
+                }
+            }
             var records = await _store.CharacterInSystemAsync(character, system, cancellationToken);
             var now = _nowUnixMs();
             var probes = records.Where(record => record.State > 0 && record.ExpiresAtMs > now).ToArray();
@@ -372,6 +444,8 @@ public sealed class SpaceProbes : ISpaceProbes
         "MODULE_NOT_ONLINE" => MachoErrors.Notice($"{_statics.Type(launcherTypeId)?.Name ?? "That module"} is offline."),
         "INVALID_LAUNCHER" => MachoErrors.Notice("That module cannot launch scanner probes."),
         "NO_CHARGES" => ModuleRefusals.Of(ModuleResult.Refusal("NO_AMMO", launcherTypeId), starting: true),
+        "INVALID_CHARGE" when _statics.Type(launcherTypeId)?.GroupId == CharacterShips.SurveyProbeLauncherGroup =>
+            MachoErrors.Notice("The loaded charge is not a valid survey probe."),
         "INVALID_CHARGE" => MachoErrors.Notice("The loaded charge is not a valid scanner probe."),
         _ => MachoErrors.Notice("That scanner probe does not fit in this probe launcher."),
     };

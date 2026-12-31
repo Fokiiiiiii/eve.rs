@@ -106,30 +106,27 @@ public sealed partial class SpaceSessions
             return TargetingResult.Refusal(reply.Reason ?? "REFUSED", reply.TargetType, reply.DesiredRange, reply.ActualDistance);
         }
 
-        switch (order)
+        if (order == TargetingOrder.Clear)
+            pilot.TargetLocks.Clear();
+        else if (order is TargetingOrder.Cancel or TargetingOrder.Remove)
         {
-            case TargetingOrder.Lock:
-                AddLockedTargets(id, reply.Targets);
-                AddLockedTargets(id, targets);
-                CancelSafeLogoff(session, reasonCode: null, failedConditions: ["UI/Inflight/SafeLogoff/SafeLogoffCantTargetLockBody"]);
-                break;
-            case TargetingOrder.Cancel:
-            case TargetingOrder.Remove:
-                RemoveLockedTargets(id, targets);
-                AddLockedTargets(id, reply.Targets);
-                break;
-            case TargetingOrder.Clear:
-                _lockedTargets.TryRemove(id, out _);
-                break;
-            case TargetingOrder.Targets:
-                AddLockedTargets(id, reply.Targets);
-                break;
+            foreach (var target in targets)
+                pilot.TargetLocks.TryRemove(target, out _);
+        }
+        if (order is not (TargetingOrder.Targeters or TargetingOrder.Clear))
+        {
+            foreach (var target in reply.Targets)
+                if (target > 0) pilot.TargetLocks[target] = TargetLockState.Locked;
         }
 
         if (order == TargetingOrder.Lock)
         {
+            CancelSafeLogoff(session, reasonCode: null, failedConditions: ["UI/Inflight/SafeLogoff/SafeLogoffCantTargetLockBody"]);
             foreach (var targetId in targets)
             {
+                // An immediate OnTarget add may have arrived before the pending reply.
+                if (reply.Pending && targetId > 0)
+                    pilot.TargetLocks.TryAdd(targetId, TargetLockState.Pending);
                 var target = _pilots.Values.FirstOrDefault(other => other.ShipId == targetId);
                 if (target is not null)
                     CancelSafeLogoff(target.Session, reasonCode: null, failedConditions: ["UI/Inflight/SafeLogoff/SafeLogoffCantBeTargetLockedBody"]);
@@ -625,7 +622,15 @@ public sealed partial class SpaceSessions
             try
             {
                 RememberGuidanceChargeKeys(pilot, snapshot, effectName);
-                reply = await AskSimAsync(id, () => _sim.ActivateAsync(id, package, cancellationToken), session);
+                Task<CommandReply> StartCycle() => AskSimAsync(id, () => _sim.ActivateAsync(id, package, cancellationToken), session);
+                reply = package.Rules?.GroupId switch
+                {
+                    CharacterShips.ScanProbeLauncherGroup => await ProbeLauncherFor(session)
+                        .LaunchToCapacityAsync(session, moduleId, StartCycle, cancellationToken),
+                    CharacterShips.SurveyProbeLauncherGroup => await (Probes ?? throw new InvalidOperationException("Missing probe provider."))
+                        .LaunchSurveyAsync(session, moduleId, snapshot, StartCycle, cancellationToken),
+                    _ => await StartCycle(),
+                };
             }
             catch
             {

@@ -5,7 +5,9 @@ namespace Eve.Ships;
 /// <summary>A scanner probe the host keeps a record of (EVE.js probeRuntimeState): its id, whose and what it is, where it lies and when it goes.</summary>
 public sealed record ScanProbeRecord(
     long ProbeId, long CharacterId, int SolarSystemId, int TypeId, int GroupId, long LauncherId, long ShipId, double[] Position, double[] Destination,
-    double ScanRange, int RangeStep, int State, long ExpiresAtMs);
+    double ScanRange, int RangeStep, int State, long ExpiresAtMs, MoonSurvey? Survey = null);
+
+public sealed record MoonSurvey(long DelayMs, double[] Velocity, long? HitId, Dictionary<long, double>? Resources);
 
 /// <summary>The scanner probes in PostgreSQL (the <c>scan_probes</c> table of the <c>space</c> schema, migration 0005).</summary>
 public sealed class PgProbeStore
@@ -16,7 +18,7 @@ public sealed class PgProbeStore
     public const string DefaultSchema = "space";
 
     private const string Columns =
-        "probe_id, character_id, solar_system_id, type_id, group_id, launcher_id, ship_id, x, y, z, dest_x, dest_y, dest_z, scan_range, range_step, state, expires_at_ms";
+        "probe_id, character_id, solar_system_id, type_id, group_id, launcher_id, ship_id, x, y, z, dest_x, dest_y, dest_z, scan_range, range_step, state, expires_at_ms, survey";
 
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
@@ -34,7 +36,8 @@ public sealed class PgProbeStore
     private static ScanProbeRecord Read(NpgsqlDataReader r) => new(
         r.GetInt64(0), r.GetInt64(1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4), r.GetInt64(5), r.GetInt64(6),
         [r.GetDouble(7), r.GetDouble(8), r.GetDouble(9)], [r.GetDouble(10), r.GetDouble(11), r.GetDouble(12)], r.GetDouble(13), r.GetInt32(14), r.GetInt32(15),
-        r.GetInt64(16));
+        r.GetInt64(16), r.IsDBNull(17) ? null : System.Text.Json.JsonSerializer.Deserialize<MoonSurvey>(r.GetString(17))
+            ?? throw new InvalidDataException("Missing survey flight."));
 
     /// <summary>The id of the next probe: the base plus the next number of the sequence.</summary>
     public async Task<long> NextIdAsync(CancellationToken cancellationToken = default)
@@ -62,7 +65,7 @@ public sealed class PgProbeStore
 
     private string SaveSql =>
             $"""
-            INSERT INTO {_schema}.scan_probes ({Columns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+            INSERT INTO {_schema}.scan_probes ({Columns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
             ON CONFLICT (probe_id) DO UPDATE SET
                 state = EXCLUDED.state, x = EXCLUDED.x, y = EXCLUDED.y, z = EXCLUDED.z, dest_x = EXCLUDED.dest_x, dest_y = EXCLUDED.dest_y,
                 dest_z = EXCLUDED.dest_z, scan_range = EXCLUDED.scan_range, range_step = EXCLUDED.range_step, expires_at_ms = EXCLUDED.expires_at_ms
@@ -73,6 +76,7 @@ public sealed class PgProbeStore
             record.ProbeId, record.CharacterId, record.SolarSystemId, record.TypeId, record.GroupId, record.LauncherId, record.ShipId,
             record.Position[0], record.Position[1], record.Position[2], record.Destination[0], record.Destination[1], record.Destination[2],
             record.ScanRange, record.RangeStep, record.State, record.ExpiresAtMs,
+            record.Survey is null ? DBNull.Value : System.Text.Json.JsonSerializer.Serialize(record.Survey),
         ];
 
     private async Task SaveCoreAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, ScanProbeRecord record, CancellationToken cancellationToken)
@@ -96,7 +100,7 @@ public sealed class PgProbeStore
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var owned = new NpgsqlCommand($"""
             SELECT probe_id, state FROM {_schema}.scan_probes
-            WHERE character_id = $1 AND solar_system_id = $2 AND expires_at_ms > $3
+            WHERE character_id = $1 AND solar_system_id = $2 AND expires_at_ms > $3 AND survey IS NULL
             ORDER BY probe_id FOR UPDATE
             """, connection, transaction);
         owned.Parameters.Add(new NpgsqlParameter { Value = scan.CharacterId });
@@ -193,7 +197,7 @@ public sealed class PgProbeStore
         NpgsqlConnection connection, NpgsqlTransaction? transaction, long characterId, int solarSystemId, CancellationToken cancellationToken = default)
     {
         await using var command = new NpgsqlCommand(
-            $"SELECT count(*) FROM {_schema}.scan_probes WHERE character_id = $1 AND solar_system_id = $2 AND state > 0", connection, transaction);
+            $"SELECT count(*) FROM {_schema}.scan_probes WHERE character_id = $1 AND solar_system_id = $2 AND state > 0 AND survey IS NULL", connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         command.Parameters.Add(new NpgsqlParameter { Value = solarSystemId });
         return (int)(long)(await command.ExecuteScalarAsync(cancellationToken))!;
@@ -208,7 +212,7 @@ public sealed class PgProbeStore
         if (ids.Length == 0)
             return [];
         await using var command = new NpgsqlCommand(
-            $"SELECT {Columns} FROM {_schema}.scan_probes WHERE probe_id = ANY($1) AND character_id = $2 AND solar_system_id = $3 ORDER BY probe_id FOR UPDATE",
+            $"SELECT {Columns} FROM {_schema}.scan_probes WHERE probe_id = ANY($1) AND character_id = $2 AND solar_system_id = $3 AND survey IS NULL ORDER BY probe_id FOR UPDATE",
             connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = ids });
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
@@ -229,7 +233,7 @@ public sealed class PgProbeStore
         if (ids.Length == 0)
             return [];
         await using var command = new NpgsqlCommand(
-            $"DELETE FROM {_schema}.scan_probes WHERE probe_id = ANY($1) AND character_id = $2 AND solar_system_id = $3 RETURNING {Columns}",
+            $"DELETE FROM {_schema}.scan_probes WHERE probe_id = ANY($1) AND character_id = $2 AND solar_system_id = $3 AND survey IS NULL RETURNING {Columns}",
             connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = ids });
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
@@ -251,7 +255,7 @@ public sealed class PgProbeStore
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand($"""
             UPDATE {_schema}.scan_probes SET state = $6
-            WHERE probe_id = ANY($1) AND character_id = $2 AND solar_system_id = $3 AND expires_at_ms > $4 AND state = $5
+            WHERE probe_id = ANY($1) AND character_id = $2 AND solar_system_id = $3 AND expires_at_ms > $4 AND state = $5 AND survey IS NULL
             RETURNING probe_id
             """, connection);
         foreach (var value in new object[] { probeIds.ToArray(), characterId, solarSystemId, nowMs, fromState, toState })
@@ -293,7 +297,7 @@ public sealed class PgProbeStore
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         var expiryFilter = nowMs.HasValue ? " AND expires_at_ms > $3" : "";
         await using var command = new NpgsqlCommand(
-            $"SELECT {Columns} FROM {_schema}.scan_probes WHERE character_id = $1 AND solar_system_id = $2{expiryFilter} ORDER BY probe_id", connection);
+            $"SELECT {Columns} FROM {_schema}.scan_probes WHERE character_id = $1 AND solar_system_id = $2{expiryFilter} AND survey IS NULL ORDER BY probe_id", connection);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         command.Parameters.Add(new NpgsqlParameter { Value = solarSystemId });
         if (nowMs is { } now)
@@ -305,6 +309,20 @@ public sealed class PgProbeStore
             list.Add(Read(reader));
         }
         return list;
+    }
+
+    public async Task<IReadOnlyList<ScanProbeRecord>> SurveysAsync(long characterId, int system, CancellationToken token)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = new NpgsqlCommand(
+            $"SELECT {Columns} FROM {_schema}.scan_probes WHERE character_id = $1 AND solar_system_id = $2 AND survey IS NOT NULL ORDER BY probe_id", connection);
+        command.Parameters.AddWithValue(characterId);
+        command.Parameters.AddWithValue(system);
+        var records = new List<ScanProbeRecord>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+            records.Add(Read(reader));
+        return records;
     }
 
     /// <summary>What is due to go by <paramref name="nowMs"/>.</summary>

@@ -666,6 +666,17 @@ public class SpaceServiceTests
         rig.Sim.Say(TargetNotification(session, "clear"));
         Assert.Empty(Assert.IsType<PyList>(await rig.ShipCallAsync(session, "SafeLogoff", oid)).Items);
         await rig.ShipCallAsync(session, "AbortSafeLogoff", oid);
+
+        const long jammer = 9988400002187;
+        rig.Sim.Say(TargetNotification(session, "add", target));
+        rig.Sim.Say(TargetNotification(session, "add", jammer));
+        var clear = Py.Tuple(new PyStr("OnTargetClear"), PyValue.PythonSet([new PyLong(jammer)]));
+        var batch = Py.Tuple(new PyList([Py.Tuple(clear, new PyLong(Py.FileTimeFromUnixMs(rig.Now)))]));
+        rig.Sim.Say(new SimNotify((ulong)session.SessionId, "OnMultiEvent", "clientID", MarshalCodec.Encode(batch)));
+        Assert.NotEmpty(Assert.IsType<PyList>(await rig.ShipCallAsync(session, "SafeLogoff", oid)).Items);
+        rig.Sim.Say(TargetNotification(session, "lost", jammer));
+        Assert.Empty(Assert.IsType<PyList>(await rig.ShipCallAsync(session, "SafeLogoff", oid)).Items);
+        await rig.ShipCallAsync(session, "AbortSafeLogoff", oid);
     }
 
     [PgFact]

@@ -38,6 +38,8 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
     private readonly CancellationTokenSource _restorationStop = new();
     public CancellationToken RestorationStopping => _restorationStop.Token;
 
+    private enum TargetLockState { Pending, Locked }
+
     private sealed class Pilot(ClientSession session, long characterId, long shipId, int typeId, int solarSystemId, long invulnerableUntil, long undockedFrom = 0, bool jumpCloak = false)
     {
         public ClientSession Session { get; } = session;
@@ -128,6 +130,9 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         /// </summary>
         public ConcurrentDictionary<long, ItemState> ActiveModules { get; } = new();
 
+        // A lock belongs to this ship in this scene, even if the next pilot uses the same connection.
+        public ConcurrentDictionary<long, TargetLockState> TargetLocks { get; } = new();
+
         /// <summary>The effects the pilot's modules run, as asked and as the simulation holds them (<see cref="RunningModule"/>): a refresh rebuilds them.</summary>
         public ConcurrentDictionary<long, RunningModule> RunningModules { get; } = new();
         public ConcurrentDictionary<(long ModuleId, int EffectId), ActiveModuleEffect> EffectCycles { get; } = new();
@@ -193,7 +198,6 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
     private readonly ConcurrentDictionary<ulong, Pilot> _pilots = new();
     private readonly ConcurrentDictionary<ulong, byte> _warping = new();
     private readonly ConcurrentDictionary<ulong, SemaphoreSlim> _targeting = new();
-    private readonly ConcurrentDictionary<ulong, IReadOnlySet<long>> _lockedTargets = new();
     /// <summary>The ship ids whose destruction is being processed (each ship is handled once).</summary>
     private readonly ConcurrentDictionary<long, byte> _dying = new();
     private readonly ConcurrentDictionary<long, byte> _concordDestroyed = new();
@@ -808,14 +812,17 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     public bool ScanningAllowedFor(ClientSession session) =>
         SolarSystemOf(session) is not int system || _systems.Get(system) is not { DisallowScanning: true };
 
-    public Task LaunchAsync(ClientSession session, long moduleId, int count, CancellationToken cancellationToken)
+    public Task LaunchAsync(ClientSession session, long moduleId, int count, CancellationToken cancellationToken) =>
+        ProbeLauncherFor(session).LaunchAsync(session, moduleId, count, cancellationToken);
+
+    private SpaceProbes ProbeLauncherFor(ClientSession session)
     {
         // the client's disallowScanning flag: its probe window closes in such a system and it names no refusal, so the wording is ours
         if (!ScanningAllowedFor(session))
         {
             throw MachoErrors.Notice("Scanner probes cannot be launched in this system.");
         }
-        return (Probes ?? throw new InvalidOperationException("The scanner probe provider is missing.")).LaunchAsync(session, moduleId, count, cancellationToken);
+        return Probes ?? throw new InvalidOperationException("The scanner probe provider is missing.");
     }
 
     public Task RecallAsync(ClientSession session, long probeId, CancellationToken cancellationToken) =>
@@ -845,7 +852,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             return;
         try
         {
-            await probes.ReconnectAsync(session, CancellationToken.None);
+            await probes.ReconnectAsync(session, CancellationToken.None, replaySurveys: true);
         }
         catch (Exception error)
         {
@@ -1241,112 +1248,69 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     private void ForgetLockedTarget(long shipId)
     {
-        foreach (var pair in _lockedTargets.ToArray())
-            RemoveLockedTarget(pair.Key, shipId);
+        foreach (var pilot in _pilots.Values)
+            pilot.TargetLocks.TryRemove(shipId, out _);
     }
 
-    private void AddLockedTargets(ulong sessionId, IEnumerable<long> targets)
-    {
-        var additions = targets.Where(target => target > 0).ToHashSet();
-        if (additions.Count == 0)
-            return;
-
-        _lockedTargets.AddOrUpdate(sessionId, additions, (_, current) =>
-        {
-            if (additions.All(current.Contains))
-                return current;
-            var merged = new HashSet<long>(current);
-            merged.UnionWith(additions);
-            return merged;
-        });
-    }
-
-    private void RemoveLockedTargets(ulong sessionId, IEnumerable<long> targets)
-    {
-        foreach (var target in targets)
-            RemoveLockedTarget(sessionId, target);
-    }
-
-    private void RemoveLockedTarget(ulong sessionId, long shipId)
-    {
-        while (_lockedTargets.TryGetValue(sessionId, out var current))
-        {
-            if (!current.Contains(shipId))
-                return;
-
-            var remaining = current.Where(target => target != shipId).ToHashSet();
-            if (remaining.Count == 0)
-            {
-                if (((ICollection<KeyValuePair<ulong, IReadOnlySet<long>>>)_lockedTargets).Remove(new(sessionId, current)))
-                    return;
-            }
-            else if (_lockedTargets.TryUpdate(sessionId, remaining, current))
-            {
-                return;
-            }
-        }
-    }
-
-    private void TrackTargetingNotification(SimNotify notify, PyTuple args, string? action)
+    private void TrackTargetingNotification(Pilot source, PyTuple args, string? action)
     {
         // SimNotify contains positional arguments only. ClientSession adds the
         // Macho notification envelope after this simulator callback.
         switch (action)
         {
             case "add" when args.Items.Count > 1 && TryTargetId(args.Items[1], out var targetId):
-                AddLockedTargets(notify.SessionId, [targetId]);
-                if (_pilots.TryGetValue(notify.SessionId, out var source))
-                    CancelSafeLogoff(source.Session, reasonCode: null, failedConditions: ["UI/Inflight/SafeLogoff/SafeLogoffCantTargetLockBody"]);
+                source.TargetLocks[targetId] = TargetLockState.Locked;
+                CancelSafeLogoff(source.Session, reasonCode: null, failedConditions: ["UI/Inflight/SafeLogoff/SafeLogoffCantTargetLockBody"]);
                 var target = _pilots.Values.FirstOrDefault(other => other.ShipId == targetId);
                 if (target is not null)
                     CancelSafeLogoff(target.Session, reasonCode: null, failedConditions: ["UI/Inflight/SafeLogoff/SafeLogoffCantBeTargetLockedBody"]);
                 break;
             case "lost" when args.Items.Count > 1 && TryTargetId(args.Items[1], out var lostTargetId):
-                RemoveLockedTarget(notify.SessionId, lostTargetId);
+                source.TargetLocks.TryRemove(lostTargetId, out _);
                 break;
             case "clear":
-                _lockedTargets.TryRemove(notify.SessionId, out _);
+                source.TargetLocks.Clear();
                 break;
-            case "otheradd" when _pilots.TryGetValue(notify.SessionId, out var targetPilot):
-                CancelSafeLogoff(targetPilot.Session, reasonCode: null, failedConditions: ["UI/Inflight/SafeLogoff/SafeLogoffCantBeTargetLockedBody"]);
+            case "otheradd":
+                CancelSafeLogoff(source.Session, reasonCode: null, failedConditions: ["UI/Inflight/SafeLogoff/SafeLogoffCantBeTargetLockedBody"]);
                 break;
         }
     }
 
     /// <summary>
-    /// A lock the simulation gave up while it was pending (<c>target.FailLockTarget</c>: the lock window broke, the ship warped, the target went) is told by that service
-    /// notification alone, with no <c>OnTarget</c> (nothing was held). The target was counted as locked when the order was accepted, so it is let go of here, or the pilot (and the
-    /// ship it was locking) would be kept from a safe logoff and a hacking analyzer would see a lock that never was.
+    /// A failed attempt releases the pending lock for safe logoff without removing a completed lock.
     /// </summary>
-    private void TrackFailedLock(SimServiceNotify notify, IReadOnlyList<PyValue> args)
+    private static void TrackFailedLock(Pilot pilot, SimServiceNotify notify, IReadOnlyList<PyValue> args)
     {
         if (notify.Service != "target" || notify.Method != "FailLockTarget"
             || args.Count == 0 || !TryTargetId(args[0], out var targetId))
         {
             return;
         }
-        RemoveLockedTarget(notify.SessionId, targetId);
+        pilot.TargetLocks.TryRemove(new KeyValuePair<long, TargetLockState>(targetId, TargetLockState.Pending));
     }
 
     private void TrackHackingReach(SimNotify notify, Pilot pilot)
     {
-        if (notify.Name is not ("DoDestinyUpdate" or "OnTarget")
+        if (notify.Name is not ("DoDestinyUpdate" or "OnTarget" or "OnMultiEvent")
             || HackingService is not { } hacking
             || !hacking.HasOpenAttempt(pilot.Session, pilot.CharacterId))
         {
             return;
         }
 
-        // Destiny movement updates can be frequent. Match the reference's scene tick cadence without making a pair of
-        // position queries for every packet while a hacker is drifting in range.
-        var now = Environment.TickCount64;
-        while (true)
+        // Lock changes must reach the board even when a movement check just ran.
+        if (notify.Name == "DoDestinyUpdate")
         {
-            var last = Interlocked.Read(ref pilot.LastHackingReachCheckAt);
-            if (now - last < 1_000)
-                return;
-            if (Interlocked.CompareExchange(ref pilot.LastHackingReachCheckAt, now, last) == last)
-                break;
+            var now = Environment.TickCount64;
+            while (true)
+            {
+                var last = Interlocked.Read(ref pilot.LastHackingReachCheckAt);
+                if (now - last < 1_000)
+                    return;
+                if (Interlocked.CompareExchange(ref pilot.LastHackingReachCheckAt, now, last) == last)
+                    break;
+            }
         }
 
         Background(() => hacking.RecheckReachAsync(pilot.Session, pilot.CharacterId, CancellationToken.None).AsTask());
@@ -1533,7 +1497,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     TrackWarpArrival(notify, pilot, args);
                     RecordHeatDamage(notify, pilot, args);
                     RecordKillmailDamage(notify, pilot, args);
-                    Forward(pilot.Session, notify, args, trackTarget: true);
+                    Forward(pilot.Session, notify, args, pilot);
                     TrackHackingReach(notify, pilot);
                     RecordNpcCombatTimer(notify, pilot, args);
                     break;
@@ -1556,7 +1520,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimServiceNotify serviceNotify when _pilots.TryGetValue(serviceNotify.SessionId, out var servicePilot):
                     var serviceArgs = (MarshalCodec.Decode(serviceNotify.Args) as PyTuple)?.Items ?? [];
-                    TrackFailedLock(serviceNotify, serviceArgs);
+                    TrackFailedLock(servicePilot, serviceNotify, serviceArgs);
                     servicePilot.Session.SendServiceNotification(serviceNotify.Service, serviceNotify.Method, serviceArgs);
                     break;
                 case SimAccepted accepted when accepted.Command is not (SimCommands.ControlStructure or SimCommands.DockingReady or SimCommands.ConfirmTether or SimCommands.ReuseConcord)
@@ -1642,7 +1606,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     Interlocked.Increment(ref victim.LinkInterruptions);
                     EndTetherPilot(victim);
                     ForgetLockedTarget(destroyed.ShipId);
-                    _lockedTargets.TryRemove(destroyed.SessionId, out _);
+                    victim.TargetLocks.Clear();
                     if (victim.AirParticipant)
                         Background(() => AirLossAsync(victim, destroyed));
                     else if (victim.SimulationScene.InstanceId > 0 && victim.AbyssalContentId is not null)
@@ -1841,7 +1805,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         }
     }
 
-    private void Forward(ClientSession session, SimNotify notify, PyTuple? tuple, bool trackTarget = false)
+    private void Forward(ClientSession session, SimNotify notify, PyTuple? tuple, Pilot? source = null)
     {
         var args = tuple?.Items ?? [];
         if (notify.Name == "OnDroneStateChange")
@@ -1856,11 +1820,25 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             session.SendNotification(notify.Name, notify.IdType, AddressGuidanceChargeChanges(changes, keys));
             return;
         }
+        if (source is not null && notify.Name == "OnMultiEvent" && args is [PyList events])
+        {
+            foreach (var entry in events.Items)
+            {
+                if (entry is not PyTuple { Items: [PyTuple { Items: [var name, var keep] }, _] }
+                    || JsSemantics.StringValue(name) != "OnTargetClear"
+                    || PyValue.PythonSetItems(keep) is not { } allowed)
+                    continue;
+
+                foreach (var target in source.TargetLocks.Keys)
+                    if (!allowed.Items.Any(item => TryTargetId(item, out var id) && id == target))
+                        source.TargetLocks.TryRemove(target, out _);
+            }
+        }
         if (notify.Name == "OnTarget" && tuple is { Items.Count: > 0 })
         {
             var action = JsSemantics.StringValue(args[0]);
-            if (trackTarget)
-                TrackTargetingNotification(notify, tuple, action);
+            if (source is not null)
+                TrackTargetingNotification(source, tuple, action);
             var reason = args.Count > 2 ? JsSemantics.StringValue(args[2]) : null;
             // TQ sends only the exploding locker's "otherlost" event as a plain
             // notification. The other target events are Dogma events batched
@@ -1878,7 +1856,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             session.SendNotification(notify.Name, notify.IdType, [ClientDamageMessage(damage)]);
             return;
         }
-        if (trackTarget && BeforeShipsVisible is { } prime)
+        if (source is not null && BeforeShipsVisible is { } prime)
             PrimeVisibleShips(session, notify.Name, args, prime);
         session.SendNotification(notify.Name, notify.IdType, [.. args]);
         if (!IsStructureObserver(session) && (notify.Name == "SetState" || notify.Name == "DoDestinyUpdate" && args.Any(HasBallparkState))) ReplayTetherFx(session);
@@ -2034,6 +2012,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         {
             Volatile.Read(ref pilot.ConduitArrival)?.Receipt.TrySetResult(null);
             pilot.EffectCycles.Clear();
+            pilot.TargetLocks.Clear();
         }
         ForgetMutadaptiveSpools();
 
@@ -2044,7 +2023,6 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             if (pilot.AbyssalContentId is not { } contentId) continue;
             _pilots.TryRemove(sessionId, out _);
             _warping.TryRemove(sessionId, out _);
-            _lockedTargets.TryRemove(sessionId, out _);
             EndTetherPilot(pilot);
             pilot.End();
             abyssal.Add((new AbyssalSimulationParticipantLost(pilot.CharacterId, pilot.ShipId,
@@ -2261,7 +2239,6 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             && resident.SimulationScene.InstanceId > 0;
         CancelSafeLogoff(session, reasonCode: null);
         _transitions.EndSessionChange(id);
-        _lockedTargets.TryRemove(id, out _);
         _targeting.TryRemove(id, out _); // not disposed: an order may still be waiting on it
         if (!_pilots.TryGetValue(id, out var currentPilot) || !ReferenceEquals(currentPilot.Session, session))
             return;

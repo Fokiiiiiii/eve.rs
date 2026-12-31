@@ -1944,6 +1944,10 @@ fn message_of(case: &Value) -> Message {
             corporation_id: number("corporationId") as i32,
             alliance_id: number("allianceId") as i32,
             ship_id: wide(case, "shipId"),
+            flight: case.get("velocity").map(|_| eve_space::link::ProbeFlight {
+                velocity: vector_of(case, "velocity"),
+                destination: vector_of(case, "destination"),
+            }),
         })),
         "RemoveProbe" => Message::RemoveProbe { probe_id: wide(case, "probeId") },
         "PlaceStructure" => Message::PlaceStructure(Box::new(eve_space::link::StructurePlacement {

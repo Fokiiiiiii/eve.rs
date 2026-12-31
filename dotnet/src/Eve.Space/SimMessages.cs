@@ -1406,7 +1406,9 @@ public sealed record SimRemoveDeployed(long DeployableId) : SimMessage;
 /// <summary>A scanner probe the host launched, put in space where it was launched (protocol 45). It stays until <see cref="SimRemoveProbe"/>.</summary>
 public sealed record SimPlaceProbe(
     long ProbeId, int SolarSystemId, string Name, int TypeId, int GroupId, IReadOnlyList<double> Position, double Radius, long OwnerId, int CorporationId,
-    int AllianceId, long ShipId) : SimMessage;
+    int AllianceId, long ShipId, SimProbeFlight? Flight = null) : SimMessage;
+
+public sealed record SimProbeFlight(IReadOnlyList<double> Velocity, IReadOnlyList<double> Destination);
 
 /// <summary>The host takes a scanner probe out of space (recalled, or its time is up); a deployable that is not a probe is left alone (protocol 45).</summary>
 public sealed record SimRemoveProbe(long ProbeId) : SimMessage;

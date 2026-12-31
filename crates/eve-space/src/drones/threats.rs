@@ -354,12 +354,9 @@ impl Scene {
             let recovered = logoff_at.is_some_and(|(at, radius)| {
                 let ship = &self.pilots[&session].ship;
                 let p = ship.position;
-                let centres = ((p.x - at.x).powi(2) + (p.y - at.y).powi(2) + (p.z - at.z).powi(2)).sqrt();
-                if fighter {
-                    centres <= FIGHTER_RECOVERY_DISTANCE
-                } else {
-                    centres - radius.max(0.0) - ship.spec.radius.max(0.0) <= SCOOP_DISTANCE
-                }
+                let reach = if fighter { FIGHTER_RECOVERY_DISTANCE } else { SCOOP_DISTANCE };
+                crate::geo::surface_gap([at.x, at.y, at.z], radius, [p.x, p.y, p.z], ship.spec.radius)
+                    .is_some_and(|gap| gap <= reach)
             });
             if self.scoop_pending(session) {
                 continue;

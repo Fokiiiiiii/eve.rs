@@ -1,3 +1,4 @@
+using Eve.Dogma;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services.Space.Scanning;
@@ -119,6 +120,152 @@ public class ScanProbeHostTests
         Assert.Empty(Placed(rig));
     }
 
+    [Theory]
+    [InlineData(8, 0, 8)]
+    [InlineData(8, 3, 5)]
+    [InlineData(2, 3, 2)]
+    [InlineData(8, 8, 0)]
+    public void The_probe_launcher_button_uses_only_loaded_probes_and_free_slots(long loaded, int active, int expected) =>
+        Assert.Equal(expected, SpaceProbes.ProbesToLaunch(loaded, active));
+
+    [Theory]
+    [InlineData(481)]
+    [InlineData(1226)]
+    public void The_probe_launcher_button_runs_one_untargeted_cycle_with_the_fitted_cost_and_duration(int group)
+    {
+        var effect = new EffectDef(101, "useMissiles", EffectDef.Activation, [])
+        {
+            DurationAttributeId = 51,
+            DischargeAttributeId = 6,
+        };
+        var launcher = new TypeDef(ProbeLauncher, group, 7,
+            new Dictionary<int, double> { [51] = 4_500, [6] = 3 }, [effect.Id]);
+        var statics = new DogmaStatic([], [effect],
+            [new TypeDef(587, 1, 6, new Dictionary<int, double>(), []), launcher]);
+        var (snapshot, module) = ModuleRuleTests.FittedModule(statics, 587, ProbeLauncher);
+        var result = ModulePackages.Of(snapshot, statics, module, "useMissiles", 0, 1_000);
+        Assert.Null(result.Reason);
+        var cycle = Assert.IsType<SimEffect>(result.Effect);
+        Assert.Equal(1, cycle.Repeat);
+        Assert.Equal(0, cycle.TargetId);
+        Assert.Equal(4_500, cycle.DurationMs);
+        Assert.Equal(3, cycle.CapacitorNeed);
+        Assert.Null(cycle.Turret);
+    }
+
+    [Fact]
+    public void Survey_ray_uses_the_first_global_surface_in_front_and_within_centre_range()
+    {
+        var origin = new WarpCoordinates(1, 100, 20, 30) { Direction = [2, 0, 0] };
+        SimDirectionalTarget[] bodies =
+        [
+            Thing(1, 7, 14, 90, 20, 30, 1),
+            Thing(2, 7, 14, 120, 26, 30, 5),
+            Thing(3, 7, 14, 201, 20, 30, 90),
+            Thing(4, 1, 587, 110, 20, 30, 2),
+            Thing(5, 7, 14, 150, 20, 30, 1),
+            Thing(6, 7, 14, 160, 20, 30, 20),
+        ];
+        Assert.Equal(6, SpaceProbes.SurveyIntersection(origin, [1, 0, 0], 100, bodies)?.Id);
+        Assert.Null(SpaceProbes.SurveyIntersection(origin, [0, 0, 1], 100, bodies));
+    }
+
+    [PgFact]
+    public async Task A_survey_spends_one_round_and_replays_the_launch_assay_before_removal()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var sde = new Eve.Sde.SdeReader(rig.Source);
+        async Task<int> PublishedType(int group)
+        {
+            var rows = await sde.ReadByFieldAsync("types", "groupID", [group]);
+            return checked((int)rows.Where(row => row.Doc.TryGetProperty("published", out var flag) && flag.GetBoolean())
+                .Min(row => row.Key));
+        }
+        var launcherType = await PublishedType(1226);
+        var chargeType = await PublishedType(492);
+        var character = await rig.NewCharacterAsync();
+        await rig.Statics.EnsureTypesAsync([launcherType, chargeType], CancellationToken.None);
+        var launcher = rig.Statics.Type(launcherType)!;
+        var skills = new[] { 182, 183, 184, 1285, 1289, 1290 }
+            .Select(id => (int)launcher.Attributes.GetValueOrDefault(id)).Where(id => id > 0 && id != ProbeSkill)
+            .Distinct().Select(id => new Eve.Skills.CharacterSkill(id, 5, 0)).ToArray();
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, character.CharacterId, skills);
+            await transaction.CommitAsync();
+        }
+        var (session, _, launchers) = await LaunchersForAsync(rig, character, 1, launcherType, chargeType, 1);
+        var system = (int)session.GetInt("solarsystemid2")!.Value;
+        var probes = rig.Space.Probes!;
+        await probes.RestoreAsync(system);
+        rig.Scheduler.Register("space.probes.sweep", (_, token) => probes.SweepAsync(token));
+        const long moon = 40_000_001;
+        rig.Sim.DirectionalAnswer = [Thing(moon, 7, 14, 10000, 0, 0, 100)];
+        probes.MoonResources = (id, hit) =>
+        {
+            Assert.Equal((system, moon), (id, hit));
+            return new Dictionary<long, double> { [45490] = 0.75, [45491] = 0.25 };
+        };
+        var result = await rig.Space.ActivateAsync(session, launchers[0], "useMissiles", 0, 1000, CancellationToken.None);
+        Assert.Equal(ModuleResult.Done, result);
+        Assert.Equal(0, await LoadedAsync(rig, character, launchers[0]));
+        var ball = Assert.Single(Placed(rig));
+        Assert.Equal(492, ball.GroupId);
+        Assert.Equal(rig.Statics.Type(chargeType)!.Attributes[37], ball.Flight!.Velocity[0]);
+        var tracker = Assert.Single(Events.Of(session), e => e.Name == "OnNewMoonProbe");
+        var row = Assert.Single(await rig.Probes.SurveysAsync(character.CharacterId, system, CancellationToken.None));
+        Assert.Equal(ball.ProbeId, Events.Number(Field(tracker.Args[0], "probeID")));
+        Assert.Equal(row.ExpiresAtMs - rig.Now, Events.Number(Field(tracker.Args[0], "delay")));
+        Assert.Equal(0, await rig.Probes.ActiveCountAsync(character.CharacterId, system));
+        Assert.Empty(await probes.RecoverAsync(session, [ball.ProbeId], CancellationToken.None));
+
+        var restarted = new SpaceProbes(rig.Ships, rig.Statics, rig.Probes, rig.Space, rig.Sim, () => rig.Now);
+        rig.Now = row.ExpiresAtMs - 1;
+        await restarted.ReconnectAsync(session, CancellationToken.None);
+        Assert.Empty(Events.Of(session));
+        await restarted.ReconnectAsync(session, CancellationToken.None, replaySurveys: true);
+        Assert.Equal(["OnNewMoonProbe"], Events.Of(session).Select(e => e.Name));
+        rig.Now++;
+        await rig.Scheduler.RunDueAsync();
+        await restarted.SweepAsync();
+        var notices = Events.Of(session);
+        Assert.Equal(["OnMoonScanComplete", "OnRemoveMoonProbe"], notices.Select(e => e.Name));
+        Assert.Equal(moon, Events.Number(notices[0].Args[0]));
+        Assert.Equal([0.75, 0.25], Assert.IsType<PyDict>(notices[0].Args[1]).Entries.Select(e => Assert.IsType<PyReal>(e.Value).Value));
+        Assert.Equal(ball.ProbeId, Events.Number(notices[1].Args[0]));
+        Assert.Null(await rig.Probes.GetAsync(ball.ProbeId));
+    }
+
+    [PgFact]
+    public async Task Clicking_the_launcher_fills_the_free_probe_slots_only_after_the_simulation_accepts()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        var system = (int)session.GetInt("solarsystemid2")!.Value;
+        await rig.Space.Probes!.RestoreAsync(system, CancellationToken.None);
+        for (var index = 0; index < 3; index++)
+            await rig.Probes.SaveAsync(new ScanProbeRecord(
+                ProbeBase + 1_000 + index, character.CharacterId, system, CoreProbe, CharacterShips.ScanProbeGroup, launcher, character.ShipId,
+                [0, 0, 0], [0, 0, 0], 0, 7, 1, Rig.ClockMs + 3_600_000));
+        Events.Of(session);
+        rig.Sim.ActivateAnswer = new(false, 0, "NOT_ENOUGH_CAPACITOR");
+        var denied = await rig.Space.ActivateAsync(session, launcher, "useMissiles", 0, 1_000, CancellationToken.None);
+        Assert.Equal("NOT_ENOUGH_CAPACITOR", denied?.Reason);
+        Assert.Equal(8, await LoadedAsync(rig, character, launcher));
+        Assert.Empty(Placed(rig));
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnNewProbe");
+
+        rig.Sim.ActivateAnswer = new(true, Py.FileTimeFromUnixMs(rig.Now), null);
+        var started = await rig.Space.ActivateAsync(session, launcher, "useMissiles", 0, 1_000, CancellationToken.None);
+        Assert.Equal(ModuleResult.Done, started);
+        Assert.Equal(1, rig.Sim.Heard.OfType<SimActivate>().Last().Effect.Repeat);
+        Assert.Equal(3, await LoadedAsync(rig, character, launcher));
+        Assert.Equal(5, Placed(rig).Count);
+        Assert.Equal(5, Events.Of(session).Count(e => e.Name == "OnNewProbe"));
+        Assert.Equal(8, (await rig.Probes.CharacterInSystemAsync(character.CharacterId, system)).Count);
+    }
+
     [PgFact]
     public async Task A_launcher_puts_its_probes_in_space_on_a_ring_around_the_ship_and_the_pilot_is_told_each_one()
     {
@@ -140,8 +287,10 @@ public class ScanProbeHostTests
         Assert.Equal(5, await LoadedAsync(rig, character, launcher));
     }
 
-    [PgFact]
-    public async Task A_failed_probe_record_insert_rolls_back_the_charge_and_every_earlier_probe_insert()
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_probe_record_insert_rolls_back_the_charge_and_every_earlier_probe_insert(bool fromButton)
     {
         await using var rig = await Rig.CreateAsync();
         var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
@@ -158,7 +307,17 @@ public class ScanProbeHostTests
             """))
             await command.ExecuteNonQueryAsync();
 
-        await Assert.ThrowsAsync<Npgsql.PostgresException>(() => rig.Space.LaunchAsync(session, launcher, 3, CancellationToken.None));
+        if (fromButton)
+        {
+            await Assert.ThrowsAsync<Npgsql.PostgresException>(() =>
+                rig.Space.ActivateAsync(session, launcher, "useMissiles", 0, 1_000, CancellationToken.None));
+            Assert.Contains(rig.Sim.Heard, message => message is SimSetModuleOffline stop && stop.ModuleId == launcher);
+            Assert.False(rig.Space.IsModuleActive((ulong)session.SessionId, launcher));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<Npgsql.PostgresException>(() => rig.Space.LaunchAsync(session, launcher, 3, CancellationToken.None));
+        }
 
         Assert.Equal(8, await LoadedAsync(rig, character, launcher));
         Assert.Empty(await rig.Probes.CharacterInSystemAsync(character.CharacterId, 30100032));

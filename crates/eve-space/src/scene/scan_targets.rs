@@ -182,6 +182,7 @@ mod tests {
         let (mut scene, own, other) = two_ships();
         scene.place_probe(
             ProbePlacement {
+                flight: None,
                 probe_id: PROBE,
                 solar_system_id: 30_000_142,
                 name: "Core Scanner Probe I".to_string(),

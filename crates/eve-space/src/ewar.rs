@@ -469,9 +469,9 @@ impl Scene {
         at: i64,
     ) -> Vec<Out> {
         let Some(target) = self.session_of(effect.target_id) else { return Vec::new() };
-        let Some(source_ship) = self.pilots.get(&source).map(|pilot| pilot.ship.spec.ship_id) else {
-            return Vec::new();
-        };
+        let Some(source_pilot) = self.pilots.get(&source) else { return Vec::new() };
+        let source_ship = source_pilot.ship.spec.ship_id;
+        let source_type = source_pilot.ship.spec.type_id;
         let Some(chance) = self.pilots.get(&target).map(|pilot| {
             jam_chance(strength, &pilot.ship.spec.sensor_strength, pilot.ship.spec.ecm_resistance, share)
         }) else {
@@ -495,6 +495,21 @@ impl Scene {
         let who =
             || vec![id(source_ship), id(effect.module_id), id(effect.target_id), crate::wire::text(JAMMING)];
         if !crate::npc::is_npc_session(target) {
+            use crate::wire::{dict, filetime, list, tuple, word};
+            use eve_marshal::Value;
+
+            let keep = Value::python_set(allowed.into_iter().map(id).collect());
+            let clear = tuple([word("OnTargetClear"), keep]);
+            let message = tuple([
+                word("OnCombatMessage"),
+                word("OnECMJamDefender"),
+                dict([("type", id(i64::from(source_type))), ("specialObject", id(source_ship))]),
+            ]);
+            out.push(Self::dogma_notify(
+                target,
+                "OnMultiEvent",
+                vec![list([tuple([clear, filetime(at)]), tuple([message, filetime(at)])])],
+            ));
             let mut args = who();
             args.push(crate::wire::filetime(at));
             args.push(crate::wire::int(effect.duration_ms as i64 + 100));

@@ -69,17 +69,16 @@ impl Scene {
     }
 
     /// `OnGodmaShipEffect`: an effect went on (`start` and `active`) or came to an end, or began another cycle.
-    #[allow(clippy::too_many_arguments)] // the arguments are the fields of the tuple the client reads
     pub(super) fn effect_told(
         session: SessionId,
         owner: i64,
         ship: i64,
         run: &Running,
         when: i64,
-        on: bool,
         started: i64,
-        error: Option<Value>,
+        ending: Option<Ending>,
     ) -> Out {
+        let on = ending.is_none();
         let effect = &run.effect;
         let cloak = matches!(effect.action, Some(Action::Cloak { .. }));
         let environment = tuple([
@@ -92,6 +91,23 @@ impl Scene {
             int(i64::from(effect.effect_id)),
             Value::None,
         ]);
+        let module = || tuple([int(4), int(i64::from(effect.module_type))]);
+        let (repeat, error) = match ending {
+            None if !cloak => (int(i64::from(effect.repeat)), Value::None),
+            Some(Ending::NoRounds) => (Value::Bool(true), no_charges(effect.module_type)),
+            Some(Ending::MiningHoldFull) => (
+                int(0),
+                tuple([word("MiningDronesDeactivatedCargoHoldNowFull"), dict([("modulename", module())])]),
+            ),
+            Some(Ending::AsteroidEmpty) => (
+                int(0),
+                tuple([
+                    word("MiningDronesDeactivatedAsteroidEmpty"),
+                    dict([("asteroidname", word("")), ("modulename", module())]),
+                ]),
+            ),
+            _ => (Value::Bool(false), Value::None),
+        };
         Self::ship_effect_told(
             session,
             effect.module_id,
@@ -102,9 +118,8 @@ impl Scene {
             environment,
             started,
             if cloak { int(-1) } else { real(effect.duration_ms) },
-            // An effect that ends for want of rounds says so (and says it repeats).
-            if on && !cloak { int(i64::from(effect.repeat)) } else { Value::Bool(error.is_some()) },
-            error.unwrap_or(Value::None),
+            repeat,
+            error,
         )
     }
 
@@ -357,22 +372,13 @@ impl Scene {
             {
                 return vec![Out::Refused { session, command: CODE, reason: "BAD_MJD" }];
             }
-            if pilot
-                .modules
-                .reactivation
-                .iter()
-                .any(|(module_id, _, until)| *module_id == effect.module_id && *until > now)
-            {
-                return vec![Out::Refused { session, command: CODE, reason: "MJD_COOLDOWN" }];
-            }
         }
-        // a module that waits after it stopped (its reactivation delay, 669) does not start again before the time has passed
-        if !matches!(effect.action, Some(Action::MicroJumpDrive { .. }))
-            && let Some(&(_, stopped, until)) = pilot
-                .modules
-                .reactivation
-                .iter()
-                .find(|(module_id, _, until)| *module_id == effect.module_id && *until > now)
+        // All module reactivation delays use the same client timer, including a jump drive's spool-end delay.
+        if let Some(&(_, stopped, until)) = pilot
+            .modules
+            .reactivation
+            .iter()
+            .find(|(module_id, _, until)| *module_id == effect.module_id && *until > now)
         {
             return vec![Out::ActivationRefused {
                 session,
@@ -824,7 +830,7 @@ impl Scene {
             out.extend(self.changes_told(session, owner, &run.effect, &run.effect.on_changes, now));
             out.extend(fx);
         }
-        out.push(Self::effect_told(session, owner, ship_id, &run, now, true, now, None));
+        out.push(Self::effect_told(session, owner, ship_id, &run, now, now, None));
         let effect = run.effect.clone();
         out.extend(self.npc_combat_activity(session, &effect, run.activation_nonce, true));
         if let Some(pilot) = self.pilots.get_mut(&session) {
@@ -969,9 +975,8 @@ impl Scene {
                 ship.ship_id,
                 run,
                 at,
-                false,
                 run.cycle_start,
-                None,
+                Some(Ending::Done),
             ));
         }
         true
@@ -1359,6 +1364,7 @@ impl Scene {
             }
             return vec![Out::Refused { session, command: CODE, reason: "NO_SHIP_IN_SPACE" }];
         }
+        let fighter = self.is_fighter(session);
         let Some(pilot) = self.pilots.get_mut(&session) else {
             return vec![Out::Refused { session, command: CODE, reason: "NO_SHIP_IN_SPACE" }];
         };
@@ -1376,11 +1382,12 @@ impl Scene {
             return vec![Out::Refused { session, command: CODE, reason: "NOT_ACTIVE" }];
         };
         let run = &pilot.modules.running[index];
-        if matches!(run.effect.action, Some(Action::Cloak { .. }))
+        if fighter
+            || matches!(run.effect.action, Some(Action::Cloak { .. }))
             || run.pending_reload
             || run.pending_work.is_some() && run.effect.command_burst(run.charged_this_cycle).is_none()
         {
-            // A cloak or a parked module has no cycle left to finish.
+            // Manual fighter stops remove the effect now. The Host retains its paid deadline.
             let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
             let run = pilot.modules.running.remove(index);
             let mut out = vec![Out::Accepted { session, command: CODE, at: now }];

@@ -1,5 +1,11 @@
 use super::*;
 
+pub(super) enum LockNotices {
+    Both,
+    LockerOnly,
+    TargetOnly,
+}
+
 impl Scene {
     /// A ship lets go of a locked target: it is told (`lost`), and so is the target when it is a ship (`otherlost`).
     pub(super) fn remove_locked(
@@ -7,7 +13,7 @@ impl Scene {
         session: SessionId,
         target: i64,
         reason: Option<&'static str>,
-        notify_target: bool,
+        notices: LockNotices,
         now: i64,
     ) -> Vec<Out> {
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
@@ -18,9 +24,13 @@ impl Scene {
         }
         let source_id = pilot.ship.spec.ship_id;
         // what shoots at the target stops before the pilot is told the lock is lost
-        let mut out = self.stop_weapons_at(session, &[target], now);
-        out.push(on_target_reason(session, "lost", Some(target), reason));
-        if notify_target
+        let mut out = self.stop_weapons_at(session, &[target], reason == Some("Exploding"), now);
+        if !matches!(notices, LockNotices::TargetOnly) {
+            // Only the ship entering warp receives the WarpingOut reason.
+            let locker_reason = reason.filter(|reason| *reason != "WarpingOut");
+            out.push(on_target_reason(session, "lost", Some(target), locker_reason));
+        }
+        if !matches!(notices, LockNotices::LockerOnly)
             && let Some(other) = self.session_of_ship(target)
             && other != session
         {
@@ -53,7 +63,7 @@ impl Scene {
         let held = pilot.targeting.targets();
         pilot.targeting.locked.clear();
         let source_id = pilot.ship.spec.ship_id;
-        let mut out = self.stop_weapons_at(session, &held, now);
+        let mut out = self.stop_weapons_at(session, &held, false, now);
         out.extend(pending.into_iter().map(|target| fail_lock_notification(session, target)));
         if notify_target {
             for target in &held {
@@ -85,7 +95,9 @@ impl Scene {
             out.push(on_target_reason(session, "lost", Some(target), Some("target")));
         }
         for target in self.locked_by(session).into_iter().filter(|t| !allowed.contains(t)) {
-            out.extend(self.remove_locked(session, target, Some("target"), true, now));
+            // A targeted jam sends one OnTargetClear with the jammers to keep. A burst sends individual losses.
+            let notices = if allowed.is_empty() { LockNotices::Both } else { LockNotices::TargetOnly };
+            out.extend(self.remove_locked(session, target, Some("target"), notices, now));
         }
         out
     }
@@ -104,6 +116,17 @@ impl Scene {
                 out.push(on_target_reason(other, "otherlost", Some(ship_id), reason));
             }
         }
+        out.extend(self.drop_incoming_locks(ship_id, reason, now));
+        out
+    }
+
+    pub(crate) fn drop_incoming_locks(
+        &mut self,
+        ship_id: i64,
+        reason: Option<&'static str>,
+        now: i64,
+    ) -> Vec<Out> {
+        let mut out = Vec::new();
         let sources: Vec<SessionId> = self
             .pilots
             .iter()
@@ -115,7 +138,7 @@ impl Scene {
             .collect();
         for source in sources {
             out.extend(self.cancel_pending(source, ship_id, true));
-            out.extend(self.remove_locked(source, ship_id, reason, false, now));
+            out.extend(self.remove_locked(source, ship_id, reason, LockNotices::LockerOnly, now));
         }
         out
     }

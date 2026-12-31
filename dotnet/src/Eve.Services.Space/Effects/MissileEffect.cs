@@ -13,7 +13,6 @@ namespace Eve.Services.Space.Effects;
 /// explosion radius, velocity and damage reduction that decide how much of the damage a target takes. The cycle and the cost are the launcher's own values; a cycle burns the launcher's
 /// <c>chargeRate</c> rounds. The pilot asks for <c>missileLaunching</c> (or <c>torpedoLaunching</c>), the effect of the charge; what runs is the launcher's own <c>useMissiles</c>, which is what the
 /// client is told. Structure anticapital and multirole launchers use this handler; guided bombs and the festival launcher use their family handlers.
-/// Probe launchers are refused with their own reason (<see cref="RefusedLauncherEffect"/>), listed by <see cref="MissileEffect.RefusedLauncherGroups"/>.
 /// </summary>
 internal sealed class MissileEffect : ShipEffect
 {
@@ -60,15 +59,13 @@ internal sealed class MissileEffect : ShipEffect
     /// <see cref="DefenderEffect"/>), by group.</summary>
     private static readonly IReadOnlyDictionary<int, string[]> DeployableLaunchers = new Dictionary<int, string[]>
     {
+        [Eve.Ships.CharacterShips.SurveyProbeLauncherGroup] = ["probeLaunching"],
+        [Eve.Ships.CharacterShips.ScanProbeLauncherGroup] = ["probeLaunching"],
         [512] = ["defenderMissileLaunching"],
         [589] = ["torpedoLaunching"],
         [862] = ["bombLaunching"],
         [StructureGuidedBombLauncherGroup] = ["bombLaunching"],
     };
-
-    /// <summary>Every firing effect a charge can name (the default effect of the client's request), so a launcher that is refused is refused by name, not as unknown.</summary>
-    private static readonly string[] KnownFiringNames =
-        ["missileLaunching", "torpedoLaunching", "fofMissileLaunching", "bombLaunching", "defenderMissileLaunching", "probeLaunching", "snowBallLaunching", "dotMissileLaunching"];
 
     /// <summary>The attribute of a pilot that scales the damage of every missile (<c>missileDamageMultiplier</c>).</summary>
     private const int MissileDamageMultiplier = 212;
@@ -91,17 +88,6 @@ internal sealed class MissileEffect : ShipEffect
     private const string MissileDeployment = "effects.MissileDeployment";
     private const string TorpedoDeployment = "effects.TorpedoDeployment";
 
-    /// <summary>
-    /// The groups whose launchers carry <c>useMissiles</c> in the static data but are not run yet, each with the reason it is refused (the client shows the module cannot be
-    /// started). Every such group is named here, so no launcher group of the static data is left to an unexplained <c>UNSUPPORTED_EFFECT</c>.
-    /// Structure launcher groups are handled by this class and <see cref="BombEffect"/>; probe launchers still need the probe lifecycle. Breacher pods use their dedicated damage-over-time path.
-    /// </summary>
-    public static readonly IReadOnlyDictionary<int, string> RefusedLauncherGroups = new Dictionary<int, string>
-    {
-        [481] = "PROBE_LAUNCHER_NOT_IMPLEMENTED",
-        [1226] = "PROBE_LAUNCHER_NOT_IMPLEMENTED",
-    };
-
     /// <summary>The launchers that put a deployable in space or fire at no target (<see cref="BombEffect"/>, <see cref="InterdictionSphereEffect"/>, <see cref="DefenderEffect"/>).</summary>
     public static IReadOnlySet<int> DeployableLauncherGroups { get; } = DeployableLaunchers.Keys.ToHashSet();
 
@@ -117,13 +103,12 @@ internal sealed class MissileEffect : ShipEffect
 
     /// <summary>
     /// The effect a launcher runs when the pilot asks for the firing effect of its charge: the launcher's own, or null when the module is no launcher or the name is not one of the firing effects.
-    /// A launcher that is refused (<see cref="RefusedLauncherGroups"/>) is a launcher too: it is asked for its own effect and refused there.
     /// </summary>
     public static EffectDef? LauncherEffectFor(TypeDef type, DogmaStatic statics, string requested)
     {
         var group = type.GroupId;
         var names = statics.MissileLauncherGroups.Contains(group) || StructureMissileLauncherGroups.Contains(group) ? ClientNames
-            : OtherLauncherNames.GetValueOrDefault(group) ?? (RefusedLauncherGroups.ContainsKey(group) ? KnownFiringNames : DeployableLaunchers.GetValueOrDefault(group, []));
+            : OtherLauncherNames.GetValueOrDefault(group) ?? DeployableLaunchers.GetValueOrDefault(group, []);
         return names.Any(n => n.Equals(requested, StringComparison.OrdinalIgnoreCase))
             ? type.EffectIds.Select(statics.Effect).FirstOrDefault(e => e is not null && e.Name.Equals(LauncherEffectName, StringComparison.OrdinalIgnoreCase))
             : null;
@@ -218,21 +203,4 @@ internal sealed class MissileEffect : ShipEffect
             || module.Statics.Type(charge.TypeId)?.GroupId is TorpedoGroup or XlTorpedoGroup;
         return torpedo ? TorpedoDeployment : MissileDeployment;
     }
-}
-
-/// <summary>
-/// The handler of a launcher whose group carries <c>useMissiles</c> but is not run (<see cref="MissileEffect.RefusedLauncherGroups"/>): an activation is refused with the
-/// reason of its group, before a target is asked for. It is registered under the same name as <see cref="MissileEffect"/> and serves only the groups that one does not,
-/// so it adds no coverage (a pending handler, see <see cref="PendingModuleEffect"/>).
-/// </summary>
-internal sealed class RefusedLauncherEffect : PendingModuleEffect
-{
-    public RefusedLauncherEffect() : base(MissileEffect.LauncherEffectName)
-    {
-    }
-
-    protected override bool Handles(ModuleEffectContext module) => MissileEffect.RefusedLauncherGroups.ContainsKey(module.Type.GroupId);
-
-    protected override string? Refusal(ModuleEffectContext module) =>
-        MissileEffect.RefusedLauncherGroups.TryGetValue(module.Type.GroupId, out var reason) ? reason : NotImplemented;
 }

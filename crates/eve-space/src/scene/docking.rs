@@ -142,7 +142,13 @@ impl Scene {
         if self.pilots.get(&session).is_some_and(|pilot| !pilot.npc_ewar_due.is_empty()) {
             out.extend(self.stop_all_modules(session, now));
         }
+        if why == Departure::CombatLogoff {
+            out.extend(self.stop_for_combat_logoff(session, now));
+        }
         out.extend(self.end_npc_combat_activities(session));
+        if matches!(why, Departure::Ejected | Departure::Boarded | Departure::Stored) {
+            out.extend(self.clear_locks(session, true, now));
+        }
         let mut pilot = self.pilots.remove(&session)?;
         out.extend(pilot.clear_overheat(session, now));
         self.tournament.departed(
@@ -405,6 +411,8 @@ impl Scene {
 
         let mut out = self.clear_tether_policy(session, now);
         out.extend(self.end_projections(session, now));
+        out.extend(self.stop_all_modules(session, now));
+        out.extend(self.clear_locks(session, true, now));
         if let Some(mut pilot) = self.pilots.remove(&session) {
             out.extend(pilot.clear_overheat(session, now));
             self.tournament_departed(pilot.ship.spec.character_id, pilot.ship.spec.ship_id, now);

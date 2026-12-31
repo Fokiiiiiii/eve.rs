@@ -58,6 +58,9 @@ pub(crate) const COMBAT_ACTIVITY_HEARTBEAT_TICKS: i64 = 30 * TICKS_PER_SECOND;
 
 pub(crate) const TICK: i64 = TICKS_PER_SECOND / 10;
 
+/// The Host settles the hacking attempt, but the simulation owns its targeted cycle (doHacking).
+const DO_HACKING: i32 = 1_738;
+
 /// The dogma effect of a microwarpdrive (`moduleBonusMicrowarpdrive`): what a warp scrambler that blocks one keeps from running.
 pub(crate) const MICROWARPDRIVE: i32 = 6730;
 
@@ -878,6 +881,8 @@ pub(crate) enum Ending {
     NoRounds,
     /// The target was not there at the end of a cycle: the client is told as for `Done`, the host as for a lost target.
     TargetGone,
+    AsteroidEmpty,
+    MiningHoldFull,
     /// The host refused the work cycle that ended the effect's cycle: the client is told as for `Done`.
     WorkRefused,
     /// The fuel of the next cycle was not there (the host refused it): the client is told as for `Done`.
@@ -890,10 +895,10 @@ impl Ending {
     pub(crate) fn wire_reason(self) -> u8 {
         match self {
             Self::Done => 1,
-            Self::TargetLost | Self::TargetGone => 2,
+            Self::TargetLost | Self::TargetGone | Self::AsteroidEmpty => 2,
             Self::Forced => 3,
             Self::NoRounds => 4,
-            Self::WorkRefused => 5,
+            Self::WorkRefused | Self::MiningHoldFull => 5,
             Self::NoFuel => 6,
         }
     }

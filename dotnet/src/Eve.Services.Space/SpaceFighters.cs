@@ -30,7 +30,6 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     private const string NoShipText = "Your ship could not be found.";
     private const string NotInSpaceText = "That fighter is not in space.";
     private const string EmptyTubeText = "That launch tube is empty.";
-    private const string StillOutText = "That launch tube's squadron is still in space.";
     private const string NoSimulationText = "The space simulation is not running, so fighter squadrons cannot go out.";
     private const string NoSolarSystemText = "Your ship is not in space.";
 
@@ -229,17 +228,13 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         var (session, characterId, shipId) = Pilot(call);
         await FighterOwnerAsync(session, characterId, call.Cancellation);
         var tubeFlag = (int)WireRead.IntegerOrZero(call.Arg(1));
-        if (_launched.Values.Any(l => l.ShipId == shipId && l.TubeFlag == tubeFlag))
-        {
-            throw MachoErrors.ThrowUserError(StillOutText);
-        }
         var move = await _ships.LoadFighterToTubeAsync(characterId, shipId, WireRead.IntegerOrZero(call.Arg(0)), tubeFlag, call.Cancellation, _structureHostOf?.Invoke(session));
         if (move.Refusal == FighterMoveRefusal.TubeOccupied)
             throw MachoErrors.ThrowUserError("FighterTubeIsBusy", ("tubeNumber", new PyInt(FighterTubes.Ordinal(tubeFlag))));
-        if (!move.Accepted)
-        {
+        if (move.Refusal == FighterMoveRefusal.ClassSlotsFull)
             throw MachoErrors.ThrowUserError(MessageOf(move));
-        }
+        if (!move.Accepted)
+            return PyBool.False;
         var squadron = move.Change!.After;
         if (move.Remainder is { } remainder)
             ShipNotifications.SendItemChange(session, remainder, RowOf);
@@ -255,9 +250,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         var tubeFlag = (int)WireRead.IntegerOrZero(call.Arg(0));
         var move = await _ships.UnloadTubeToBayAsync(characterId, shipId, tubeFlag, call.Cancellation, _structureHostOf?.Invoke(session));
         if (!move.Accepted)
-        {
-            throw MachoErrors.ThrowUserError(MessageOf(move));
-        }
+            return PyBool.False;
         ShipNotifications.SendItemChange(session, move.Change!, RowOf);
         lock (_refuelGate)
         {
@@ -266,7 +259,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             session.SendNotification("OnFighterTubeContentEmpty", "clientID", new PyInt(tubeFlag));
             NotifyTubeState(session, tubeFlag, "EMPTY");
         }
-        return PyNone.Instance;
+        return PyBool.True;
     }
 
     /// <summary>Each tube's squadron goes out of its tube into space: the answer names the tubes that did not launch, each with its reason.</summary>
@@ -412,7 +405,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         }
         if (SecurityRefusal(ability, squadron) is { } securityRefusal)
         {
-            return Describe(securityRefusal);
+            return securityRefusal;
         }
         // the bomb a LaunchBomb launches is the squadron type's own (its SDE attribute 2324); the blast reads its numbers
         var bombTypeId = (int)type.Attributes.GetValueOrDefault(FighterAbilityEffects.LaunchBombTypeAttribute, 0);
@@ -424,13 +417,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         var state = _slots.GetOrAdd((fighterId, slot), _ => new AbilitySlot());
         var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         if (state.Begin(now, entry.Charges) is { } refused)
-        {
-            if (refused != "ALREADY_ACTIVE")
-                return Describe(refused);
-            // it does what was asked already: the client, which waits for the notice, is told so again
-            QueueAbilityStarted(session, squadron, slot, state);
-            return null;
-        }
+            return Describe(refused);
         var members = _sizes.GetValueOrDefault(fighterId, 1);
         var effectiveType = FighterTypeOf(snapshot, fighterId, type);
         var (effect, reason) = FighterAbilityEffects.Build(FighterAbilityEffects.EffectNameOf(ability.EffectFamily), effectiveType, _statics,
@@ -503,14 +490,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             return NotInSpaceText;
         }
         if (!_slots.TryGetValue((fighterId, slot), out var state) || !state.IsActive)
-        {
-            session.AfterResponse(() =>
-            {
-                if (_launched.GetValueOrDefault(fighterId) == squadron && _slots.GetValueOrDefault((fighterId, slot))?.IsActive != true)
-                    NotifyAbilityStopped(squadron, slot);
-            });
-            return null;
-        }
+            return "That fighter ability is not currently active.";
         CommandReply reply;
         try
         {
@@ -521,18 +501,29 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             _log?.Invoke($"fighters: {error.Message}");
             return NoSimulationText;
         }
-        // an accepted stop ends with the cycle, and the pilot is told then (OnAbilityEnded); one the simulation does not run is over already
         if (!reply.Accepted)
-            OnAbilityEnded(squadronSession, fighterId, slot);
+            return "That fighter ability is not currently active.";
+        var saved = state.Interrupt(_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), session, () =>
+        {
+            if (_launched.GetValueOrDefault(fighterId) == squadron && _slots.GetValueOrDefault((fighterId, slot)) == state)
+                NotifyAbilityStopped(squadron, slot);
+        });
+        await _ships.SetSquadronSlotAsync(squadron.OwnerId, fighterId, slot, saved).ConfigureAwait(false);
         return null;
     }
 
-    /// <summary>Whatever a squadron's ability ends at the simulation (its cycles are done, it was stopped, or its target was lost): the slot is free again.</summary>
     private void OnAbilityEnded(ulong sessionId, long fighterId, int slot)
     {
-        if (_launched.TryGetValue(fighterId, out var squadron) && squadron.SquadronSession == sessionId
-            && _slots.TryGetValue((fighterId, slot), out var state))
-            state.Stop(() => NotifyAbilityStopped(squadron, slot));
+        if (!_launched.TryGetValue(fighterId, out var squadron) || squadron.SquadronSession != sessionId
+            || !_slots.TryGetValue((fighterId, slot), out var state))
+            return;
+        // A manual stop owns the reply and the paid deadline even when the end arrives first.
+        _ = WithFighterGateAsync(fighterId, () =>
+        {
+            if (_launched.GetValueOrDefault(fighterId) == squadron && _slots.GetValueOrDefault((fighterId, slot)) == state)
+                state.Stop(() => NotifyAbilityStopped(squadron, slot));
+            return Task.FromResult(true);
+        }, CancellationToken.None);
     }
 
     private void QueueAbilityStarted(ClientSession session, Launched squadron, int slot, AbilitySlot state)
@@ -555,15 +546,14 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     /// <summary>The reason an ability's refusal code is said to the pilot.</summary>
     private static string Describe(string reason) => reason switch
     {
+        "ALREADY_ACTIVE" => "That fighter ability is already active.",
+        "FINISHING_CYCLE" => "That fighter ability is still finishing its cycle.",
         FighterAbilityEffects.PointRequired => "That fighter ability requires a target point.",
         FighterAbilityEffects.NoBomb => "That fighter has no bomb to launch.",
-        ModuleRestrictions.CantInHighSecSpace => "That ability cannot be used in high security space.",
-        ModuleRestrictions.CantInEmpireSpace => "That ability cannot be used in low security space.",
         "NO_COOLDOWN" => "That ability has no cooldown to jump on.",
         "TARGET_REQUIRED" => "That ability needs a target.",
-        "MJD_COOLDOWN" => "That ability is still cooling down.",
         "NO_CHARGES" => "That ability has no charges left.",
-        "COOLING_DOWN" => "That ability is still cooling down.",
+        "COOLING_DOWN" or "MODULE_REACTIVATING" or "MJD_COOLDOWN" => "That ability is still cooling down.",
         "TARGET_NOT_FOUND" => "That target is no longer there.",
         "TARGET_NOT_LOCKED" => "That ability needs a locked target.",
         "TARGET_OUT_OF_RANGE" => "That target is out of the fighters' range.",
@@ -586,6 +576,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         private double _duration;
         private long _cooldownUntil;
         private long _cooldownStart;
+        private long _reactivateNotBefore;
         private int? _charges;
         private long _nextChargeMs;
         private long _rearmMs;
@@ -598,6 +589,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
 
         /// <summary>The charges left, or null for a slot without charges.</summary>
         public int? ChargesLeftValue { get { lock (_lock) { return _charges; } } }
+
+        public bool IsScheduled(long deadline)
+        {
+            lock (_lock) return _scheduledMs == deadline;
+        }
 
         public long ScheduleDeadline()
         {
@@ -629,11 +625,13 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             var restored = 1 + (now - _nextChargeMs) / _rearmMs;
             _charges = (int)Math.Min(magazine.ChargeCount, _charges.Value + restored);
             _nextChargeMs = _charges == magazine.ChargeCount ? 0 : _nextChargeMs + restored * _rearmMs;
+            _cooldownUntil = _nextChargeMs;
+            _cooldownStart = _nextChargeMs > 0 ? _nextChargeMs - _rearmMs : 0;
         }
 
         /// <summary>A slot resumed from what its item kept: its charges, and a cooldown that may still run.</summary>
-        public static AbilitySlot Resumed(int? charges, long cooldownUntilMs, long nextChargeMs) =>
-            new() { _charges = charges, _cooldownUntil = cooldownUntilMs, _nextChargeMs = nextChargeMs };
+        public static AbilitySlot Resumed(int? charges, long cooldownUntilMs, long nextChargeMs, long reactivateNotBefore = 0) =>
+            new() { _charges = charges, _cooldownUntil = cooldownUntilMs, _nextChargeMs = nextChargeMs, _reactivateNotBefore = reactivateNotBefore };
 
         /// <summary>Checks the slot may start now, and holds it (returns the refusal when it may not).</summary>
         public string? Begin(long now, FighterCharges? charges)
@@ -644,7 +642,9 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
                 {
                     return "ALREADY_ACTIVE";
                 }
-                if (now < _cooldownUntil)
+                if (now < _reactivateNotBefore)
+                    return "FINISHING_CYCLE";
+                if (charges is null && now < _cooldownUntil)
                 {
                     return "COOLING_DOWN";
                 }
@@ -663,23 +663,22 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             }
         }
 
-        /// <summary>The simulation took the start: the slot runs for its duration, its cooldown begins and a charge is spent.</summary>
+        /// <summary>The paid cycle precedes the cooldown or the start of charge recovery.</summary>
         public void Started(long now, double durationMs, double? cooldownSeconds)
         {
             lock (_lock)
             {
                 _activeSince = now;
                 _duration = durationMs;
+                var cycleEnd = now + (long)Math.Ceiling(durationMs);
                 if (_charges is { } left)
                 {
                     _charges = left - 1;
-                    if (_nextChargeMs == 0 && _rearmMs > 0) _nextChargeMs = now + (long)Math.Ceiling(durationMs) + _rearmMs;
+                    _nextChargeMs = _rearmMs > 0 ? cycleEnd + _rearmMs : 0;
                 }
-                if (cooldownSeconds is > 0)
-                {
-                    _cooldownStart = now;
-                    _cooldownUntil = now + (long)Math.Round(cooldownSeconds.Value * 1000);
-                }
+                var delay = _charges is null ? (long)Math.Round((cooldownSeconds ?? 0) * 1000) : _rearmMs;
+                _cooldownStart = delay > 0 ? cycleEnd : 0;
+                _cooldownUntil = delay > 0 ? cycleEnd + delay : 0;
             }
         }
 
@@ -703,11 +702,34 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
                 lock (_lock)
                 {
                     if (activation != _activation) return;
-                    if (_active || !_announced) started();
+                    if (_announced) return;
+                    started();
                     _announced = true;
                     if (!_active) stopped();
                 }
             });
+        }
+
+        public FighterSlotState Interrupt(long now, ClientSession session, Action stopped)
+        {
+            lock (_lock)
+            {
+                var elapsed = Math.Max(0, now - _activeSince);
+                var cycle = Math.Floor(elapsed / _duration) + 1;
+                _reactivateNotBefore = _activeSince + (long)Math.Ceiling(cycle * _duration);
+                if (_charges is null && _cooldownUntil > _cooldownStart)
+                {
+                    _cooldownUntil = now + (_cooldownUntil - _cooldownStart);
+                    _cooldownStart = now;
+                }
+                var generation = _activation;
+                Stop(() => session.AfterResponse(() =>
+                {
+                    lock (_lock)
+                        if (generation == _activation) stopped();
+                }));
+                return new FighterSlotState(_charges, _cooldownUntil, _nextChargeMs, _reactivateNotBefore);
+            }
         }
 
         public void Stop(Action? stopped = null)
@@ -742,39 +764,30 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             ? await _ships.FightersInSpaceByIdAsync(ownerId, shipId, system, ids, call.Cancellation) : [];
         var inSpace = ids.Where(local.Contains).ToArray();
         if (inSpace.Length == 0)
-        {
-            throw MachoErrors.ThrowUserError("None of the selected fighters is in space.");
-        }
+            return PyNone.Instance;
         var command = Eve.Macho.JsSemantics.StringValue(call.Arg(1)) ?? "";
         if (command == "GOTO_POINT")
         {
             return await GotoPointAsync(session, inSpace, call.Arg(2), call.Cancellation);
         }
+        if (command is not ("STOP" or "ORBIT" or "FOLLOW"))
+            return PyNone.Instance;
         var (code, target, range) = command switch
         {
             "STOP" => (SimFighterOrders.Stop, 0L, 0.0),
             "ORBIT" => (SimFighterOrders.Orbit, WireRead.IntegerOrZero(call.Arg(2)), NumberOf(call.Arg(3), DefaultOrbitMeters)),
-            "FOLLOW" => (SimFighterOrders.Follow, WireRead.IntegerOrZero(call.Arg(2)), NumberOf(call.Arg(3), DefaultOrbitMeters)),
-            _ => throw MachoErrors.ThrowUserError($"{command} is not a movement order for fighters."),
+            _ => (SimFighterOrders.Follow, WireRead.IntegerOrZero(call.Arg(2)), NumberOf(call.Arg(3), 0)),
         };
         var reply = await OrderAsync(session, code, target, range, inSpace, call.Cancellation);
         CheckMovementReply(session, inSpace, reply);
         return PyNone.Instance;
     }
 
-    /// <summary>The squadrons fly to the point the pilot names (GOTO_POINT, the reference's `issueFighterGotoPoint`); each the simulation refuses is refused with its reason.</summary>
+    /// <summary>Send the selected squadrons to a point and cancel recall for those that moved.</summary>
     private async Task<PyValue> GotoPointAsync(ClientSession session, IReadOnlyList<long> fighters, PyValue pointValue, CancellationToken cancellationToken)
     {
-        if (PointOf(pointValue) is not { } point)
-        {
-            throw MachoErrors.ThrowUserError("A fighter flies to a point of three coordinates.");
-        }
-        if (!point.All(double.IsFinite))
+        if (_sim is null || PointOf(pointValue) is not { } point || !point.All(double.IsFinite))
             return PyNone.Instance;
-        if (_sim is null)
-        {
-            throw MachoErrors.ThrowUserError(NoSimulationText);
-        }
         CommandReply? reply;
         try
         {
@@ -783,7 +796,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"fighters: {error.Message}");
-            throw MachoErrors.ThrowUserError(NoSimulationText);
+            return PyNone.Instance;
         }
         CheckMovementReply(session, fighters, reply);
         return PyNone.Instance;
@@ -791,16 +804,12 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
 
     private void CheckMovementReply(ClientSession session, IReadOnlyList<long> fighters, CommandReply? reply)
     {
-        string? refusal = null;
         foreach (var id in fighters)
         {
-            var reason = ReasonOf(reply, id) ?? NoSimulationText;
-            if (reason.Length > 0)
-                refusal ??= reason;
-            else if (_recalling.TryRemove(id, out var recalled) && _launched.GetValueOrDefault(id) == recalled)
+            if (ReasonOf(reply, id) == "" && _recalling.TryRemove(id, out var recalled)
+                && _launched.GetValueOrDefault(id) == recalled)
                 NotifyTubeState(session, recalled.TubeFlag, "INSPACE");
         }
-        if (refusal is not null) throw MachoErrors.ThrowUserError(refusal);
     }
 
     /// <summary>
@@ -822,15 +831,10 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     {
         var id = WireRead.IntegerOrZero(call.Arg(0));
         if (await SquadronInSpaceAsync(session, ownerId, id, call.Cancellation) is null)
-        {
-            throw MachoErrors.ThrowUserError(NotInSpaceText);
-        }
+            return PyBool.False;
         var reply = await OrderAsync(session, SimFighterOrders.Abandon, 0, 0, [id], call.Cancellation);
-        var reason = ReasonOf(reply, id) ?? NoSimulationText;
-        if (reason.Length > 0)
-        {
-            throw MachoErrors.ThrowUserError(reason);
-        }
+        if (ReasonOf(reply, id) != "")
+            return PyBool.False;
         if (ownerId != characterId)
         {
             await _ships.SetSquadronAbandonedAsync(ownerId, id, shipId);
@@ -856,21 +860,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             return PyBool.False;
         }
         var id = WireRead.IntegerOrZero(call.Arg(0));
-        if (_sim is null)
-        {
-            throw MachoErrors.ThrowUserError(NoSimulationText);
-        }
-        if (!_abandoned.TryGetValue(id, out var squadron))
-        {
-            throw MachoErrors.ThrowUserError(NotInSpaceText);
-        }
-        if (_solarSystemOf(session) is not { } system)
-        {
-            throw MachoErrors.ThrowUserError(NoSolarSystemText);
-        }
-        if (squadron.SolarSystemId != system || (squadron.IsStructure || ownerId != characterId)
-            && (squadron.ShipId != shipId || squadron.OwnerId != ownerId))
-            throw MachoErrors.ThrowUserError(NotInSpaceText);
+        if (_sim is null || !_abandoned.TryGetValue(id, out var squadron)
+            || _solarSystemOf(session) is not { } system || squadron.SolarSystemId != system
+            || (squadron.IsStructure || ownerId != characterId)
+                && (squadron.ShipId != shipId || squadron.OwnerId != ownerId))
+            return PyBool.False;
 
         ScoopSize pending;
         lock (_fighterSizesLock)
@@ -892,15 +886,14 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             var move = await _ships.ScoopFighterAsync(characterId, shipId, id, squadron.OwnerId, system, flag, async () =>
             {
-                var reason = ReasonOf(await OrderAsync(session, SimFighterOrders.Scoop, 0, 0, [id], CancellationToken.None), id);
-                if (reason is null || reason.Length > 0)
-                    throw MachoErrors.ThrowUserError(reason ?? NoSimulationText);
+                var reply = await OrderAsync(session, SimFighterOrders.Scoop, 0, 0, [id], CancellationToken.None);
+                return ReasonOf(reply, id) == "";
             }, call.Cancellation, _structureHostOf?.Invoke(session), RemainingMembers);
             if (!move.Accepted)
             {
-                if (move.Refusal == FighterMoveRefusal.BayFull && flag is CharacterShips.CargoFlag or CharacterShips.FleetHangarFlag)
-                    return PyBool.False;
-                throw MachoErrors.ThrowUserError(MessageOf(move));
+                if (move.Refusal == FighterMoveRefusal.BayFull && flag == CharacterShips.FighterBayFlag)
+                    throw MachoErrors.ThrowUserError("NotEnoughFighterBaySpace");
+                return PyBool.False;
             }
             _abandoned.TryRemove(id, out _);
             var taken = move.Change!.After;
@@ -1158,7 +1151,8 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     {
         foreach (var (slot, stored) in state?.Slots ?? [])
             if (int.TryParse(slot, out var number))
-                _slots[(squadron.FighterId, number)] = AbilitySlot.Resumed(stored.Charges, stored.CooldownUntilMs, stored.NextChargeMs);
+                _slots[(squadron.FighterId, number)] = AbilitySlot.Resumed(stored.Charges, stored.CooldownUntilMs,
+                    stored.NextChargeMs, stored.ReactivateNotBeforeMs);
         var states = SlotStates(squadron);
         foreach (var entry in FighterAbilityCatalogue.Default.SlotsOf(squadron.TypeId))
             if (_slots.TryGetValue((squadron.FighterId, entry.SlotId), out var slot))
@@ -1174,7 +1168,8 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         {
             await WaitForDeadlineAsync(deadline);
             if (_launched.GetValueOrDefault(squadron.FighterId) != squadron ||
-                _slots.GetValueOrDefault((squadron.FighterId, entry.SlotId)) != slot) return;
+                _slots.GetValueOrDefault((squadron.FighterId, entry.SlotId)) != slot ||
+                !slot.IsScheduled(deadline)) return;
             var states = SlotStates(squadron);
             squadron.Pilot.SendNotification("OnFighterAddedToController", "clientID", InventoryWire.Id(squadron.FighterId),
                 new PyInt(squadron.TypeId), new PyInt(squadron.TubeFlag), new PyInt(_sizes.GetValueOrDefault(squadron.FighterId, 1)), states);
@@ -1197,7 +1192,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                     charges.Add(new(key, new PyInt(count)));
                 if (stored.CooldownUntilMs > now)
                 {
-                    var seconds = entry.CooldownSeconds;
+                    var seconds = entry.Charges?.RearmTimeSeconds ?? entry.CooldownSeconds;
                     var start = seconds is > 0 ? stored.CooldownUntilMs - (long)Math.Round(seconds.Value * 1000) : now;
                     cooldowns.Add(new(key, Py.Tuple(FileTimeOf(start), FileTimeOf(stored.CooldownUntilMs))));
                 }
@@ -1505,9 +1500,9 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             {
                 var pilot = squadron.Pilot;
                 NotifyTubeState(pilot, squadron.TubeFlag, "LANDING");
-                ShipNotifications.SendItemChange(pilot, move.Change!, RowOf);
                 if (!squadron.IsStructure || squadron.SquadronSession is not null)
                     NotifyRemoved(squadron);
+                ShipNotifications.SendItemChange(pilot, move.Change!, RowOf);
                 NotifyTubeContent(pilot, squadron.TubeFlag, move.Change!.After);
                 if (duration > 0) NotifyRefuel(pilot, squadron.TubeFlag, window);
                 else NotifyTubeState(pilot, squadron.TubeFlag, "READY");

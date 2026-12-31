@@ -1844,6 +1844,8 @@ private static void WriteStructureDamageCorrelation(
                 w.I32(m.CorporationId);
                 w.I32(m.AllianceId);
                 w.I64(m.ShipId);
+                WriteOptionalVector(w, m.Flight?.Velocity);
+                if (m.Flight is { } flight) WriteVector(w, flight.Destination);
                 break;
             case SimPlaceStructure m:
                 // the frame has twelve resonances (four kinds in each of three layers); a shorter list would cut the frame short

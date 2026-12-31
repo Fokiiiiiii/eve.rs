@@ -22,13 +22,15 @@ public sealed partial class CharacterShips
     /// <summary>The scanner probe launchers (SDE group 481) and the scanner probes they fire (group 479, in the charges category).</summary>
     public const int ScanProbeLauncherGroup = 481;
     public const int ScanProbeGroup = 479;
+    public const int SurveyProbeLauncherGroup = 1226;
+    public const int SurveyProbeGroup = 492;
 
     /// <summary>explosionDelay (attribute 281): a probe lives this many milliseconds; an hour when its type says none (EVE.js <c>DEFAULT_PROBE_EXPIRY_SECONDS</c>).</summary>
     private const int ExplosionDelayAttribute = 281;
     public const long DefaultProbeLifetimeMs = 60 * 60 * 1000;
 
     /// <summary>What a probe launch from a launcher of the ship finds: the checks come in the reference's order and the first to fail is the refusal.</summary>
-    public async Task<ProbeLaunchState> ProbeLaunchStateAsync(long characterId, long shipId, long moduleId, CancellationToken cancellationToken = default)
+    public async Task<ProbeLaunchState> ProbeLaunchStateAsync(long characterId, long shipId, long moduleId, CancellationToken cancellationToken = default, bool survey = false)
     {
         if (await items.GetAsync(moduleId, cancellationToken) is not { } module || module.OwnerId != characterId || module.LocationId != shipId)
         {
@@ -36,7 +38,8 @@ public sealed partial class CharacterShips
         }
         ProbeLaunchState Refused(string reason) => new(reason, moduleId, module.TypeId, 0, 0, 0, 0);
         await statics.EnsureTypesAsync([module.TypeId], cancellationToken);
-        if (statics.Type(module.TypeId)?.GroupId != ScanProbeLauncherGroup)
+        if (statics.Type(module.TypeId) is not { } launcher ||
+            launcher.GroupId != (survey ? SurveyProbeLauncherGroup : ScanProbeLauncherGroup))
         {
             return Refused("INVALID_LAUNCHER");
         }
@@ -51,7 +54,8 @@ public sealed partial class CharacterShips
             return Refused("NO_CHARGES");
         }
         await statics.EnsureTypesAsync([charge.TypeId], cancellationToken);
-        if (statics.Type(charge.TypeId) is not { } type || type.GroupId != ScanProbeGroup)
+        if (statics.Type(charge.TypeId) is not { } type || type.GroupId != (survey ? SurveyProbeGroup : ScanProbeGroup)
+            || survey && AmmoRules.Capacity(statics, launcher, type) <= 0)
         {
             return Refused("INVALID_CHARGE");
         }
@@ -113,7 +117,8 @@ public sealed partial class CharacterShips
     /// </summary>
     public async Task<ProbeLaunchCommit> LaunchProbesAndRecordAsync(
         long characterId, long shipId, int solarSystemId, ProbeLaunchState launchState, int count, int maxActiveProbes, PgProbeStore probeStore,
-        Func<int, IReadOnlyList<long>, IReadOnlyList<ScanProbeRecord>> recordsOf, CancellationToken cancellationToken = default)
+        Func<int, IReadOnlyList<long>, IReadOnlyList<ScanProbeRecord>> recordsOf, CancellationToken cancellationToken = default,
+        Func<NpgsqlConnection, NpgsqlTransaction, ScanProbeRecord, CancellationToken, Task>? scheduleSurvey = null)
     {
         ArgumentNullException.ThrowIfNull(probeStore);
         ArgumentNullException.ThrowIfNull(recordsOf);
@@ -143,8 +148,11 @@ public sealed partial class CharacterShips
             return new ProbeLaunchCommit("NO_CHARGES", []);
         }
 
-        var active = await probeStore.ActiveCountAsync(connection, transaction, characterId, solarSystemId, cancellationToken);
-        if (active + count > maxActiveProbes)
+        var survey = statics.Type(module.TypeId)?.GroupId == SurveyProbeLauncherGroup;
+        if (survey && (count != 1 || scheduleSurvey is null))
+            throw new InvalidOperationException("A survey launch requires one scheduled probe.");
+        var active = survey ? 0 : await probeStore.ActiveCountAsync(connection, transaction, characterId, solarSystemId, cancellationToken);
+        if (!survey && active + count > maxActiveProbes)
         {
             await transaction.RollbackAsync(cancellationToken);
             return new ProbeLaunchCommit("ACTIVE_PROBE_LIMIT", []);
@@ -156,7 +164,8 @@ public sealed partial class CharacterShips
         var records = recordsOf(active, ids);
         if (records.Count != count || records.Select(record => record.ProbeId).Distinct().Count() != count
             || records.Any(record => record.CharacterId != characterId || record.SolarSystemId != solarSystemId || record.ShipId != shipId
-                || record.TypeId != launchState.ProbeTypeId || record.LauncherId != launchState.ModuleId))
+                || record.TypeId != launchState.ProbeTypeId || record.LauncherId != launchState.ModuleId
+                || (record.Survey is not null) != survey))
         {
             throw new InvalidOperationException("The scanner probe launch records do not match their transaction.");
         }
@@ -168,6 +177,8 @@ public sealed partial class CharacterShips
             await items.SetQuantityAsync(connection, transaction, charge.Id, remaining, cancellationToken);
         foreach (var record in records)
             await probeStore.SaveAsync(connection, transaction, record, cancellationToken);
+        if (survey)
+            await scheduleSurvey!(connection, transaction, records[0], cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
         var after = charge with { Quantity = remaining, LocationId = remaining == 0 ? JunkLocation : shipId };

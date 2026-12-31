@@ -1025,8 +1025,7 @@ impl Scene {
         at: i64,
         ending: Ending,
     ) -> Vec<Out> {
-        let (target_lost, out_of_rounds) =
-            (matches!(ending, Ending::TargetLost | Ending::Forced), ending == Ending::NoRounds);
+        let target_lost = matches!(ending, Ending::TargetLost | Ending::Forced);
         // a reactive armor hardener that stops leaves the armor its own resonances, and keeps nothing for a later start
         if matches!(run.effect.action, Some(Action::ResistanceShift { .. }))
             && let Some(pilot) = self.pilots.get_mut(&session)
@@ -1066,8 +1065,7 @@ impl Scene {
                 ])],
             ));
         }
-        let error = out_of_rounds.then(|| no_charges(run.effect.module_type));
-        let off = Self::effect_told(session, owner, ship_id, &run, at, false, run.cycle_start, error);
+        let off = Self::effect_told(session, owner, ship_id, &run, at, run.cycle_start, Some(ending));
         let stamp = self.next_stamp(at);
         let mut actions = match run.effect.off.as_ref() {
             Some(numbers) => self.renumber(session, numbers, at, stamp),
@@ -1200,6 +1198,27 @@ impl Scene {
         out
     }
 
+    /// An ordinary combat logoff retains the hull until its timer expires. Timed effects finish
+    /// their paid cycle, but the old session can no longer answer a parked request.
+    pub(crate) fn stop_for_combat_logoff(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+        let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        pilot.modules.pending_starts.clear();
+        pilot.modules.pending_mining.clear();
+        let mut immediate = Vec::new();
+        for run in &mut pilot.modules.running {
+            if run.waiting_for_host() || matches!(run.effect.action, Some(Action::Cloak { .. })) {
+                immediate.push(run.effect.module_id);
+            } else {
+                run.stopping = true;
+            }
+        }
+        let mut out = Vec::new();
+        for module_id in immediate {
+            out.extend(self.stop_module(session, module_id, now));
+        }
+        out
+    }
+
     /// A stargate jump stops every module the ship runs, as EVE.js `deactivateActiveModulesForSpaceTransition` does (reason `stargate-jump`): what they
     /// held (a reactive armor hardener's profile included) goes with them, and a later start begins again.
     pub(crate) fn stop_all_modules(&mut self, session: SessionId, now: i64) -> Vec<Out> {
@@ -1258,13 +1277,37 @@ impl Scene {
         })
     }
 
-    pub(crate) fn stop_weapons_at(&mut self, session: SessionId, targets: &[i64], now: i64) -> Vec<Out> {
+    pub(crate) fn stop_weapons_at(
+        &mut self,
+        session: SessionId,
+        targets: &[i64],
+        exploding: bool,
+        now: i64,
+    ) -> Vec<Out> {
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
         let (stopped, kept): (Vec<Running>, Vec<Running>) =
             std::mem::take(&mut pilot.modules.running).into_iter().partition(|run| {
-                (run.effect.turret.is_some() || run.effect.remote().is_some())
-                    && targets.contains(&run.effect.target_id)
+                let effect = &run.effect;
+                if !targets.contains(&effect.target_id) {
+                    return false;
+                }
+                if let Some(turret) = &effect.turret {
+                    // A paid cycle survives a mid-cycle explosion. A lethal last shot has already
+                    // spent its charge and must settle before the Host processes the destruction.
+                    let spent_last = turret.charge.is_some_and(|charge| {
+                        !charge.reloads && run.rounds.is_some_and(|rounds| rounds < charge.per_cycle.max(1))
+                    });
+                    return !exploding
+                        || spent_last
+                        || crate::npc::is_npc_session(session)
+                        || run.waiting_for_host();
+                }
+                let action = effect.action.as_ref().and_then(|a| a.with_charges(run.charged_this_cycle));
+                effect.effect_id == DO_HACKING
+                    || effect.remote().is_some()
+                    || matches!(action, Some(Action::Tractor { .. }))
+                    || action.is_some_and(|a| a.is_work() && !a.targets_nothing())
             });
         pilot.modules.running = kept;
         let mut out = Vec::new();

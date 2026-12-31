@@ -1484,6 +1484,42 @@ fn a_denied_docking_decision_releases_the_ship_and_cannot_be_replayed() {
 }
 
 #[test]
+fn docking_stops_running_modules_before_the_ship_leaves_only_when_approved() {
+    use crate::modules::tests::{afterburner, effect_states};
+
+    for allowed in [false, true] {
+        let mut scene = near_the_station();
+        scene.bind(SESSION, NOON);
+        scene.pilots.get_mut(&SESSION).unwrap().ship.spec.scan_resolution = 1.0e12;
+        scene.target_order(SESSION, crate::targeting::Order::Lock(STATION), NOON);
+        assert_eq!(scene.locked_by(SESSION), [STATION]);
+        let effect = afterburner();
+        let module = effect.module_id;
+        let started = scene.activate(SESSION, effect, NOON);
+        assert_eq!(effect_states(&started, SESSION, module), [true]);
+        scene.command(SESSION, Command::Dock { station_id: STATION }, NOON);
+        let now = NOON + seconds(4);
+        let ready = scene.poll(now);
+        assert!(effect_states(&ready, SESSION, module).is_empty());
+        let decision = Command::DockingDecision { station_id: STATION, allowed };
+        let out = scene.command(SESSION, decision, now);
+        if allowed {
+            let dock = out.iter().position(|event| matches!(event, Out::Docked { .. })).unwrap();
+            assert_eq!(effect_states(&out[..dock], SESSION, module), [false]);
+            assert_eq!(out[..dock].iter().filter(|e| matches!(e, Out::ModuleEnded { .. })).count(), 1);
+            assert!(effect_states(&out[dock..], SESSION, module).is_empty());
+            assert!(out[..dock].iter().any(|event| matches!(
+                event,
+                Out::Notify { name: "OnTarget", args, .. } if args.first() == Some(&crate::wire::word("clear"))
+            )));
+        } else {
+            assert!(effect_states(&out, SESSION, module).is_empty());
+            assert_eq!(scene.pilots[&SESSION].modules.running_count(), 1);
+        }
+    }
+}
+
+#[test]
 fn a_ship_that_docks_leaves_the_station_with_no_rack_heat() {
     // EVE.js resets the rack heat when the ship is healed on a dock (resetEntityRackHeat); here the ship is taken off the scene and the one
     // that undocks has none. Nothing of the heat is kept by the host.
@@ -6096,6 +6132,7 @@ fn probe_removal_reaches_pilot_and_structure_observer() {
     let probe_id = 990_000_000_001;
     scene.place_probe(
         crate::link::ProbePlacement {
+            flight: None,
             probe_id,
             solar_system_id: scene.solar_system_id(),
             name: "Core Scanner Probe I".into(),

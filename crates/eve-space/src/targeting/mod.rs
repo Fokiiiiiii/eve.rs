@@ -10,6 +10,8 @@ mod sentry;
 mod settle;
 mod unlock;
 
+use unlock::LockNotices;
+
 pub(crate) use battery::{Battery, BatteryAnswer, BatteryFire, BatteryFireAnswer, BatteryOrder};
 pub(crate) use sentry::{SentryPilot, SentryPolicy};
 
@@ -445,7 +447,7 @@ impl Scene {
             Order::Remove(targets) => {
                 let mut out = Vec::new();
                 for target in targets {
-                    out.extend(self.remove_locked(session, *target, None, true, now));
+                    out.extend(self.remove_locked(session, *target, None, LockNotices::Both, now));
                 }
                 out.extend(Self::answer(session, &order, false, self.locked_by(session)));
                 out

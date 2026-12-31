@@ -867,7 +867,7 @@ fn a_ship_that_warps_lets_go_of_all_it_has_locked_when_the_warp_is_entered_and_c
 }
 
 #[test]
-fn a_ship_that_is_locked_and_warps_is_let_go_of_without_a_reason() {
+fn only_the_warping_target_gets_the_warping_out_reason_for_an_incoming_lock() {
     let (mut scene, t) = crowd(2);
     let (_, t) = locked(&mut scene, t, B, ship_id(A));
     scene.command(A, Command::WarpTo { target_id: PLANET, range: 0.0 }, t);
@@ -879,7 +879,7 @@ fn a_ship_that_is_locked_and_warps_is_let_go_of_without_a_reason() {
         on_target(&later),
         vec![
             (B, words(&["lost", &ship_id(A).to_string()])),
-            (A, words(&["otherlost", &ship_id(B).to_string()])),
+            (A, words(&["otherlost", &ship_id(B).to_string(), "WarpingOut"])),
         ]
     );
 }
@@ -908,6 +908,22 @@ fn a_ship_that_leaves_lets_go_of_what_it_locked_and_the_ship_that_was_locked_is_
     let out = scene.leave(B, Departure::LoggedOff, t).unwrap();
     assert_eq!(on_target(&out), vec![(A, words(&["otherlost", &ship_id(B).to_string()]))]);
     assert_eq!(answer(&scene.target_order(A, Order::Targeters, t)), (false, vec![]));
+}
+
+#[test]
+fn changing_ships_clears_the_old_hulls_locks_for_both_pilots_once() {
+    for why in [Departure::Ejected, Departure::Boarded, Departure::Stored] {
+        let (mut scene, t) = crowd(2);
+        let (_, t) = locked(&mut scene, t, B, ship_id(A));
+        let out = scene.leave(B, why, t).unwrap();
+        assert_eq!(
+            on_target(&out),
+            vec![(A, words(&["otherlost", &ship_id(B).to_string()])), (B, words(&["clear"]))],
+        );
+        assert!(scene.targeters_of(ship_id(A)).is_empty());
+        let (later, _) = poll_until(&mut scene, t, 5.0);
+        assert!(on_target(&later).is_empty());
+    }
 }
 
 #[test]
@@ -1366,8 +1382,28 @@ fn a_site_container_can_be_locked_and_queried_until_it_is_removed() {
     let out = scene.target_order(A, Order::Lock(cyno), now);
     assert_eq!(refusal(&out).reason, "TARGET_NOT_FOUND");
 
-    scene.remove_field(container, now);
-    let (_, now) = poll_until(&mut scene, now, 1.0);
+    let analyzer = crate::modules::Effect {
+        effect_id: 1_738,
+        fx: "effects.TargetScan".into(),
+        target_id: container,
+        repeat: 1,
+        capacitor_need: 0.0,
+        on: None,
+        off: None,
+        on_changes: Vec::new(),
+        off_changes: Vec::new(),
+        ..crate::modules::tests::afterburner()
+    };
+    let module = analyzer.module_id;
+    let started = scene.activate(A, analyzer, now);
+    assert_eq!(crate::modules::tests::effect_states(&started, A, module), [true]);
+    let mut removed = scene.remove_field(container, now);
+    let (updates, now) = poll_until(&mut scene, now, 1.0);
+    removed.extend(updates);
+    let loss =
+        removed.iter().position(|event| matches!(event, Out::Notify { name: "OnTarget", .. })).unwrap();
+    assert_eq!(crate::modules::tests::effect_states(&removed[..loss], A, module), [false]);
+    assert_eq!(removed.iter().filter(|event| matches!(event, Out::ModuleEnded { .. })).count(), 1);
     assert!(scene.locked_by(A).is_empty());
     let out = scene.target_order(A, Order::Lock(container), now);
     assert_eq!(refusal(&out).reason, "TARGET_NOT_FOUND");

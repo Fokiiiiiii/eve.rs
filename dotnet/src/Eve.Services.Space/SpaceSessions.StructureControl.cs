@@ -265,7 +265,7 @@ public sealed partial class SpaceSessions
         session.Set("structureControlOriginalShipId", new PyLong(originalShipId));
         session.Set("structureControlOriginalLocationId", originalLocationId is { } location ? new PyLong(location) : None);
         session.Set("structureControlFromSpace", fromSpace ? new PyInt(1) : new PyInt(0));
-        _lockedTargets.TryRemove((ulong)session.SessionId, out _);
+        if (_pilots.TryGetValue((ulong)session.SessionId, out var controller)) controller.TargetLocks.Clear();
         if (fromSpace)
         {
             if (_pilots.TryGetValue((ulong)session.SessionId, out var pilot)) EndTetherPilot(pilot);

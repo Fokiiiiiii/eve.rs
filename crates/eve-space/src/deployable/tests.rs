@@ -666,14 +666,8 @@ fn a_control_tower_is_in_space_unanchored_until_the_host_anchors_it_and_stops_no
     scene.place_control_tower(tower(system, a, false), t);
     let tower_id = 990_000_000_300;
     let ball_flags = |scene: &Scene, item_id| {
-        let update = release_actions(0, &scene.deployables[&item_id]).unwrap();
-        let [Value::Tuple(action)] = update.as_slice() else { panic!("{update:?}") };
-        let [_, Value::Tuple(call)] = action.as_slice() else { panic!("{action:?}") };
-        let [_, Value::Tuple(args)] = call.as_slice() else { panic!("{call:?}") };
-        let [Value::Tuple(added)] = args.as_slice() else { panic!("{args:?}") };
-        let [Value::Buffer(buffer), _] = added.as_slice() else { panic!("{added:?}") };
         // State header, ID, mode, radius, position, then flags.
-        buffer[5 + 8 + 1 + 4 + 24]
+        released_ball(scene, item_id)[5 + 8 + 1 + 4 + 24]
     };
     let free_flags = eve_destiny::ball::flag::IS_FREE | eve_destiny::ball::flag::IS_INTERACTIVE;
     assert_eq!(ball_flags(&scene, tower_id) & free_flags, free_flags);
@@ -817,11 +811,59 @@ fn a_mobile_warp_disruptor_holds_warps_only_once_anchored_and_is_taken_out_on_re
     assert!(!scene.deployables.contains_key(&placement.deployable_id));
 }
 
+fn released_ball(scene: &Scene, item_id: i64) -> Vec<u8> {
+    let update = release_actions(0, &scene.deployables[&item_id]).unwrap();
+    let [Value::Tuple(action)] = update.as_slice() else { panic!("{update:?}") };
+    let [_, Value::Tuple(call)] = action.as_slice() else { panic!("{action:?}") };
+    let [_, Value::Tuple(args)] = call.as_slice() else { panic!("{call:?}") };
+    let [Value::Tuple(added)] = args.as_slice() else { panic!("{args:?}") };
+    let [Value::Buffer(buffer), _] = added.as_slice() else { panic!("{added:?}") };
+    buffer.to_vec()
+}
+
+#[test]
+fn a_survey_probe_moves_along_its_launch_heading_until_the_host_removes_it() {
+    let (mut scene, t) = same_grid_crowd();
+    let at = scene.pilots[&A].ship.position;
+    let probe = crate::link::ProbePlacement {
+        probe_id: 990_000_000_002,
+        solar_system_id: scene.solar_system_id(),
+        name: "Survey Probe".to_string(),
+        type_id: 18_626,
+        group_id: 492,
+        position: [at.x, at.y, at.z],
+        radius: 1.0,
+        owner_id: 42,
+        corporation_id: 0,
+        alliance_id: 0,
+        ship_id: scene.pilots[&A].ship.spec.ship_id,
+        flight: Some(crate::link::ProbeFlight {
+            velocity: [3.0, 4.0, 0.0],
+            destination: [at.x + 300.0, at.y + 400.0, at.z],
+        }),
+    };
+    let id = probe.probe_id;
+    assert!(!scene.place_probe(probe, t).is_empty());
+    let ball = released_ball(&scene, id);
+    assert_eq!(ball[13], eve_destiny::ball::mode::GOTO);
+    assert_ne!(ball[42] & eve_destiny::ball::flag::IS_FREE, 0);
+    // The client reads vx, vy and vz on OnBallAdded, after the mass and movement headers.
+    let velocity = &ball[72..96];
+    assert_eq!(velocity, [3.0_f64, 4.0, 0.0].map(f64::to_le_bytes).concat());
+    scene.advance_deployables(t + SECOND);
+    scene.advance_deployables(t + 3 * SECOND);
+    let position = scene.deployables[&id].position;
+    assert_eq!([position.x - at.x, position.y - at.y, position.z - at.z], [9.0, 12.0, 0.0]);
+    assert!(!scene.remove_probe(id, t + 3 * SECOND).is_empty());
+    assert!(scene.remove_probe(id, t + 3 * SECOND).is_empty());
+}
+
 #[test]
 fn a_scanner_probe_is_in_space_until_the_host_takes_it_out_and_a_field_is_not_taken_that_way() {
     let (mut scene, t) = same_grid_crowd();
     let a = scene.pilots[&A].ship.position;
     let probe = crate::link::ProbePlacement {
+        flight: None,
         probe_id: 990_000_000_001,
         solar_system_id: scene.solar_system_id(),
         name: "Scanner Probe I".to_string(),

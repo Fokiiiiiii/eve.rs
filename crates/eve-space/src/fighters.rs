@@ -279,8 +279,24 @@ impl Scene {
                         ai.task = Task::Bay;
                         ai.follow = None;
                     }
-                    // an ability that ran on would chase its target again
-                    out.extend(self.stop_all_modules(session, now));
+                    // Recall preserves propulsion, evasive maneuvers and the micro jump spool.
+                    let attacks: Vec<_> = self.pilots[&session]
+                        .modules
+                        .running
+                        .iter()
+                        .map(|run| &run.effect)
+                        .filter(|effect| {
+                            effect.on.is_none()
+                                && !matches!(
+                                    effect.action,
+                                    Some(crate::modules::Action::MicroJumpDrive { .. })
+                                )
+                        })
+                        .map(|effect| effect.module_id)
+                        .collect();
+                    for module in attacks {
+                        out.extend(self.stop_module(session, module, now));
+                    }
                     out.extend(self.approach_controller(session, now));
                 }
                 FighterOrder::Abandon => out.extend(self.abandon(session, now)),

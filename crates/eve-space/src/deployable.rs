@@ -70,8 +70,12 @@ pub enum Role {
     SiteContainer,
     /// The beacon of a site every pilot of the system may warp to (an incursion's sites): the client finds the site by this ball, wherever its ship is.
     SiteBeacon,
-    /// A scanner probe the host launched (protocol 45): a ball in space that does nothing; the host recalls it or its time is up.
+    /// Scanner probes wait for the Host. A survey probe flies along the launch heading until its result.
     ScanProbe,
+    SurveyProbe {
+        flight: crate::link::ProbeFlight,
+        updated_at: i64,
+    },
     /// A mobile warp disruptor the host keeps a record of (protocol 48): a warp-disruption source of `range` metres while it is anchored (`active`). The host
     /// anchors it when its anchoring delay is over and takes it out when its record's time is up.
     MobileWarpSource {
@@ -143,6 +147,7 @@ impl Role {
             Self::WarpSource { .. }
             | Self::Bomb { .. }
             | Self::ScanProbe
+            | Self::SurveyProbe { .. }
             | Self::ForceField { .. }
             | Self::JumpBridge { .. }
             | Self::Beacon => true,
@@ -271,6 +276,7 @@ fn release_actions(stamp: u32, deployable: &Deployable) -> Result<Vec<Value>, ev
         Role::Beacon | Role::SiteContainer => (Kind::Container, LegacyMode::Stop),
         Role::CynoField | Role::FilamentTrace | Role::SiteBeacon => (Kind::Other, LegacyMode::Stop),
         Role::ScanProbe => (Kind::Other, LegacyMode::Stop),
+        Role::SurveyProbe { .. } => (Kind::Other, LegacyMode::Goto),
         Role::MobileWarpSource { .. } => (Kind::WarpDisruptionProbe, LegacyMode::Stop),
         Role::MobileUtility { .. }
         | Role::CynoInhibitor { .. }
@@ -289,7 +295,7 @@ fn release_actions(stamp: u32, deployable: &Deployable) -> Result<Vec<Value>, ev
         Role::ControlTower { active } => Some(!active),
         _ => None,
     };
-    let ball = BallEntity {
+    let mut ball = BallEntity {
         item_id: IdRef::Valid(deployable.id),
         kind,
         legacy_mode: mode,
@@ -307,6 +313,15 @@ fn release_actions(stamp: u32, deployable: &Deployable) -> Result<Vec<Value>, ev
         harmonic: ball_harmonic(&deployable.role),
         ..BallEntity::default()
     };
+    if let Role::SurveyProbe { flight, .. } = deployable.role {
+        let [x, y, z] = flight.velocity;
+        ball.is_free = Some(true);
+        ball.velocity = Vec3::new(x, y, z);
+        ball.max_velocity = x.hypot(y).hypot(z);
+        ball.speed_fraction = 1.0;
+        let [x, y, z] = flight.destination;
+        ball.target_point = Some(Vec3::new(x, y, z));
+    }
     let buffer = payload::add_balls_buffer(stamp, &[ball])?;
     let slim = slim_dict(deployable, category);
     Ok(vec![payload::action(stamp, "AddBalls2", [tuple([buffer, list([slim])])])])
@@ -779,7 +794,10 @@ impl Scene {
                 name: placement.name,
                 radius: placement.radius,
             },
-            role: Role::ScanProbe,
+            role: match placement.flight {
+                Some(flight) => Role::SurveyProbe { flight, updated_at: now },
+                None => Role::ScanProbe,
+            },
             position: Vec3::new(x, y, z),
             ends_at: i64::MAX,
             launcher: 0,
@@ -809,7 +827,10 @@ impl Scene {
 
     /// The host takes a scanner probe out of space: it is removed and those who see it are told it is gone. Only a probe is taken this way.
     pub(crate) fn remove_probe(&mut self, probe_id: i64, at: i64) -> Vec<Out> {
-        if !matches!(self.deployables.get(&probe_id), Some(d) if d.role == Role::ScanProbe) {
+        if !matches!(
+            self.deployables.get(&probe_id).map(|d| &d.role),
+            Some(Role::ScanProbe | Role::SurveyProbe { .. })
+        ) {
             return Vec::new();
         }
         let Some(deployable) = self.deployables.remove(&probe_id) else { return Vec::new() };
@@ -1448,9 +1469,20 @@ impl Scene {
     pub(crate) fn advance_deployables(&mut self, now: i64) -> Vec<Out> {
         let due: Vec<i64> = self
             .deployables
-            .iter()
-            .filter(|(_, deployable)| deployable.ends_at <= now)
-            .map(|(id, _)| *id)
+            .iter_mut()
+            .filter_map(|(id, deployable)| {
+                if let Role::SurveyProbe { flight, updated_at } = &mut deployable.role
+                    && now > *updated_at
+                {
+                    let seconds = (now - *updated_at) as f64 / TICKS_PER_SECOND as f64;
+                    let [vx, vy, vz] = flight.velocity;
+                    deployable.position.x += vx * seconds;
+                    deployable.position.y += vy * seconds;
+                    deployable.position.z += vz * seconds;
+                    *updated_at = now;
+                }
+                (deployable.ends_at <= now).then_some(*id)
+            })
             .collect();
         let mut out = Vec::new();
         for deployable_id in due {

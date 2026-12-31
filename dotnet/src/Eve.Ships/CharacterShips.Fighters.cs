@@ -55,7 +55,7 @@ public sealed record FighterFlightState(long Ship, int Tube, Dictionary<string, 
     public string Write() => JsonSerializer.Serialize(this);
 }
 
-public sealed record FighterSlotState(int? Charges, long CooldownUntilMs, long NextChargeMs = 0);
+public sealed record FighterSlotState(int? Charges, long CooldownUntilMs, long NextChargeMs = 0, long ReactivateNotBeforeMs = 0);
 
 public sealed record FighterHost(long HostId, long OwnerId, int SolarSystemId,
     Func<int, double> Attribute, double BayCapacity, bool IsStructure = false, ShipSnapshot? Snapshot = null, bool CanLaunch = true);
@@ -300,7 +300,7 @@ public sealed partial class CharacterShips
     /// Moves an abandoned squadron to the requested hold or tube after the simulation accepts the scoop.
     /// </summary>
     public async Task<FighterMove> ScoopFighterAsync(long characterId, long shipId, long fighterId, long sourceOwnerId,
-        int solarSystemId, int flag, Func<Task> confirmScoop, CancellationToken cancellationToken = default, FighterHostResolver? resolveHost = null,
+        int solarSystemId, int flag, Func<Task<bool>> confirmScoop, CancellationToken cancellationToken = default, FighterHostResolver? resolveHost = null,
         Func<int?>? remainingMembers = null)
     {
         if (flag is not (CargoFlag or FleetHangarFlag or FighterBayFlag) && !FighterTubes.IsTube(flag))
@@ -358,7 +358,8 @@ public sealed partial class CharacterShips
 
         await items.MoveToOwnerAsync(connection, transaction, fighterId, host.OwnerId, shipId, flag, cancellationToken);
         // Keep ownership and capacity reserved until the scene replies. A refusal rolls the inventory move back.
-        await confirmScoop();
+        if (!await confirmScoop())
+            return new(FighterMoveRefusal.NotInSpace);
         if (!fighter.Singleton && remainingMembers?.Invoke() is int finalSize && finalSize > 0)
             fighter = fighter with { Quantity = Math.Min(fighter.Quantity, finalSize) };
         if (fighter.Quantity != originalQuantity)

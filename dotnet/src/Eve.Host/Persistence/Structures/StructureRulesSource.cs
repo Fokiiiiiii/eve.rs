@@ -84,14 +84,11 @@ public sealed class StructureRulesSource : IStructureRulesSource
             system.DisallowedAnchorGroups.Contains(groupId);
     }
 
-    public StructureRules RulesOf(int typeId, int solarSystemId)
+    internal SecurityBand BandOf(int solarSystemId)
     {
-        if (!_types.Contains(typeId))
-            throw new InvalidOperationException($"structure type {typeId} has no static data");
         if (!_systems.TryGetValue(solarSystemId, out var system))
             throw new InvalidOperationException($"solar system {solarSystemId} has no static data");
-        var size = IsFlex(typeId) ? StructureSize.Flex : StructureRules.SizeOfRigSize(_rigSizes.GetValueOrDefault(typeId));
-        var band = solarSystemId is >= FirstWormholeSystemId and < WormholeSystemIdLimit ? SecurityBand.Wormhole
+        return solarSystemId is >= FirstWormholeSystemId and < WormholeSystemIdLimit ? SecurityBand.Wormhole
             : system.RegionId == PochvenRegionId ? SecurityBand.Pochven
             : Security.ClassFromLevel(system.Security) switch
             {
@@ -99,6 +96,14 @@ public sealed class StructureRulesSource : IStructureRulesSource
                 SecurityClass.LowSec => SecurityBand.LowSec,
                 _ => SecurityBand.HighSec,
             };
+    }
+
+    public StructureRules RulesOf(int typeId, int solarSystemId)
+    {
+        if (!_types.Contains(typeId))
+            throw new InvalidOperationException($"structure type {typeId} has no static data");
+        var size = IsFlex(typeId) ? StructureSize.Flex : StructureRules.SizeOfRigSize(_rigSizes.GetValueOrDefault(typeId));
+        var band = BandOf(solarSystemId);
 
         if (InsurgencyWarzones.All.Any(warzone => warzone.FobTypeId == typeId))
             return StructureRules.Of(StructureSize.Fob, band, canBeAbandoned: false);

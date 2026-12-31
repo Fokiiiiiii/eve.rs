@@ -405,6 +405,12 @@ impl Scene {
         let kept_ballpark = self.is_bound(session) && self.abyssal.is_some() && destination.abyssal.is_some();
         let departing_balls = kept_ballpark.then(|| self.take_departing_abyssal_balls(session));
         told.extend(self.end_projections(session, now));
+        if self.abyssal.is_some() {
+            if destination.abyssal.is_none() {
+                told.extend(self.stop_all_modules(session, now));
+            }
+            told.extend(self.clear_locks(session, true, now));
+        }
         let mut pilot = self.pilots.remove(&session).expect("participant checked above");
         self.tournament_departed(pilot.ship.spec.character_id, pilot.ship.spec.ship_id, now);
         let ship_id = pilot.ship.spec.ship_id;

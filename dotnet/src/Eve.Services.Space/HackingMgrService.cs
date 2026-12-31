@@ -322,7 +322,8 @@ public sealed class HackingMgrService : IService
             }
 
             IReadOnlyList<HackingEvent> events;
-            if (window.MaxRange > 0 && !await site.InReachAsync(session, window.Target.ItemId, window.MaxRange, call.Cancellation))
+            if (window.MaxRange > 0
+                && await site.AnalyzerStartRefusalAsync(session, window.Target, window.MaxRange, call.Cancellation) is not null)
             {
                 events = window.Game.Quit();
             }

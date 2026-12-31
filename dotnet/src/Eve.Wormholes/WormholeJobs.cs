@@ -137,7 +137,9 @@ public sealed class WormholeJobs
         {
             return new TransitResult(TransitOutcome.Refused, 0, WormholeMassState.Collapsed);
         }
-        var result = WormholeLifecycle.Transit(_types[stored.TypeId], stored.MassKg, shipMassKg, stored.MaxStableMassKg);
+        var type = _types[stored.TypeId];
+        stored = WormholeLifecycle.RegenerateMass(stored, type, nowMs);
+        var result = WormholeLifecycle.Transit(type, stored.MassKg, shipMassKg, stored.MaxStableMassKg);
         if (result.Outcome == TransitOutcome.Refused)
         {
             return result;
@@ -163,7 +165,9 @@ public sealed class WormholeJobs
         }
         if (result.Outcome == TransitOutcome.Passed)
         {
-            await _store.UpdateAsync(connection, transaction, stored with { MassKg = result.MassKg }, cancellationToken);
+            var next = stored with { MassKg = result.MassKg };
+            await _store.UpdateAsync(connection, transaction, next, cancellationToken);
+            await ScheduleSizeUpdatesAsync(connection, transaction, next, nowMs, cancellationToken);
             return result;
         }
         await CollapseAsync(connection, transaction, Debit(stored, shipMassKg), stored.Seed, nowMs, cancellationToken, sink);
@@ -203,7 +207,9 @@ public sealed class WormholeJobs
         if (await _store.PolarizedUntilAsync(connection, transaction, characterId, connectionId, nowMs, cancellationToken) is not null)
             return new WormholeJumpAttempt(WormholeJumpRejection.Polarized, null);
 
-        var transit = WormholeLifecycle.Transit(_types[stored.TypeId], stored.MassKg, shipMassKg, stored.MaxStableMassKg);
+        var type = _types[stored.TypeId];
+        stored = WormholeLifecycle.RegenerateMass(stored, type, nowMs);
+        var transit = WormholeLifecycle.Transit(type, stored.MassKg, shipMassKg, stored.MaxStableMassKg);
         if (transit.Outcome == TransitOutcome.Refused)
             return new WormholeJumpAttempt(WormholeJumpRejection.ShipTooMassive, transit);
         if (!await acceptInSimulation(cancellationToken).ConfigureAwait(false))
@@ -222,7 +228,9 @@ public sealed class WormholeJobs
         }
         if (transit.Outcome == TransitOutcome.Passed)
         {
-            await _store.UpdateAsync(connection, transaction, stored with { MassKg = transit.MassKg }, CancellationToken.None);
+            var next = stored with { MassKg = transit.MassKg };
+            await _store.UpdateAsync(connection, transaction, next, CancellationToken.None);
+            await ScheduleSizeUpdatesAsync(connection, transaction, next, nowMs, CancellationToken.None);
         }
         else
         {
@@ -268,6 +276,8 @@ public sealed class WormholeJobs
         var row = await _store.GetAsync(connection, transaction, connectionId, true, token);
         if (row is not { PendingTransits: > 0 })
             throw new InvalidOperationException($"Missing reservation for wormhole {connectionId}.");
+        if (refund > 0)
+            row = WormholeLifecycle.RegenerateMass(row, _types[row.TypeId], now);
         var mass = Math.Min(row.MaxStableMassKg, row.MassKg + refund);
         var reopen = !row.Active && mass > 0 && now < row.ExpiresMs;
         var next = row with
@@ -275,8 +285,12 @@ public sealed class WormholeJobs
             PendingTransits = row.PendingTransits - 1,
             MassKg = row.PendingTransits == 1 ? Math.Max(0, mass) : mass,
             Active = row.Active || reopen,
+            MassUpdatedMs = reopen ? now : row.MassUpdatedMs,
+            MassRegenRemainderKg = mass >= row.MaxStableMassKg ? 0 : row.MassRegenRemainderKg,
         };
         await _store.UpdateAsync(connection, transaction, next, token);
+        if (refund > 0 && next.Active)
+            await ScheduleSizeUpdatesAsync(connection, transaction, next, now, token);
         if (reopen)
         {
             foreach (var job in LifecycleJobs(next).Where(job => job.RunAtMs > now))
@@ -308,6 +322,7 @@ public sealed class WormholeJobs
         await _store.UpdateAsync(connection, transaction, stored with { Active = false }, cancellationToken);
         foreach (var age in new[] { 1, 2, 3 })
             await _scheduler.CancelAsync(connection, transaction, SlimStateKind, SlimStateKey(stored.Id, age), cancellationToken);
+        await ScheduleSizeUpdatesAsync(connection, transaction, stored with { Active = false }, nowMs, cancellationToken);
         await RaiseAsync(new WormholeChange(stored.Id, null, stored), sink, cancellationToken);
         if (stored.PendingTransits == 0)
             await ScheduleReplacementAsync(connection, transaction, stored, seed, nowMs, cancellationToken);
@@ -341,6 +356,39 @@ public sealed class WormholeJobs
             if (dueMs <= stored.CreatedMs)
                 continue;
             yield return new JobSpec(SlimStateKind, dueMs) { Key = SlimStateKey(id, age), Payload = new WormholeSlimStateJob(id) };
+        }
+    }
+
+    internal async Task ScheduleSizeUpdatesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        StoredConnection stored, long nowMs, CancellationToken token)
+    {
+        var type = _types[stored.TypeId];
+        if (type.MassRegenerationKg <= 0)
+            return;
+
+        var current = WormholeLifecycle.RegenerateMass(stored, type, nowMs);
+        foreach (var factor in new[] { 0.5, 1.0 })
+        {
+            var key = factor == 0.5 ? $"{stored.Id}:mass-half" : $"{stored.Id}:mass-full";
+            var targetMass = factor * stored.MaxStableMassKg;
+            var needed = Math.Ceiling(targetMass - current.MassKg) - current.MassRegenRemainderKg;
+            var elapsed = Math.Ceiling(needed / type.MassRegenerationKg * WormholeLifecycle.MassRegenerationPeriodMs);
+            if (current.Active && targetMass > current.MassKg && elapsed < stored.ExpiresMs - nowMs)
+            {
+                var due = nowMs + Math.Max(1L, (long)elapsed);
+                if (WormholeLifecycle.RegenerateMass(current, type, due).MassKg < targetMass)
+                    due++;
+                if (due < stored.ExpiresMs)
+                {
+                    await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(SlimStateKind, due)
+                    {
+                        Key = key,
+                        Payload = new WormholeSlimStateJob(stored.Id),
+                    }, token);
+                    continue;
+                }
+            }
+            await _scheduler.CancelAsync(connection, transaction, SlimStateKind, key, token);
         }
     }
 

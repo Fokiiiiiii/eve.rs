@@ -67,7 +67,8 @@ public sealed class PgEssStore
     private readonly Func<NpgsqlConnection, NpgsqlTransaction, long, long, long, CancellationToken, ValueTask<bool>>? _consumeKey;
     private readonly Func<int, string?>? _quadrantOf;
     private readonly Func<int, CancellationToken, ValueTask<long?>>? _sovereigntyOwnerOf;
-    private readonly Func<long, CancellationToken, ValueTask<long?>>? _corporationOf;
+    private readonly Func<NpgsqlConnection, NpgsqlTransaction, int, long, long, decimal, CancellationToken,
+        Task<(decimal Paid, Action? Announce)>>? _payReserveBonds;
     private readonly double _reserveMaxPayout;
 
     /// <param name="holderOf">
@@ -79,6 +80,7 @@ public sealed class PgEssStore
     /// false when the character has none.
     /// </param>
     /// <param name="quadrantOf">The quadrant of a system, or null when it is in none.</param>
+    /// <param name="payReserveBonds">Writes cargo bonds in the bank transaction and returns their face value and a post-commit inventory announcement.</param>
     /// <param name="reserveMaxPayout">The largest payout of one reserve pulse (<see cref="EssRules.ReserveBankMaxPayout"/> unless a test sets another).</param>
     public PgEssStore(
         NpgsqlDataSource source,
@@ -90,7 +92,8 @@ public sealed class PgEssStore
         Func<int, string?>? quadrantOf = null,
         Func<int, CancellationToken, ValueTask<long?>>? sovereigntyOwnerOf = null,
         double reserveMaxPayout = EssRules.ReserveBankMaxPayout,
-        Func<long, CancellationToken, ValueTask<long?>>? corporationOf = null)
+        Func<NpgsqlConnection, NpgsqlTransaction, int, long, long, decimal, CancellationToken,
+            Task<(decimal Paid, Action? Announce)>>? payReserveBonds = null)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$"))
         {
@@ -104,7 +107,7 @@ public sealed class PgEssStore
         _consumeKey = consumeKey;
         _quadrantOf = quadrantOf;
         _sovereigntyOwnerOf = sovereigntyOwnerOf;
-        _corporationOf = corporationOf;
+        _payReserveBonds = payReserveBonds;
         _reserveMaxPayout = reserveMaxPayout;
     }
 
@@ -494,6 +497,7 @@ public sealed class PgEssStore
         }
         var events = new List<EssEvent>();
         var walletBalances = new Dictionary<WalletAccount, decimal>();
+        var reserveAnnouncements = new List<Action>();
 
         if (state.MainLink is { } link)
         {
@@ -565,38 +569,26 @@ public sealed class PgEssStore
         {
             var pulse = state.PulsesTotal - state.PulsesRemaining + 1;
             var payout = Math.Min(EssRules.Money((decimal)EssRules.ReservePulsePayout(pulse, state.PulsesTotal, _reserveMaxPayout)), state.ReserveValue);
-            var linked = state.ReserveLinked.Order().ToList();
-            if (payout > 0 && linked.Count > 0)
+            var linked = observation.Reserve.Where(link => state.ReserveLinked.Contains(link.CharacterId)).ToArray();
+            if (payout > 0 && linked.Length > 0)
             {
+                var payBonds = _payReserveBonds ?? throw new InvalidOperationException("The ESS reserve bond provider is unavailable.");
                 var cents = decimal.Truncate(payout * 100m);
-                var baseCents = decimal.Floor(cents / linked.Count);
-                var remainder = cents - baseCents * linked.Count;
+                var baseCents = decimal.Floor(cents / linked.Length);
+                var remainder = cents - baseCents * linked.Length;
+                for (var index = 0; index < linked.Length; index++)
                 {
-                    var sharesByCorporation = new Dictionary<long, decimal>();
-                    for (var index = 0; index < linked.Count; index++)
-                    {
-                        var character = linked[index];
-                        var share = (baseCents + (index < remainder ? 1m : 0m)) / 100m;
-                        if (share == 0) continue;
-                        var corporationId = _corporationOf is null
-                            ? throw new InvalidOperationException("ESS reserve payouts require the linked character's corporation")
-                            : await _corporationOf(character, cancellationToken);
-                        if (corporationId is not > 0)
-                            throw new InvalidOperationException($"ESS reserve recipient {character} has no corporation");
-                        sharesByCorporation[corporationId.Value] = sharesByCorporation.GetValueOrDefault(corporationId.Value) + share;
-                        await InsertTheftAsync(connection, transaction, systemId, "reserve", character, share, due, cancellationToken);
-                    }
-                    foreach (var (corporationId, amount) in sharesByCorporation.OrderBy(pair => pair.Key))
-                    {
-                        await _wallet.OpenCorporationDivisionsAsync(connection, transaction, corporationId, cancellationToken);
-                        var account = new WalletAccount(corporationId, 1001);
-                        var settlement = await _wallet.AdjustAsync(connection, transaction, account, amount, 0, EssRules.EssRefType,
-                            "ESS reserve bank payout", due, $"ess:reserve:{systemId}:{state.ReserveOpenedMs}:{pulse}:{corporationId}",
-                            "ess-reserve", cancellationToken);
-                        if (!settlement.Replayed)
-                            walletBalances[account] = settlement.Entries.Single().Balance;
-                    }
-                    state = state with { ReserveValue = state.ReserveValue - payout };
+                    var recipient = linked[index];
+                    var share = (baseCents + (index < remainder ? 1m : 0m)) / 100m;
+                    var shipId = recipient.ShipId ?? recipient.Holder?.ShipId;
+                    if (share == 0 || shipId is not > 0) continue;
+                    var (paid, announce) = await payBonds(connection, transaction, systemId, recipient.CharacterId, shipId.Value, share, cancellationToken);
+                    if (paid < 0 || paid > share)
+                        throw new InvalidOperationException("Invalid ESS reserve bond settlement.");
+                    if (paid == 0) continue;
+                    await InsertTheftAsync(connection, transaction, systemId, "reserve", recipient.CharacterId, paid, due, cancellationToken);
+                    state = state with { ReserveValue = state.ReserveValue - paid };
+                    if (announce is not null) reserveAnnouncements.Add(announce);
                 }
             }
             state = state with
@@ -633,6 +625,8 @@ public sealed class PgEssStore
         await transaction.CommitAsync(cancellationToken);
         foreach (var (account, balance) in walletBalances)
             _wallet.AnnounceCommitted(new(account.OwnerId, account.AccountKey, balance));
+        foreach (var announce in reserveAnnouncements)
+            announce();
         return events;
     }
 

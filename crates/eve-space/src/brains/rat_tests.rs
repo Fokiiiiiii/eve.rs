@@ -896,19 +896,28 @@ fn entity_projection_web_requires_a_lock_and_range_and_ends_when_the_rat_leaves(
 
 #[test]
 fn a_belt_rat_repairs_shield_at_cycle_start_and_armor_at_cycle_end_then_stops_with_combat() {
+    check_belt_rat_self_repairs(6_884, 6_990);
+}
+
+#[test]
+fn a_belt_rat_uses_legacy_self_repairs_on_their_own_layers_and_cycles() {
+    check_belt_rat_self_repairs(2_196, 2_192);
+}
+
+fn check_belt_rat_self_repairs(armor_effect: i32, shield_effect: i32) {
     let mut scene = scene_with_a_player();
     let place = place_near(&mut scene, 8_000.0);
     let mut identity = rat_identity(15_000.0);
     identity.self_repairs.extend([
         NpcSelfRepair {
-            effect_id: 6_884,
+            effect_id: armor_effect,
             amount: 80.0,
             cycle_ms: 1_000.0,
             capacitor_cost: 0.0,
             delay_chance: 0.0,
         },
         NpcSelfRepair {
-            effect_id: 6_990,
+            effect_id: shield_effect,
             amount: 50.0,
             cycle_ms: 1_000.0,
             capacitor_cost: 0.0,
@@ -923,7 +932,7 @@ fn a_belt_rat_repairs_shield_at_cycle_start_and_armor_at_cycle_end_then_stops_wi
     for _ in 0..=12 * 4 {
         scene.poll(now);
         let pilot = &scene.pilots[&rat];
-        let shield_cycle = pilot.modules.running.iter().find(|run| run.effect.effect_id == 6_990);
+        let shield_cycle = pilot.modules.running.iter().find(|run| run.effect.effect_id == shield_effect);
         if let Some(run) = shield_cycle {
             let layers = pilot.ship.health.layers_at(now);
             assert!(layers.shield > damaged.shield, "shield booster did not apply at cycle start");
@@ -949,7 +958,7 @@ fn a_belt_rat_repairs_shield_at_cycle_start_and_armor_at_cycle_end_then_stops_wi
     let stopped_armor = scene.pilots[&rat].ship.health.layers_at(leave_at + 3 * SECOND).armor;
     assert_eq!(stopped_armor, after_cycle.armor, "repair continued after the combat target left");
     assert!(
-        !scene.pilots[&rat].modules.running.iter().any(|run| matches!(run.effect.effect_id, 6_884 | 6_990))
+        !scene.pilots[&rat].modules.running.iter().any(|run| [armor_effect, shield_effect].contains(&run.effect.effect_id))
     );
 
     scene.remove_npc(rat, leave_at + 3 * SECOND).unwrap();

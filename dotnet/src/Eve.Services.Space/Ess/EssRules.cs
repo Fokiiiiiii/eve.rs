@@ -114,6 +114,22 @@ public static class EssRules
         return payout + ReservePayoutPaddingValue;
     }
 
+    /// <summary>Converts as much of one reserve share as possible into whole cargo bonds at their SDE face values.</summary>
+    public static (IReadOnlyList<(int TypeId, long Quantity)> Stacks, decimal Paid) PlanReserveBonds(
+        decimal share, IReadOnlyDictionary<int, decimal> faceValues)
+    {
+        var remaining = share;
+        var stacks = new List<(int TypeId, long Quantity)>();
+        foreach (var (typeId, faceValue) in faceValues.OrderByDescending(bond => bond.Value))
+        {
+            var quantity = (long)decimal.Truncate(remaining / faceValue);
+            if (quantity == 0) continue;
+            stacks.Add((typeId, quantity));
+            remaining -= quantity * faceValue;
+        }
+        return (stacks, share - remaining);
+    }
+
     /// <summary><c>deriveAutopaymentWindowState</c>: long while the bank is empty, short while a thief is at it, medium otherwise.</summary>
     public static int AutopayWindowState(decimal mainValue, bool linked) =>
         mainValue <= 0 ? AutopayStateLong : linked ? AutopayStateShort : AutopayStateMedium;

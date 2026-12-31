@@ -147,12 +147,20 @@ pub struct NpcSelfRepair {
 }
 
 impl NpcSelfRepair {
-    pub fn is_valid(&self) -> bool {
+    pub(crate) fn is_armor(&self) -> bool {
         matches!(
             i64::from(self.effect_id),
-            eve_behaviors::consts::EFFECT_NPC_BEHAVIOR_ARMOR_REPAIRER
-                | eve_behaviors::consts::EFFECT_NPC_BEHAVIOR_SHIELD_BOOSTER
-        ) && self.amount.is_finite()
+            2195..=2197 | eve_behaviors::consts::EFFECT_NPC_BEHAVIOR_ARMOR_REPAIRER
+        )
+    }
+
+    pub fn is_valid(&self) -> bool {
+        (self.is_armor()
+            || matches!(
+                i64::from(self.effect_id),
+                2192..=2194 | eve_behaviors::consts::EFFECT_NPC_BEHAVIOR_SHIELD_BOOSTER
+            ))
+            && self.amount.is_finite()
             && self.amount > 0.0
             && self.cycle_ms.is_finite()
             && self.cycle_ms >= 1.0

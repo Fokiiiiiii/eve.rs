@@ -22,6 +22,7 @@ public sealed class WormholeWorld
     public const double EndOffsetMeters = 50_000.0;
     public const double EndRadiusMeters = 3_000.0;
     public const int WormholeGroupId = 988;
+    private const int K162TypeId = 30831;
     private const ulong FarSalt = 0x9E3779B97F4A7C15UL;
 
     private readonly NpgsqlDataSource _source;
@@ -74,7 +75,7 @@ public sealed class WormholeWorld
 
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema) => WormholeStore.MigrateAsync(source, schema);
 
-    /// <summary>Generates the world from the seed once: every static of every J-space system gets its connection. A world already stored is left as it is.</summary>
+    /// <summary>Generates the world once or restores pending mass updates for an existing world.</summary>
     public async Task EnsureWorldAsync(ulong seed, long nowMs, CancellationToken cancellationToken = default)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
@@ -84,6 +85,16 @@ public sealed class WormholeWorld
             var plans = WormholePlanner.PlanStatics(_jSystems, _classes, _types, seed)
                 .Concat(TheraConnections.Plan(_classes, _types, seed ^ 0x7E4A5A9EUL));
             await Jobs.OpenWorldAsync(connection, transaction, plans, nowMs, cancellationToken);
+        }
+        else
+        {
+            var regeneratingTypes = _types.Values.Where(type => type.MassRegenerationKg > 0).Select(type => type.TypeId).ToArray();
+            if (regeneratingTypes.Length > 0)
+            {
+                var depleted = await Store.DepletedAsync(connection, transaction, regeneratingTypes, nowMs, cancellationToken);
+                foreach (var stored in depleted)
+                    await Jobs.ScheduleSizeUpdatesAsync(connection, transaction, stored, nowMs, cancellationToken);
+            }
         }
         await transaction.CommitAsync(cancellationToken);
     }
@@ -112,9 +123,10 @@ public sealed class WormholeWorld
             return [];
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         var stored = await Store.GetAsync(connection, null, connectionId, forUpdate: false, cancellationToken);
-        if (stored is not { Active: true } || stored.ExpiresMs <= _scheduler.Now)
+        var nowMs = _scheduler.Now;
+        if (stored is not { Active: true } || stored.ExpiresMs <= nowMs)
             return [];
-        return [EndOf(stored, far: false), EndOf(stored, far: true)];
+        return [EndOf(stored, far: false, nowMs), EndOf(stored, far: true, nowMs)];
     }
 
     /// <summary>The end with this body ID while its connection is active, or null (a collapsed or unknown end).</summary>
@@ -132,9 +144,12 @@ public sealed class WormholeWorld
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         var stored = await Store.GetAsync(connection, null, connectionId, forUpdate: false, cancellationToken);
-        return stored is { Active: true } && stored.ExpiresMs > _scheduler.Now
-            ? WormholeLifecycle.Transit(_types[stored.TypeId], stored.MassKg, shipMassKg, stored.MaxStableMassKg)
-            : null;
+        var nowMs = _scheduler.Now;
+        if (stored is not { Active: true } || stored.ExpiresMs <= nowMs)
+            return null;
+        var type = _types[stored.TypeId];
+        var current = WormholeLifecycle.RegenerateMass(stored, type, nowMs);
+        return WormholeLifecycle.Transit(type, current.MassKg, shipMassKg, stored.MaxStableMassKg);
     }
 
     /// <summary>One ship's transit: its mass comes off the wormhole and a collapse is raised to <paramref name="sink"/> (captured) or <see cref="Changed"/>.</summary>
@@ -186,16 +201,19 @@ public sealed class WormholeWorld
     }
 
     /// <summary>The end of a stored connection: the near end (<paramref name="far"/> false) or the far end.</summary>
-    public WormholeEnd EndOf(StoredConnection stored, bool far)
+    public WormholeEnd EndOf(StoredConnection stored, bool far) => EndOf(stored, far, _scheduler.Now);
+
+    private WormholeEnd EndOf(StoredConnection stored, bool far, long nowMs)
     {
         var type = _types[stored.TypeId];
+        var mass = WormholeLifecycle.RegenerateMass(stored, type, nowMs).MassKg;
         var ownSystem = far ? stored.DestinationSystemId : stored.SourceSystemId;
         var farSystem = far ? stored.SourceSystemId : stored.DestinationSystemId;
         return new WormholeEnd(
             BodyId: stored.Id * 2 + (far ? 1 : 0),
             SolarSystemId: ownSystem,
-            Name: "Wormhole " + stored.Code,
-            TypeId: stored.TypeId,
+            Name: far ? "Wormhole K162" : "Wormhole " + stored.Code,
+            TypeId: far ? K162TypeId : stored.TypeId,
             GroupId: WormholeGroupId,
             Position: EndPosition(stored.Seed, far),
             Radius: EndRadiusMeters,
@@ -206,8 +224,8 @@ public sealed class WormholeWorld
             DestinationRadius: EndRadiusMeters,
             MaxJumpMass: type.MaxJumpMassKg,
             NebulaTypeId: _nebulaTypeIds.GetValueOrDefault(farSystem),
-            AgeState: WormholeLifecycle.AgeState(_scheduler.Now, stored.ExpiresMs),
-            Size: WormholeLifecycle.Size(stored.MassKg, stored.MaxStableMassKg),
+            AgeState: WormholeLifecycle.AgeState(nowMs, stored.ExpiresMs),
+            Size: WormholeLifecycle.Size(mass, stored.MaxStableMassKg),
             MaxShipJumpMassCategory: WormholeLifecycle.MaxShipJumpMassCategory(type.MaxJumpMassKg));
     }
 

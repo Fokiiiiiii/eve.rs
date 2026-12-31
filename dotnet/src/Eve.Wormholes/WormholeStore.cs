@@ -6,7 +6,11 @@ namespace Eve.Wormholes;
 
 /// <summary>A stored connection (one row of <c>wormhole_connections</c>).</summary>
 public sealed record StoredConnection(long Id, int SourceSystemId, int DestinationSystemId, int TypeId, string Code, bool IsStatic, double MassKg,
-    double MaxStableMassKg, long CreatedMs, long ExpiresMs, bool Active, ulong Seed, int PendingTransits = 0);
+    double MaxStableMassKg, long CreatedMs, long ExpiresMs, bool Active, ulong Seed, int PendingTransits = 0)
+{
+    public long MassUpdatedMs { get; init; }
+    public double MassRegenRemainderKg { get; init; }
+}
 
 /// <summary>
 /// The wormhole connections in PostgreSQL (schema <c>wormhole</c>, migration 0001). Every method takes the caller's connection and
@@ -17,7 +21,7 @@ public sealed class WormholeStore
     public const string DefaultSchema = "wormhole";
 
     private const string Columns =
-        "connection_id, source_system_id, destination_system_id, type_id, code, is_static, mass_kg, max_stable_mass_kg, created_ms, expires_ms, active, seed, pending_transits";
+        "connection_id, source_system_id, destination_system_id, type_id, code, is_static, mass_kg, max_stable_mass_kg, created_ms, expires_ms, active, seed, pending_transits, mass_updated_ms, mass_regen_remainder_kg";
 
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
@@ -110,6 +114,19 @@ public sealed class WormholeStore
         return rows;
     }
 
+    internal async Task<IReadOnlyList<StoredConnection>> DepletedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        int[] typeIds, long nowMs, CancellationToken cancellationToken)
+    {
+        await using var command = Sql.Command(connection, transaction,
+            Q($"SELECT {Columns} FROM {{schema}}.wormhole_connections WHERE active AND expires_ms > $1 AND type_id = ANY($2) AND mass_kg < max_stable_mass_kg ORDER BY connection_id FOR UPDATE"),
+            nowMs, typeIds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var rows = new List<StoredConnection>();
+        while (await reader.ReadAsync(cancellationToken))
+            rows.Add(Read(reader));
+        return rows;
+    }
+
     /// <summary>Whether any connection is stored (a world is generated once).</summary>
     public async Task<bool> AnyAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken = default) =>
         (bool)(await Sql.ScalarAsync(connection, transaction, Q("SELECT EXISTS (SELECT 1 FROM {schema}.wormhole_connections)"), cancellationToken))!;
@@ -118,8 +135,11 @@ public sealed class WormholeStore
     public async Task UpdateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StoredConnection stored, CancellationToken cancellationToken = default)
     {
         await using var command = Sql.Command(connection, transaction, Q(
-            "UPDATE {schema}.wormhole_connections SET mass_kg = $2, active = $3, pending_transits = $4 WHERE connection_id = $1"),
-            stored.Id, stored.MassKg, stored.Active, stored.PendingTransits);
+            """
+            UPDATE {schema}.wormhole_connections
+            SET mass_kg = $2, active = $3, pending_transits = $4, mass_updated_ms = $5, mass_regen_remainder_kg = $6
+            WHERE connection_id = $1
+            """), stored.Id, stored.MassKg, stored.Active, stored.PendingTransits, stored.MassUpdatedMs, stored.MassRegenRemainderKg);
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
             throw new InvalidOperationException($"wormhole connection {stored.Id} is not stored");
     }
@@ -161,5 +181,9 @@ public sealed class WormholeStore
 
     private static StoredConnection Read(NpgsqlDataReader reader) => new(
         reader.GetInt64(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetString(4), reader.GetBoolean(5), reader.GetDouble(6),
-        reader.GetDouble(7), reader.GetInt64(8), reader.GetInt64(9), reader.GetBoolean(10), unchecked((ulong)reader.GetInt64(11)), reader.GetInt32(12));
+        reader.GetDouble(7), reader.GetInt64(8), reader.GetInt64(9), reader.GetBoolean(10), unchecked((ulong)reader.GetInt64(11)), reader.GetInt32(12))
+    {
+        MassUpdatedMs = reader.GetInt64(13),
+        MassRegenRemainderKg = reader.GetDouble(14),
+    };
 }

@@ -219,19 +219,40 @@ public static class NpcArmament
         {
             var effect = statics.Effect(effectId)
                 ?? throw new InvalidDataException($"NPC hull {hull.TypeId} refers to missing dogma effect {effectId}.");
+            var sizedDelayId = effectId switch
+            {
+                2192 => 1006,
+                2193 => 1007,
+                2194 => 1008,
+                2195 => 1009,
+                2196 => 1010,
+                2197 => 1011,
+                _ => 0,
+            };
+            var legacy = sizedDelayId != 0;
             var name = effect.Name.Trim();
-            var armor = name.Equals(NpcArmorRepairEffect, StringComparison.OrdinalIgnoreCase);
-            var shield = name.Equals(NpcShieldBoosterEffect, StringComparison.OrdinalIgnoreCase);
+            var armor = effectId is >= 2195 and <= 2197 || name.Equals(NpcArmorRepairEffect, StringComparison.OrdinalIgnoreCase);
+            var shield = effectId is >= 2192 and <= 2194 || name.Equals(NpcShieldBoosterEffect, StringComparison.OrdinalIgnoreCase);
             if (!armor && !shield)
                 continue;
 
-            var amountName = armor ? "behaviorArmorRepairerAmount" : "behaviorShieldBoosterAmount";
+            var amountName = (legacy, armor) switch
+            {
+                (true, true) => "entityArmorRepairAmount",
+                (true, false) => "entityShieldBoostAmount",
+                (false, true) => "behaviorArmorRepairerAmount",
+                _ => "behaviorShieldBoosterAmount",
+            };
             var delayName = armor ? "entityArmorRepairDelayChance" : "entityShieldBoostDelayChance";
             var amountId = statics.AttributeId(amountName)
                 ?? throw new InvalidDataException($"SDE attribute {amountName} is missing for NPC effect {effectId}.");
+            var amount = AttributeValue(amountId, amountName);
+            if (legacy && amount <= 0)
+                continue;
+
             var delayId = statics.AttributeId(delayName)
                 ?? throw new InvalidDataException($"SDE attribute {delayName} is missing for NPC effect {effectId}.");
-            if (effect.DurationAttributeId <= 0 || effect.DischargeAttributeId <= 0)
+            if (effect.DurationAttributeId <= 0 || (!legacy && effect.DischargeAttributeId <= 0))
                 throw new InvalidDataException($"SDE effect {effectId} has no duration or discharge attribute.");
 
             double AttributeValue(int attributeId, string attributeName)
@@ -243,10 +264,14 @@ public static class NpcArmament
 
             var repair = new SimNpcSelfRepair(
                 effectId,
-                AttributeValue(amountId, amountName),
+                amount,
                 AttributeValue(effect.DurationAttributeId, "duration"),
-                AttributeValue(effect.DischargeAttributeId, "discharge"),
-                AttributeValue(delayId, delayName));
+                effect.DischargeAttributeId > 0
+                    ? AttributeValue(effect.DischargeAttributeId, "discharge")
+                    : Math.Max(0, Value(hull, CapacitorNeed, 0)),
+                legacy
+                    ? hull.Attributes.GetValueOrDefault(sizedDelayId, hull.Attributes.GetValueOrDefault(delayId))
+                    : AttributeValue(delayId, delayName));
             if (!ValidSelfRepair(repair) || repairs.Any(existing => existing.EffectId == effectId))
                 throw new InvalidDataException($"NPC hull {hull.TypeId} has invalid or duplicate self-repair effect {effectId}.");
             repairs.Add(repair);

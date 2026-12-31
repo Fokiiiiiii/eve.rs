@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 133;
+    public const ushort ProtocolVersion = 135;
     private const int CheckpointBytes = 4 + 8 + 4 * 8 + 3 * 8;
 
     private static SimStructureCheckpoint? ReadCheckpoint(ref Reader r)

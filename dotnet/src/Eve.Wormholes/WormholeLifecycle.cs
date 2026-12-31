@@ -36,6 +36,8 @@ public sealed record WormholeJumpAttempt(WormholeJumpRejection Rejection, Transi
 /// <summary>The lifecycle rules of a connection: its expiry, the mass of a transit, and the seed of its replacement.</summary>
 public static class WormholeLifecycle
 {
+    internal const long MassRegenerationPeriodMs = 86_400_000;
+
     public const int MaxShipMassSmall = 1;
     public const int MaxShipMassMedium = 2;
     public const int MaxShipMassLarge = 3;
@@ -59,6 +61,30 @@ public static class WormholeLifecycle
         return after <= 0
             ? new TransitResult(TransitOutcome.Collapsed, 0, WormholeMassState.Collapsed)
             : new TransitResult(TransitOutcome.Passed, after, WormholeRules.MassStateOf(after, total));
+    }
+
+    internal static StoredConnection RegenerateMass(StoredConnection stored, WormholeType type, long nowMs)
+    {
+        if (!stored.Active || type.MassRegenerationKg <= 0)
+            return stored;
+
+        var lastUpdateMs = stored.MassUpdatedMs == 0 ? stored.CreatedMs : stored.MassUpdatedMs;
+        var updateMs = Math.Min(nowMs, stored.ExpiresMs);
+        if (updateMs < lastUpdateMs)
+            return stored;
+        if (stored.MassKg >= stored.MaxStableMassKg)
+            return stored with { MassUpdatedMs = updateMs, MassRegenRemainderKg = 0 };
+
+        var regenerated = stored.MassRegenRemainderKg
+            + type.MassRegenerationKg * ((updateMs - lastUpdateMs) / (double)MassRegenerationPeriodMs);
+        var wholeKg = Math.Floor(regenerated);
+        var mass = Math.Min(stored.MaxStableMassKg, stored.MassKg + wholeKg);
+        return stored with
+        {
+            MassKg = mass,
+            MassUpdatedMs = updateMs,
+            MassRegenRemainderKg = mass < stored.MaxStableMassKg ? regenerated - wholeKg : 0,
+        };
     }
 
     /// <summary>The client's wormholeAge slim value, derived from the stored expiry time (EveJS resolveWormholeAge).</summary>

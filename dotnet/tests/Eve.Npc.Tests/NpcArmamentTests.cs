@@ -270,6 +270,35 @@ public sealed class NpcArmamentTests
         Assert.Equal(expected, NpcArmament.AggressionRange(Hull([(247, range)]), Statics()));
     }
 
+    [Theory]
+    [InlineData(2192, "entityShieldBoostingSmall", false, 5_000, 10, 1006, 0.10, 0.175)]
+    [InlineData(2193, "entityShieldBoostingMedium", false, 10_000, 600, 1007, 0.0, 0.65)]
+    [InlineData(2196, "entityArmorRepairingMedium", true, 10_000, 300, 1010, 0.65, 0.60)]
+    [InlineData(2197, "entityArmorRepairingLarge", true, 15_000, 1270, 1011, 0.0, 0.25)]
+    public void Legacy_NPC_self_repairs_use_the_effects_cycle_amount_and_sized_delay(int effectId, string effectName,
+        bool armor, double duration, double amount, int sizedDelayId, double sizedDelay, double genericDelay)
+    {
+        var durationId = armor ? 630 : 636;
+        var amountId = armor ? 631 : 637;
+        var genericDelayId = armor ? 638 : 639;
+        var statics = new DogmaStatic([
+            new AttributeDef(durationId, armor ? "entityArmorRepairDuration" : "entityShieldBoostDuration", 0, true, false, 0),
+            new AttributeDef(amountId, armor ? "entityArmorRepairAmount" : "entityShieldBoostAmount", 0, true, false, 0),
+            new AttributeDef(genericDelayId, armor ? "entityArmorRepairDelayChance" : "entityShieldBoostDelayChance", armor ? 0 : 1, true, false, 0),
+        ], [Effect(effectId, effectName, "", EffectDef.Activation) with { DurationAttributeId = durationId }], []);
+
+        var sized = Hull([(durationId, duration), (amountId, amount), (genericDelayId, genericDelay), (sizedDelayId, sizedDelay)], effectId);
+        var fallback = Hull([(durationId, duration), (amountId, amount), (genericDelayId, genericDelay)], effectId);
+        var noChance = Hull([(durationId, duration), (amountId, amount)], effectId);
+        var noAmount = Hull([(durationId, duration)], effectId);
+
+        Assert.Equal(new SimNpcSelfRepair(effectId, amount, duration, 0, sizedDelay),
+            Assert.Single(NpcArmament.SelfRepairsOf(sized, statics)));
+        Assert.Equal(genericDelay, Assert.Single(NpcArmament.SelfRepairsOf(fallback, statics)).DelayChance);
+        Assert.Equal(0, Assert.Single(NpcArmament.SelfRepairsOf(noChance, statics)).DelayChance);
+        Assert.Empty(NpcArmament.SelfRepairsOf(noAmount, statics));
+    }
+
     [PgFact]
     public async Task Native_NPC_self_repairs_are_resolved_from_the_SDE_type_effects_and_attributes()
     {

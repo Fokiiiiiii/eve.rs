@@ -979,6 +979,7 @@ impl Scene {
         laps.mark(PollPhase::Reconcile);
         told.extend(self.expire_wrecks(now));
         told.extend(self.tick_tethers(now));
+        told.extend(self.check_occupied_belts(now));
         laps.mark(PollPhase::WrecksTethers);
         laps.report(|| {
             format!(

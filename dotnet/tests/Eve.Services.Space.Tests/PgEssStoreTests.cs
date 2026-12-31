@@ -1,4 +1,5 @@
 using Eve.Data;
+using Eve.Inventory;
 using Eve.Marshal;
 using Eve.Npc;
 using Eve.Services;
@@ -15,6 +16,10 @@ internal sealed class EssRig : IAsyncDisposable
     private readonly string _walletSchema = $"ew_{Guid.NewGuid():N}"[..20];
     private readonly string _npcSchema = $"en_{Guid.NewGuid():N}"[..20];
     private readonly string _essSchema = $"es_{Guid.NewGuid():N}"[..20];
+    private readonly string _inventorySchema = $"ei_{Guid.NewGuid():N}"[..20];
+
+    private static readonly IReadOnlyDictionary<int, decimal> BondFaceValues =
+        new Dictionary<int, decimal> { [55930] = 100_000m, [55931] = 10_000m, [55932] = 10_000_000m, [55933] = 1_000_000m };
 
     /// <summary>What the simulation says of the pilot in the system (null: not in it, or it may not link); a test sets it.</summary>
     public EssHolder? Holder { get; set; } = new(true, true, 0, 500);
@@ -32,7 +37,8 @@ internal sealed class EssRig : IAsyncDisposable
     /// <summary>What the key removal does inside the bank's transaction (a test writes a marker there, or fails after it).</summary>
     public Func<NpgsqlConnection, NpgsqlTransaction, Task>? KeyEffect { get; set; }
 
-    public const long LinkedCorporation = 900_000_001;
+    public Func<long, Task>? BondGrantEffect { get; set; }
+    public List<long> AnnouncedBonds { get; } = [];
 
     /// <summary>The alliance that holds the sovereignty of the systems (null: none does).</summary>
     public long? SovereigntyOwner { get; set; }
@@ -45,6 +51,7 @@ internal sealed class EssRig : IAsyncDisposable
     {
         Source = source;
         Wallets = new PgWalletStore(source, _walletSchema);
+        Items = new PgItemStore(source, _inventorySchema);
         Transactions = new WalletTransactions(source, _walletSchema);
         Bounties = new PgBountyStore(source, Transactions, _npcSchema, Log.Add);
         Ess = Store();
@@ -55,6 +62,7 @@ internal sealed class EssRig : IAsyncDisposable
     public string EssSchema => _essSchema;
 
     public PgWalletStore Wallets { get; }
+    public PgItemStore Items { get; }
 
     public WalletTransactions Transactions { get; }
 
@@ -86,13 +94,22 @@ internal sealed class EssRig : IAsyncDisposable
             return AsyncSovereigntyOwnerOf is { } asyncOf ? asyncOf(system, token) : ValueTask.FromResult(SovereigntyOwner);
         },
         reserveMaxPayout: reserveMaxPayout,
-        corporationOf: (_, _) => ValueTask.FromResult<long?>(LinkedCorporation));
+        payReserveBonds: async (connection, transaction, _, character, shipId, share, token) =>
+        {
+            var (stacks, paid) = EssRules.PlanReserveBonds(share, BondFaceValues);
+            var received = new List<long>();
+            foreach (var (typeId, quantity) in stacks)
+                received.Add(await Items.CreateAsync(connection, transaction, new NewItem(typeId, character, shipId, ItemFlags.Cargo, quantity), token));
+            if (BondGrantEffect is { } effect) await effect(character);
+            return (paid, () => AnnouncedBonds.AddRange(received));
+        });
 
     public static async Task<EssRig> CreateAsync()
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url!));
         var rig = new EssRig(source);
         await PgWalletStore.MigrateAsync(source, rig._walletSchema);
+        await PgItemStore.MigrateAsync(source, rig._inventorySchema);
         await PgBountyStore.MigrateAsync(source, rig._npcSchema);
         await PgEssStore.MigrateAsync(source, rig._essSchema);
         await using (var create = source.CreateCommand($"CREATE TABLE {rig._essSchema}.key_marks (id bigserial PRIMARY KEY)"))
@@ -120,19 +137,7 @@ internal sealed class EssRig : IAsyncDisposable
     public async Task<decimal> BalanceAsync(long owner) =>
         await Transactions.AccountBalanceAsync(new WalletAccount(owner)) ?? throw new InvalidOperationException($"no wallet for {owner}");
 
-    /// <summary>Sets the reserve balance directly: a bounty's share is the only money that enters a reserve, and a test needs a funded one.</summary>
-    public async Task OpenCorporationAsync(long corporationId)
-    {
-        await using var connection = await Source.OpenConnectionAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
-        await Transactions.OpenCorporationDivisionsAsync(connection, transaction, corporationId);
-        await transaction.CommitAsync();
-    }
-
-    public async Task<decimal> CorporationBalanceAsync(long corporationId) =>
-        await Transactions.AccountBalanceAsync(new WalletAccount(corporationId, 1001))
-        ?? throw new InvalidOperationException($"no corporation wallet for {corporationId}");
-
+    /// <summary>Sets the reserve balance directly so a test can run a funded pulse.</summary>
     public async Task FundReserveAsync(int solarSystemId, decimal isk)
     {
         await using var command = Source.CreateCommand($"UPDATE {_essSchema}.systems SET reserve_value = $2 WHERE solar_system_id = $1");
@@ -143,7 +148,7 @@ internal sealed class EssRig : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var schema in new[] { _walletSchema, _npcSchema, _essSchema })
+        foreach (var schema in new[] { _walletSchema, _npcSchema, _essSchema, _inventorySchema })
         {
             await using var command = Source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
             await command.ExecuteNonQueryAsync();
@@ -640,73 +645,83 @@ public sealed class PgEssStoreTests
     }
 
     [PgFact]
-    public async Task Reserve_pulse_distributes_every_cent_without_overdrawing()
+    public async Task Reserve_pulse_grants_only_whole_bonds_in_each_linked_ship_and_retains_unpaid_cash()
     {
         foreach (var pilots in new[] { 2, 3 })
         {
             await using var rig = await EssRig.CreateAsync();
-            var store = rig.Store(reserveMaxPayout: 200);
+            var store = rig.Store(reserveMaxPayout: 3_000_000);
             await store.RegisterAsync(Jita, EssId, null, Now);
-            await rig.FundReserveAsync(Jita, 1.01m);
-            await rig.OpenCorporationAsync(EssRig.LinkedCorporation);
+            await rig.FundReserveAsync(Jita, 20_000.01m);
+            rig.HolderOf = (_, character) => new EssHolder(true, true, 0, 500 + character - Thief);
             await store.ExecuteAsync(Request(EssMgrOperation.RequestUnlockReserveBank, Jita, Thief, keyTypeId: 57714), Now);
             for (var index = 0; index < pilots; index++)
                 await store.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, Thief + index), Now);
             await store.TickAsync(Now + EssRules.PulseIntervalMs);
             var state = (await store.ReadAsync(Jita))!;
-            Assert.Equal(0m, state.ReserveValue);
+            Assert.Equal(pilots == 2 ? 0.01m : 20_000.01m, state.ReserveValue);
             Assert.Equal(14, state.PulsesRemaining);
-            Assert.Equal(1.01m, await rig.CorporationBalanceAsync(EssRig.LinkedCorporation));
+            Assert.Equal(pilots == 2 ? 2 : 0, rig.AnnouncedBonds.Count);
+            for (var index = 0; index < pilots; index++)
+            {
+                var cargo = await rig.Items.OwnedByAsync(Thief + index);
+                if (pilots == 3) Assert.Empty(cargo);
+                else
+                {
+                    var bond = Assert.Single(cargo);
+                    Assert.Equal((55931, 500L + index, ItemFlags.Cargo, 1L), (bond.TypeId, bond.LocationId, bond.Flag, bond.Quantity));
+                }
+            }
             await using var read = rig.Source.CreateCommand($"SELECT amount FROM {rig.EssSchema}.thefts WHERE bank='reserve' ORDER BY character_id");
             await using var reader = await read.ExecuteReaderAsync();
             var shares = new List<decimal>();
             while (await reader.ReadAsync()) shares.Add(reader.GetDecimal(0));
-            Assert.Equal(pilots == 2 ? [0.51m, 0.50m] : new[] { 0.34m, 0.34m, 0.33m }, shares);
+            Assert.Equal(pilots == 2 ? new[] { 10_000m, 10_000m } : Array.Empty<decimal>(), shares);
+            await reader.DisposeAsync();
             await store.TickAsync(Now + 2 * EssRules.PulseIntervalMs);
             Assert.Equal(13, (await store.ReadAsync(Jita))!.PulsesRemaining);
         }
     }
 
     [PgFact]
-public async Task Each_reserve_pulse_credits_the_linked_pilots_corporation_and_expires_after_its_key_duration()
-{
-    await using var rig = await EssRig.CreateAsync();
-    var store = rig.Store(reserveMaxPayout: 100);
-    await store.RegisterAsync(Jita, EssId, null, Now);
-    await rig.FundReserveAsync(Jita, 1000m);
-    await rig.OpenCorporationAsync(EssRig.LinkedCorporation);
-    await store.ExecuteAsync(Request(EssMgrOperation.RequestUnlockReserveBank, Jita, Thief, keyTypeId: 57714), Now);
-    await store.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, Thief), Now);
-    await store.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, Other), Now);
+    public async Task A_partial_bond_grant_rolls_back_and_concurrent_retries_pay_the_pulse_once()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        var store = rig.Store(reserveMaxPayout: 3_000_000);
+        await store.RegisterAsync(Jita, EssId, null, Now);
+        await rig.FundReserveAsync(Jita, 20_000.01m);
+        rig.HolderOf = (_, character) => new EssHolder(true, true, 0, 500 + character - Thief);
+        await store.ExecuteAsync(Request(EssMgrOperation.RequestUnlockReserveBank, Jita, Thief, keyTypeId: 57714), Now);
+        await store.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, Thief), Now);
+        await store.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, Other), Now);
 
-    await store.TickAsync(Now + EssRules.PulseIntervalMs);
+        var firstPulse = Now + EssRules.PulseIntervalMs;
+        rig.BondGrantEffect = character => character == Other
+            ? Task.FromException(new InvalidOperationException("Test failure after inserting both stacks."))
+            : Task.CompletedTask;
+        Assert.Empty(await store.TickAsync(firstPulse));
+        Assert.Empty(rig.AnnouncedBonds);
+        Assert.Empty(await rig.Items.OwnedByAsync(Thief));
+        Assert.Empty(await rig.Items.OwnedByAsync(Other));
+        Assert.Empty(await store.ReadClientTheftsAsync(Jita, true, CancellationToken.None));
+        var rolledBack = (await store.ReadAsync(Jita))!;
+        Assert.Equal((20_000.01m, 15), (rolledBack.ReserveValue, rolledBack.PulsesRemaining));
 
-    // Pulse 1 of 15 pays 1.00 ISK; two linked pilots in one corporation share it into that corporation's first wallet division.
-    Assert.Equal(1.00m, await rig.CorporationBalanceAsync(EssRig.LinkedCorporation));
-    var firstJournal = await rig.Transactions.JournalForAccountAsync(EssRig.LinkedCorporation, 1001);
-    var firstEntry = Assert.Single(firstJournal);
-    Assert.Equal(1.00m, firstEntry.Amount);
-    Assert.Equal("ESS reserve bank payout", firstEntry.Reason);
-    var afterFirstPulse = (await store.ReadAsync(Jita))!;
-    Assert.Equal((999m, 14), (afterFirstPulse.ReserveValue, afterFirstPulse.PulsesRemaining));
-    Assert.Equal(2, (await store.ReadClientTheftsAsync(Jita, true, CancellationToken.None)).Count);
+        rig.BondGrantEffect = null;
+        await Task.WhenAll(store.TickAsync(firstPulse), rig.Store(reserveMaxPayout: 3_000_000).TickAsync(firstPulse));
+        Assert.Equal(2, rig.AnnouncedBonds.Count);
+        Assert.Single(await rig.Items.OwnedByAsync(Thief));
+        Assert.Single(await rig.Items.OwnedByAsync(Other));
+        Assert.Equal(2, (await store.ReadClientTheftsAsync(Jita, true, CancellationToken.None)).Count);
+        var paid = (await store.ReadAsync(Jita))!;
+        Assert.Equal((0.01m, 14), (paid.ReserveValue, paid.PulsesRemaining));
 
-    await store.TickAsync(Now + EssRules.PulseIntervalMs);
-    Assert.Equal(1.00m, await rig.CorporationBalanceAsync(EssRig.LinkedCorporation));
-    Assert.Single(await rig.Transactions.JournalForAccountAsync(EssRig.LinkedCorporation, 1001));
-
-    const decimal expectedPayout = 691.71m;
-    await store.TickAsync(Now + 15 * EssRules.PulseIntervalMs);
-
-    var expired = (await store.ReadAsync(Jita))!;
-    Assert.Equal(0, expired.PulsesRemaining);
-    Assert.Null(expired.NextPulseMs);
-    Assert.Empty(expired.ReserveLinked);
-    Assert.Equal(1000m - expectedPayout, expired.ReserveValue);
-    Assert.Equal(expectedPayout, await rig.CorporationBalanceAsync(EssRig.LinkedCorporation));
-    Assert.Equal(15, (await rig.Transactions.JournalForAccountAsync(EssRig.LinkedCorporation, 1001)).Count);
-
-    var refused = await store.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, Thief), Now + 15 * EssRules.PulseIntervalMs);
-    Assert.False(refused.Succeeded);
-}
+        var expires = Now + 15 * EssRules.PulseIntervalMs;
+        await store.TickAsync(expires);
+        var expired = (await store.ReadAsync(Jita))!;
+        Assert.Equal((0.01m, 0), (expired.ReserveValue, expired.PulsesRemaining));
+        Assert.Null(expired.NextPulseMs);
+        Assert.Empty(expired.ReserveLinked);
+        Assert.False((await store.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, Thief), expires)).Succeeded);
+    }
 }

@@ -4,6 +4,10 @@
 - Date: 2026-09-29
 - Decided by: the repository owner's direction (ADR 0001, `docs/project/README.md` "Simulation in Rust"); the details are the implementer's.
 
+Simlink version 134 accepts the six sized NPC self-repair effect IDs (2192–2197) in the existing spawn identity record. The frame layout stays the same. The version change prevents a Host that sends these effects from using an older simulator that would reject the spawn.
+
+Simlink version 135 adds the Host-only `npc.BeltOccupied` service notice inside the existing `ServiceNotify` envelope. Its tuple carries the solar system, ship, belt and belt position coordinates. The version gate prevents an older Host from forwarding the internal notice through its generic client notification path.
+
 ## Context
 
 Slice S4 puts a character's ship in space: it undocks, the client is sent the solar system's balls and then the

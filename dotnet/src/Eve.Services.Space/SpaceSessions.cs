@@ -1492,6 +1492,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 case SimServiceNotify { Service: "homefront", Method: "ObjectiveChanged" } change:
                     RecordObjectiveChange(change);
                     break;
+                case SimServiceNotify { Service: "npc", Method: "BeltOccupied" } occupied:
+                    CheckOccupiedBelt(occupied);
+                    break;
                 case SimServiceNotify serviceNotify when _pilots.TryGetValue(serviceNotify.SessionId, out var servicePilot):
                     TrackFailedLock(serviceNotify);
                     Forward(servicePilot.Session, serviceNotify);

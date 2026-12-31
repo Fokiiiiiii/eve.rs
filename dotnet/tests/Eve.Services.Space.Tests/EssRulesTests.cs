@@ -55,6 +55,20 @@ public sealed class EssRulesTests
     }
 
     [Fact]
+    public void A_reserve_share_pays_in_whole_bonds_and_keeps_change_in_the_bank()
+    {
+        // Pinned SDE 3396210, types 55930–55933, basePrice.
+        var prices = new Dictionary<int, decimal> { [55930] = 100_000m, [55931] = 10_000m, [55932] = 10_000_000m, [55933] = 1_000_000m };
+        var (stacks, paid) = EssRules.PlanReserveBonds(23_456_789.01m, prices);
+
+        Assert.Equal([(55932, 2L), (55933, 3L), (55930, 4L), (55931, 5L)], stacks);
+        Assert.Equal(23_450_000m, paid);
+        var (underMinimum, paidUnderMinimum) = EssRules.PlanReserveBonds(9_999.99m, prices);
+        Assert.Empty(underMinimum);
+        Assert.Equal(0m, paidUnderMinimum);
+    }
+
+    [Fact]
     public void A_pulse_outside_the_bank_is_refused()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => EssRules.ReservePulsePayout(0, 15));

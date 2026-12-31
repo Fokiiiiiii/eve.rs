@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 133
+PROTOCOL_VERSION = 135
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "HeatProfile": 41, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -1283,6 +1283,8 @@ valid = [
      "idType": "clientID", "args": "7e0000000004010100"},
     {"name": "target lock failed service notification", "kind": "ServiceNotify", "sessionId": "1790646377000015",
      "service": "target", "method": "FailLockTarget", "args": "7e00000000250367b4089b15090000"},
+    {"name": "occupied belt for the host", "kind": "ServiceNotify", "sessionId": "7",
+     "service": "npc", "method": "BeltOccupied", "args": "7e000000001406040ec4c9010301e40b540200000004655a62020a00000000d01273410b0b"},
     {"name": "notification without arguments", "kind": "Notify", "sessionId": "1", "notification": "DoDestinyUpdate",
      "idType": "clientID", "args": ""},
     {"name": "heal command", "kind": "Command", "sessionId": "1790646377000015", "command": 18, "args": []},
@@ -1660,7 +1662,7 @@ valid = [
                                "weaponTypeId": 5678, "fx": "effects.Laser", "requiresGunnery": True, "rawDamage": [0.0, 0.0, 6.0, 4.0],
                                "optimalRange": 20000.0, "falloff": 10000.0, "trackingSpeed": 0.4, "signatureResolution": 40.0}],
                   "selfRepairs": [{"effectId": 6884, "amount": 91.5, "cycleMs": 5500.0, "capacitorCost": 0.25, "delayChance": 0.1},
-                               {"effectId": 6990, "amount": 123.5, "cycleMs": 4000.0, "capacitorCost": 0.5, "delayChance": 0.2}],
+                               {"effectId": 2192, "amount": 123.5, "cycleMs": 4000.0, "capacitorCost": 0.5, "delayChance": 0.2}],
                   "wreck": {"typeId": 26506, "name": "Caldari Frigate Wreck", "graphicId": 3117}}},
     {"name": "spawn of a bare NPC: no tree, no weapons, no wreck", "kind": "Spawn", "requestId": "8", "solarSystemId": 30000142,
      "ship": dict(BARE, shipId="980050000078", characterId="0"), "anchorShipId": "9988400001939", "position": [1.0, 2.0, 3.0], "velocity": [4.0, 5.0, 6.0],

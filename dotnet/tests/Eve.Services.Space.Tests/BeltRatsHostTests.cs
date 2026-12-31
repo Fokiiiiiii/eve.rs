@@ -1,3 +1,4 @@
+using Eve.Marshal;
 using Eve.Npc;
 using Eve.Space;
 
@@ -219,6 +220,32 @@ public class BeltRatsHostTests
         rig.Sim.Say(new SimArrived(99, Belt + 5, BeltPosition));
         await Task.Delay(50);
         Assert.DoesNotContain(rig.Log, line => line.Contains("could not be dealt with"));
+    }
+
+    [PgFact]
+    public async Task An_occupied_belt_is_rolled_again_while_the_same_pilot_stays_in_space()
+    {
+        var (rig, session) = await InSpaceAsync(Always);
+        await using var _ = rig;
+        var id = (ulong)session.SessionId;
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var ship = session.GetInt("shipid")!.Value;
+        SimServiceNotify Occupied(int location, long shipId) => new(id, "npc", "BeltOccupied",
+            MarshalCodec.Encode(Py.Tuple(new PyInt(location), new PyLong(shipId), new PyLong(Belt),
+                new PyReal(BeltPosition[0]), new PyReal(BeltPosition[1]), new PyReal(BeltPosition[2]))));
+        rig.Sim.Say(Occupied(system, ship));
+        await Rig.UntilAsync(() => rig.Log.Count(line => line.Contains(" rats (", StringComparison.Ordinal)) == 1);
+        var rats = rig.Sim.Heard.OfType<SimSpawn>().ToArray();
+        Assert.NotEmpty(rats);
+        foreach (var rat in rats)
+            rig.Sim.Say(new SimDamageableEntityRemoved(system, rat.Ship.ShipId));
+
+        rig.Now += Always.RespawnCooldownMs;
+        rig.Sim.Say(Occupied(system, ship + 1));
+        rig.Sim.Say(Occupied(system + 1, ship));
+        rig.Sim.Say(Occupied(system, ship));
+        await Rig.UntilAsync(() => rig.Log.Count(line => line.Contains(" rats (", StringComparison.Ordinal)) == 2);
+        Assert.All(rig.Sim.Heard.OfType<SimSpawn>(), spawn => Assert.Equal(system, spawn.Scene.LocationId));
     }
 
     [Fact]

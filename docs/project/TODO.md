@@ -1396,7 +1396,8 @@ L5 kill mission (A-X1) to call. Not verified with the graphical client.
 - Known gaps: a crash between a wave's simulation spawn and its commit can spawn that wave twice (at-least-once); NPCs alive in the simulation
   across a host restart are not re-attached (the dungeon's lifetime bounds the stall); the timer of a wave starts when the wave before it is
   cleared.
-- Open NPC behavior: `SpawnGroupAsync` derives the hull weapon and self-repairs from SDE dogma; SDE-driven entity EWAR is not attached to NPC identities. EveJS 261018.1 has an entity EWAR catalog and activation path; port the verified families and timing with combat regressions before claiming parity.
+- NPC self-repairs use the hull's SDE amount and cycle for the six sized legacy effects (2192–2197) and the two behavior effects. The sized delay takes precedence when present, including an explicit zero. Shield boosting applies at cycle start and armor repair at cycle end. See `behaviors/actions/tanking.py:17–26` and EveJS `space/modules/localCycleRuntime.js:217–253`.
+- Open NPC behavior: the simulator loads supported entity electronic warfare from SDE dogma in `crates/eve-space/src/npc/electronic.rs` and applies it to locked targets. Full effect, timing, targeting and stacking parity remain to be verified.
 - Tests: Eve.Dungeons.Tests `WavePlannerTests` (17); Eve.Services.Space.Tests `DungeonWaveTests` (10 scenarios), `DungeonWaveSpaceTests` (1),
   `WaveCompositionTests` (7).
 ## 46. Structures phase, ST-7: service fuel, compression plant, cyno jammer, cyno beacon (2026-10-11)
@@ -1695,6 +1696,11 @@ Evidence and decisions: DEVIATIONS "Zarzakh (30100000) and the client's system f
 | PARTIAL (live) | Turnur to Zarzakh jump, eve.rs only: `tools/headless-client/tests/test_zarzakh_jump.py` passes through `tools/mitm` on the eve_p2 lane (1 passed, 96.9 s); the toll journal row (ref 168) is counted | DEVIATIONS "Live check: Turnur to Zarzakh (slice 3)". OPEN: the EVE.js comparison (no reference data here); the Cockroach seeded through the database |
 
 
+## Occupied belts and ESS reserve settlement
+
+- Asteroid belts with a pilot nearby are checked every 30 seconds in the simulation, independent of warp arrival. The Host applies the existing belt roll, active-group and respawn rules. This covers public asteroid belts. Public ore anomalies and online nullsec skyhooks remain outside the occupied-belt scan (EveJS `space/npc/beltRatRuntime.js:525–572,1403–1434`).
+- A due ESS reserve pulse grants whole bonds to each linked ship's cargo. The four face values come from SDE build 3396210, `types` 55930–55933. The bank debit, cargo writes and theft history share a transaction, and the existing `OnItemChange` follows commit (client `eve/client/script/environment/invCache.py:231`; EveJS `services/dynamic/essReserveRuntime.js:126–153`). Amounts that cannot buy a bond stay in the bank. PostgreSQL settlement and the graphical inventory update still need execution checks.
+
 ## Pochven, Triglavian and EDENCOM space (2026-10-12)
 
 Research and what is cut: `docs/project/POCHVEN_DESIGN.md` (sources, SDE ids, the wiki's rules, what is not published).
@@ -1843,6 +1849,7 @@ The design is in `docs/project/WORMHOLE_DESIGN.md`; the deviations and project r
 |---|---|---|---|
 | DONE (tests) | Wormhole types, rules, J-space classes, effect beacons | 129 types from the SDE; mass and lifetime rules; 2,604 systems with their class; 36 beacons | `WormholeTypeCatalogTests`, `WormholeRulesTests`, `WormholeClientDataTests`, `WormholeEffectsTests` |
 | DONE (tests) | Statics, lifecycle, collapse, respawn | seeded connections; expiry, static replacement, transit collapse, restart; durable jobs | `Eve.Wormholes.Tests` (PostgreSQL where marked) |
+| Unit tested | K162 identity and mass regeneration | The destination end uses SDE type 30831. Both ends use the source type's limits and regeneration (attribute 1384 in kg/day). The last mass update and fractional recovery persist. The size refresh uses the existing slim-item path. Existing depleted rows start regenerating at migration. | `WormholeWorldTests` covers the name and size boundaries. The PostgreSQL restart and transit case awaits a database run. |
 | DONE (tests) | Thera connections | 12 connections, 8 types, respawn after collapse | `TheraConnectionsTests` |
 | DONE (tests) | Protocol 63 wormhole ends in the simulation | PlaceWormhole and RemoveWormhole (Rust, codec, goldens); jump to the far end; arrival clear of the end | `eve-space` tests, `SimCodecTests` |
 | DONE (tests) | Ends in space and the jump | host places both ends with the scene; mass pre-check; jump; collapse removes both ends; polarization 5 min; RPC answers | `WormholeJumpServiceTests`, `WormholeMgr` RPC tests |

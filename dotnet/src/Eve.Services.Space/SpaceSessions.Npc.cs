@@ -931,12 +931,27 @@ public sealed partial class SpaceSessions
         return (composition, unarmed);
     }
 
+    private void CheckOccupiedBelt(SimServiceNotify message)
+    {
+        if (BeltRats is not { Config.Enabled: true } ||
+            MarshalCodec.Decode(message.Args) is not PyTuple { Items: [PyInt system, var ship, var belt, PyReal x, PyReal y, PyReal z] } ||
+            system.Value is <= 0 or > int.MaxValue)
+            return;
+
+        var shipId = ReadEffectInteger(ship);
+        var beltId = ReadEffectInteger(belt);
+        if (shipId > 0 && beltId > 0 && double.IsFinite(x.Value) && double.IsFinite(y.Value) && double.IsFinite(z.Value))
+            Background(() => BeltArrivalAsync(message.SessionId, beltId, [x.Value, y.Value, z.Value],
+                occupiedBy: ((int)system.Value, shipId)));
+    }
+
     /// <summary>
     /// A pilot's warp ended at a belt (<c>maybeSpawnAsteroidBeltRatsForArrival</c> of the reference): the belt may have a group of rats come to it, by the rolls the director makes. What came of the
     /// arrival is returned (null when the rats do not apply: there are none, the pilot is not in space or its system is not known). Arrivals are taken one at a time, so that two pilots at the
     /// same belt cannot both bring a group.
     /// </summary>
-    internal async Task<BeltDecision?> BeltArrivalAsync(ulong session, long beltId, IReadOnlyList<double> beltPosition, CancellationToken cancellationToken = default)
+    internal async Task<BeltDecision?> BeltArrivalAsync(ulong session, long beltId, IReadOnlyList<double> beltPosition,
+        CancellationToken cancellationToken = default, (int System, long Ship)? occupiedBy = null)
     {
         if (BeltRats is not { } rats || !_pilots.TryGetValue(session, out var pilot) || _systems.Get(pilot.SolarSystemId) is not { } place)
         {
@@ -951,6 +966,12 @@ public sealed partial class SpaceSessions
                 _beltHulls = null;
             }
             await (_beltHulls ??= EnsureNpcTypesAsync(rats.PoolShipTypes(), CancellationToken.None)).ConfigureAwait(false);
+            if (occupiedBy is { } occupant && (!_pilots.TryGetValue(session, out var current) ||
+                !ReferenceEquals(current, pilot) || current.Session.IsClosed ||
+                current.SimulationScene != SimSceneKey.SolarSystem(occupant.System) ||
+                current.ShipId != occupant.Ship || place.Id != occupant.System || _warping.ContainsKey(session)))
+                return null;
+
             var system = new BeltSystem(place.Id, place.Security, place.RegionId, place.FactionId);
             var active = _npcShips.Values.Where(npc => npc.SolarSystemId == system.SolarSystemId && npc.BeltId == beltId && npc.Group != 0).Select(npc => npc.Group).Distinct().Count();
             var activeCapitals = _npcShips.Values

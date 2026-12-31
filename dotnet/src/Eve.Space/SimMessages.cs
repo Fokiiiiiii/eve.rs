@@ -1051,7 +1051,7 @@ public sealed record SimNpcWeapon(
 public sealed record SimNpcSelfRepair(int EffectId, double Amount, double CycleMs, double CapacitorCost, double DelayChance)
 {
     public static bool IsValid(SimNpcSelfRepair repair) =>
-        repair.EffectId is 6884 or 6990
+        repair.EffectId is (>= 2192 and <= 2197) or 6884 or 6990
         && double.IsFinite(repair.Amount) && repair.Amount > 0
         && double.IsFinite(repair.CycleMs) && repair.CycleMs >= 1
         && double.IsFinite(repair.CapacitorCost) && repair.CapacitorCost >= 0

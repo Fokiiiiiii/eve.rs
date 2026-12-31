@@ -1170,6 +1170,7 @@ pub struct Scene {
     pub(crate) asteroid_views: crate::crowd::view_changes::ObjectViews,
     /// What happened to ships while their motion was worked out (a ship dropped out of warp), to be told with the next call.
     backlog: Vec<Out>,
+    last_occupied_belt_check: Option<i64>,
     /// The number the last lock of a ship in this scene was given (locks are listed in the order they were asked for).
     pub(crate) target_sequence: u64,
     /// How many NPC ships have been made in this scene (the sessions they are known by are numbered from it, `crate::npc`).
@@ -1305,6 +1306,7 @@ impl Scene {
             wreck_stamps: HashMap::new(),
             asteroid_views: Default::default(),
             backlog: Vec::new(),
+            last_occupied_belt_check: None,
             target_sequence: 0,
             npc_sequence: 0,
             group_sequence: 0,

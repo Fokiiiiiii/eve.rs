@@ -1,5 +1,6 @@
 use super::collision_index::{Bounds, CollisionIndex};
 use super::*;
+use crate::world::Body;
 
 impl Scene {
     pub(crate) fn speed_limit_actions(ship: &mut Ship, stamp: u32, actions: &mut Vec<Value>) {
@@ -276,18 +277,69 @@ impl Scene {
         {
             return Some((belt.id, belt.position));
         }
-        let center = [position.x, position.y, position.z];
         system
             .bodies
             .iter()
-            .filter(|body| body.kind == BodyKind::Belt && body.radius.is_finite() && body.radius >= 0.0)
-            .filter_map(|body| {
-                let distance =
-                    crate::geo::distance3(center, [body.position.x, body.position.y, body.position.z])?;
-                (distance <= BELT_LANDING_RADIUS + body.radius).then_some((distance, body))
-            })
+            .filter_map(|body| Self::belt_distance(position, body).map(|distance| (distance, body)))
             .min_by(|(a, left), (b, right)| a.total_cmp(b).then(left.id.cmp(&right.id)))
             .map(|(_, body)| (body.id, body.position))
+    }
+
+    fn belt_distance(position: Vec3, body: &Body) -> Option<f64> {
+        if body.kind != BodyKind::Belt || !body.radius.is_finite() || body.radius < 0.0 {
+            return None;
+        }
+        let distance = crate::geo::distance3(
+            [position.x, position.y, position.z],
+            [body.position.x, body.position.y, body.position.z],
+        )?;
+        (distance <= BELT_LANDING_RADIUS + body.radius).then_some(distance)
+    }
+
+    /// Recheck public belts while pilots remain nearby, separately from warp arrivals and ore seeding.
+    pub(super) fn check_occupied_belts(&mut self, now: i64) -> Vec<Out> {
+        const INTERVAL: i64 = 30 * TICKS_PER_SECOND;
+        if self.abyssal.is_some()
+            || self.last_occupied_belt_check.is_some_and(|last| now - last < INTERVAL)
+        {
+            return Vec::new();
+        }
+        self.last_occupied_belt_check = Some(now);
+        let belts: Vec<_> = self.system.bodies.iter().filter(|body| body.kind == BodyKind::Belt).collect();
+        if belts.is_empty() {
+            return Vec::new();
+        }
+        let mut checked = BTreeSet::new();
+        let mut told = Vec::new();
+        for session in self.pilots.in_entry_order().iter().copied() {
+            let pilot = &self.pilots[&session];
+            if crate::npc::is_npc_session(session)
+                || pilot.ship.spec.character_id <= 0
+                || pilot.jump.is_some()
+                || pilot.flight.as_ref().is_some_and(Flight::is_in_warp_mode)
+                || self.controlled_structures.contains_key(&session)
+            {
+                continue;
+            }
+            for belt in &belts {
+                if Self::belt_distance(pilot.ship.position, belt).is_some() && checked.insert(belt.id) {
+                    told.push(Out::ServiceNotify {
+                        session,
+                        service: "npc",
+                        method: "BeltOccupied",
+                        args: vec![
+                            int(i64::from(self.system.id)),
+                            id(pilot.ship.spec.ship_id),
+                            id(belt.id),
+                            real(belt.position.x),
+                            real(belt.position.y),
+                            real(belt.position.z),
+                        ],
+                    });
+                }
+            }
+        }
+        told
     }
 
     pub(super) fn position_of(&self, session: SessionId, target_id: i64) -> Vec<Out> {

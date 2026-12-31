@@ -2945,6 +2945,37 @@ fn a_warp_to_what_lies_by_belts_arrives_at_the_nearest_of_them() {
 }
 
 #[test]
+fn occupied_belts_are_checked_every_thirty_seconds_once_per_belt() {
+    let mut scene = scene_with_belts();
+    assert!(!scene.poll(NOON).iter().any(|out| matches!(out, Out::ServiceNotify {
+        method: "BeltOccupied", ..
+    })));
+    let position = [20_050_000.0, 0.0, 0.0];
+    for session in [SESSION + 1, SESSION + 2] {
+        let mut ship = spec();
+        ship.ship_id += session as i64;
+        ship.character_id += session as i64;
+        ship.owner_id = ship.character_id;
+        scene.enter_in_space(session, ship, position, [1.0, 0.0, 0.0], NOON).unwrap();
+    }
+    let checks = |scene: &mut Scene, elapsed| {
+        scene.poll(NOON + seconds(elapsed)).into_iter()
+            .filter_map(|out| match out {
+                Out::ServiceNotify { session, service: "npc", method: "BeltOccupied", args } => {
+                    Some((session, args[2].clone()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = [(SESSION + 1, id(BELT_A)), (SESSION + 1, id(BELT_B))];
+    assert!(checks(&mut scene, 29).is_empty());
+    assert_eq!(checks(&mut scene, 30), expected);
+    assert!(checks(&mut scene, 59).is_empty());
+    assert_eq!(checks(&mut scene, 60), expected);
+}
+
+#[test]
 fn a_warp_that_ends_far_from_every_belt_is_no_arrival() {
     let mut scene = scene_with_belts();
     let mut told = Vec::new();

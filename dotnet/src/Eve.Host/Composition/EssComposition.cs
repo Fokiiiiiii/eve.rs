@@ -5,6 +5,7 @@ using Eve.Services;
 using Eve.Npc;
 using Eve.Inventory;
 using Eve.Services.Space;
+using Eve.Ships;
 using Eve.Space;
 using Eve.Structures;
 using Eve.Wallet;
@@ -43,7 +44,7 @@ internal sealed partial class CharacterServicesComposition
         consumeKey: ConsumeEssKeyAsync,
         quadrantOf: systemId => _essQuadrantBySystem.TryGetValue(systemId, out var quadrant) ? quadrant : null,
         sovereigntyOwnerOf: SovereigntyOwnerOfAsync,
-        corporationOf: CharacterCorporationOfAsync);
+        payReserveBonds: PayEssReserveBondsAsync);
 
     /// <summary>Registers an ESS for every claimable nullsec system from the pinned SDE, then applies any explicit operator overrides.</summary>
     private async Task RegisterEssSystemsAsync()
@@ -155,19 +156,29 @@ internal sealed partial class CharacterServicesComposition
             : null;
     }
 
-    private async ValueTask<long?> CharacterCorporationOfAsync(long characterId, CancellationToken cancellationToken)
+    private static readonly int[] EssReserveBondTypes = [55930, 55931, 55932, 55933];
+
+    private async Task<(decimal Paid, Action? Announce)> PayEssReserveBondsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        int systemId, long characterId, long shipId, decimal share, CancellationToken cancellationToken)
     {
-        var schema = Env("EVE_CHARACTERS_SCHEMA", "characters");
-        if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$"))
-            throw new InvalidOperationException("EVE_CHARACTERS_SCHEMA is not a usable schema name");
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand($"SELECT corporation_id FROM {schema}.characters WHERE id = $1", connection)
-        {
-            Parameters = { new() { Value = characterId } },
-        };
-        return await command.ExecuteScalarAsync(cancellationToken) is long corporationId && corporationId > 0
-            ? corporationId
-            : null;
+        var rows = await sde.ReadAsync("types", [.. EssReserveBondTypes.Select(type => (long)type)], cancellationToken);
+        var faceValues = rows.ToDictionary(row => (int)row.Key, row => row.Doc.GetProperty("basePrice").GetDecimal());
+        if (faceValues.Count != EssReserveBondTypes.Length || faceValues.Values.Any(value => value <= 0))
+            throw new InvalidDataException("The ESS reserve bond denominations are missing from the SDE.");
+        var (stacks, paid) = EssRules.PlanReserveBonds(share, faceValues);
+        if (stacks.Count == 0) return (0, null);
+
+        await dogma.EnsureTypesAsync(stacks.Select(stack => stack.TypeId), cancellationToken);
+        if (await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } ship ||
+            ship.OwnerId != characterId || ship.LocationId != systemId || ship.Flag != Eve.Ships.CharacterShips.InSpaceFlag ||
+            ActiveShipIdOf(characterId) != shipId || spaceSessions?.IsPilotInSystem(characterId, systemId) != true)
+            return (0, null);
+
+        var changes = new List<ItemChanged>(stacks.Count);
+        foreach (var (typeId, quantity) in stacks)
+            changes.Add(await MissionAgentGifts.CreateAsync(items, connection, transaction,
+                new NewItem(typeId, characterId, shipId, ItemFlags.Cargo, quantity), cancellationToken));
+        return (paid, () => changes.ForEach(NotifyMissionItem));
     }
 
     /// <summary>One system's ESS as the client reads it, or null when the system has none.</summary>

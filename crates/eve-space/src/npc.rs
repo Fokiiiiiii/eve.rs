@@ -44,12 +44,11 @@ pub(crate) fn npc_self_repair_effect(
     repair: crate::ship::NpcSelfRepair,
     repeat: i32,
 ) -> crate::modules::Effect {
-    let (layer, when) =
-        if i64::from(repair.effect_id) == eve_behaviors::consts::EFFECT_NPC_BEHAVIOR_ARMOR_REPAIRER {
-            (crate::health::Layer::Armor, crate::modules::Applies::CycleEnd)
-        } else {
-            (crate::health::Layer::Shield, crate::modules::Applies::CycleStart)
-        };
+    let (layer, when) = if repair.is_armor() {
+        (crate::health::Layer::Armor, crate::modules::Applies::CycleEnd)
+    } else {
+        (crate::health::Layer::Shield, crate::modules::Applies::CycleStart)
+    };
     crate::modules::Effect {
         rules: Default::default(),
         burns_fuel: false,

@@ -181,7 +181,7 @@ public sealed class StructureControlBackend
                 session.GetInt("stationid") is not null || session.GetInt("solarsystemid") != system))
                 throw Denied("NOT_DOCKED_IN_STRUCTURE");
             if ((session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")) != system) throw Denied("STRUCTURE_NOT_IN_SYSTEM");
-            if (!await _hasSetting(character, structureId, DefenseCanControlStructure, call.Cancellation)) throw Denied("STRUCTURE_CONTROL_DENIED");
+            if (!await _hasSetting(character, structureId, DefenseCanControlStructure, call.Cancellation)) throw Denied("STRUCTURE_CONTROL_DENIED", structure.Name);
             if (owned is not null && owned.StructureId != structureId) throw Denied("IDENTITY_IN_USE");
             if (owned is null)
             {
@@ -539,9 +539,9 @@ public sealed class StructureControlBackend
     }
 
     /// <summary>The refusals the reference sends for these reasons (structureControlService.js throwControlDenied); the others keep the reason in the text.</summary>
-    private static MachoWrappedException Denied(string reason) => reason switch
+    private static MachoWrappedException Denied(string reason, string structureName = "this structure") => reason switch
     {
-        "STRUCTURE_CONTROL_DENIED" => MachoErrors.ThrowUserError("StructureDefenseDenied"),
+        "STRUCTURE_CONTROL_DENIED" => MachoErrors.ThrowUserError("StructureDefenseDenied", ("structureName", new PyStr(structureName))),
         "STRUCTURE_NOT_FOUND" => MachoErrors.ThrowUserError("TargetingAttemptCancelled"),
         "NOT_DOCKED_IN_STRUCTURE" => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You must be docked in this structure to take control."))),
         "STRUCTURE_NOT_IN_SYSTEM" => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That structure is not in your current solar system."))),

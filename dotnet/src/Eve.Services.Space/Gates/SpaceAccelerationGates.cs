@@ -148,7 +148,7 @@ public sealed class SpaceAccelerationGates(
     /// <summary>The client's message for a walk that cannot be done (the reference's mapping of the simulation's reasons).</summary>
     private static MachoWrappedException Refused(string? reason) => reason switch
     {
-        "TOO_FAR_FROM_GATE" => MachoErrors.ThrowUserError("TargetTooFar"),
+        "TOO_FAR_FROM_GATE" => MachoErrors.ThrowUserError("DunGateTooFarAway", ("maxdist", new PyInt((int)SpaceContainers.OpenRange))),
         "IN_WARP" => MachoErrors.ThrowUserError("ShipInWarp"),
         "NO_SHIP_IN_SPACE" or "NOT_IN_SPACE" => MachoErrors.ThrowUserError("DeniedShipChanged"),
         _ => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated."))),

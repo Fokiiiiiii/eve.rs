@@ -962,6 +962,7 @@ public sealed partial class SpaceSessions
             (result, token) =>
             {
                 var death = result!;
+                session.SendNotification("OnPodDeath", "charid");
                 session.SendNotification("OnPlayerPodDeath", "charid");
                 session.SendNotification("OnPodKilled", "clientID", new PyLong(death.Capsule.Id));
                 _pilots.TryRemove(id, out _);

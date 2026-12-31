@@ -40,7 +40,8 @@ internal sealed partial class CharacterServicesComposition
     private Task CrimewatchRuntime()
     {
         crimewatchPersistence = new PersistenceCrimewatchCallbacks(
-            foundations.Relations, mailStore, mailCache, characterSessions, AffiliationOfAsync, now);
+            foundations.Relations, mailStore, mailCache, characterSessions, AffiliationOfAsync, now,
+            (characterId, token) => charMgrReadModel.ReadAsync(characterId, token), id => solarSystems.Get(id));
         crimewatchRuntime = new Eve.Services.Crimewatch.CrimewatchRuntime(
             crimewatchStore, characterSessions, now, crimewatchPersistence,
             message => Console.Error.WriteLine($"eve-host: crimewatch: {message}"),

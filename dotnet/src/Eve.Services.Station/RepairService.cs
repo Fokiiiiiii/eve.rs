@@ -245,7 +245,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
                 throw Notify("The repair shop is not available in this structure.");
             if (structureRepairAccess is null ||
                 !await structureRepairAccess(CharacterOf(call.Session), facility.Id, call.Cancellation).ConfigureAwait(false))
-                throw MachoErrors.ThrowUserError("StructureGenericSettingDenied");
+                throw MachoErrors.ThrowUserError("StructureGenericSettingDenied", ("structureName", new PyStr(structure.Name)));
         }
         else if (stations.Get(facility.Id) is null)
         {

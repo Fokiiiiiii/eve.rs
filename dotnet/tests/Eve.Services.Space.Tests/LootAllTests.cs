@@ -489,7 +489,7 @@ public class LootAllTests
         Assert.Null(await rig.Containers.MoveAllAsync(f.Session, [f.First], f.Can, f.Can, CancellationToken.None));
         // far from it
         rig.Sim.MeasureAnswer = 2501;
-        Assert.Equal("TargetTooFar", UserError(await Assert.ThrowsAsync<MachoWrappedException>(() => LootAsync(f, f.First))).Name);
+        Assert.Equal("NotCloseEnoughToLoot", UserError(await Assert.ThrowsAsync<MachoWrappedException>(() => LootAsync(f, f.First))).Name);
         rig.Sim.MeasureAnswer = 2500;
         Assert.Equal(f.Can, (await rig.Items.GetAsync(f.First))!.LocationId);
         Assert.Empty(Events.Of(f.Session));
@@ -640,7 +640,7 @@ public class LootAllTests
             var abandoned = (await rig.SpaceItems.GetAsync(id))!;
             Assert.Equal((0L, 0L), (abandoned.CharacterId, abandoned.CorporationId));
         }
-        Assert.Equal("TargetTooFar", UserError(await Assert.ThrowsAsync<MachoWrappedException>(
+        Assert.Equal("NotCloseEnoughToOpen", UserError(await Assert.ThrowsAsync<MachoWrappedException>(
             () => rig.Containers.OpenAsync(f.Session, far, CancellationToken.None))).Name);
         Assert.Equal(near.Id, (await rig.Items.GetAsync(f.First))!.LocationId);
     }

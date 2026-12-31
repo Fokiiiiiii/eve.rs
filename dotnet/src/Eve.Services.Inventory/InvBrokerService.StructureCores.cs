@@ -111,7 +111,7 @@ public sealed partial class InvBrokerService
     private ValueTask<long?> InstallCoreAsync(ServiceCall call, Context context, long sourceId, IReadOnlyList<long> itemIds)
     {
         if (StructureCores is null || context.Kind is not (Kind.Hangar or Kind.Structure))
-            throw MachoErrors.ThrowUserError("NoSpaceForThat");
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("A Quantum Core cannot be installed here.")));
         return StructureCores.InstallAsync(call.Session, context.ItemId, sourceId, itemIds, call.Cancellation);
     }
 }

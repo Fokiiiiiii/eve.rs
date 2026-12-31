@@ -603,7 +603,7 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
             PyList { Items.Count: > 0 } list => list.Items[0],
             var value => value,
         };
-        var system = Positive(parameter) ?? throw MachoErrors.ThrowUserError("UnMachoDestination");
+        var system = Positive(parameter) ?? throw MachoErrors.ThrowUserError("UnMachoDestination", ("what", new PyStr("The bound object is not available to this session.")));
         var oid = $"N={MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
         _bound[oid] = (call.Session, system, Guid.NewGuid());
         call.Session.Closed += () => _bound.TryRemove(oid, out _);
@@ -643,7 +643,7 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
             !ReferenceEquals(binding.Session, call.Session) || !GameMasterRoles.Has(call.Session, GameMasterRoles.Tournament) ||
             call.Session.CharacterId is not > 0 || call.Session.DockedLocationId is not null ||
             call.Session.GetInt("solarsystemid") != binding.SystemId)
-            throw MachoErrors.ThrowUserError("UnMachoDestination");
+            throw MachoErrors.ThrowUserError("UnMachoDestination", ("what", new PyStr("The bound object is not available to this session.")));
         static long? Integer(PyValue value) => value switch { PyInt n => n.Value, PyLong n => n.Value, _ => null };
         var tournament = Integer(call.Arg(0)); var series = Integer(call.Arg(1)); var points = Integer(call.Arg(2));
         var length = Integer(call.Arg(3)); var overtime = Integer(call.Arg(4));
@@ -669,7 +669,7 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
         GameMasterRoles.Require(call.Session, GameMasterRoles.Tournament);
         if (call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var binding) ||
             !ReferenceEquals(binding.Session, call.Session))
-            throw MachoErrors.ThrowUserError("UnMachoDestination");
+            throw MachoErrors.ThrowUserError("UnMachoDestination", ("what", new PyStr("The bound object is not available to this session.")));
         return Py.Number(binding.SystemId);
     }
 

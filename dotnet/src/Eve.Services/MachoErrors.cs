@@ -51,7 +51,7 @@ public static class MachoErrors
     public const string CacheOkClass = "carbon.common.script.net.objectCaching.CacheOK";
     public const string RuntimeErrorClass = "exceptions.RuntimeError";
 
-    // V24.01 dialogs used by the host. CCP's dialog data is unavailable on a standalone server.
+    // Every dialog name of the V24.02 client (staticdata/dialogs.static, build 3724492).
     private static readonly FrozenSet<string> ClientDialogKeys = LoadClientDialogKeys();
 
     private static FrozenSet<string> LoadClientDialogKeys()

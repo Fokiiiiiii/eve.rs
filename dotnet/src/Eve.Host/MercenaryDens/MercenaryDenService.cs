@@ -109,7 +109,7 @@ public sealed class MercenaryDenService
     {
         var (character, ship, system) = _world.Pilot(session);
         if (system >= WormholeSystemMin)
-            throw MachoErrors.ThrowUserError("NotAllowedToDeployInWormholeSpace");
+            throw MachoErrors.ThrowUserError("NotAllowedToDeployInWormholeSpace", ("deployTypeID", new PyInt(typeId)));
         if (_world.Space.SecurityOfSystem(system) is not <= 0)
             throw MachoErrors.ThrowUserError("CantDeploySecurityLevelRestrictionTooHigh", ("typeID", new PyInt(typeId)), ("maxSecurityLevel", new PyReal(0)));
         if (await _world.Characters.GetAsync(character, cancellationToken) is not { } pilot || await _world.Space.PositionOfAsync(session, ship, cancellationToken) is not { } at)
@@ -169,7 +169,7 @@ public sealed class MercenaryDenService
         }
 
         MachoWrappedException TooNear(double meters, int groupId) => MachoErrors.ThrowUserError(
-            "CantDeployNearGroup", ("typeID", new PyInt(typeId)), ("groupID", new PyInt(groupId)), ("distance", new PyReal(meters)));
+            "CantDeployNearGroup", ("typeID", new PyInt(typeId)), ("groupName", Py.Tuple(new PyInt(7), new PyInt(groupId))), ("distance", new PyReal(meters)));
     }
 
     // ── time ───────────────────────────────────────────────────────────────

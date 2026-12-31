@@ -168,7 +168,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         }
 
         if (structures is null || structureReprocessingAccess is null)
-            throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
+            throw ReprocessingDenied(null);
         var structure = await structures.GetAsync(facility.Id, call.Cancellation).ConfigureAwait(false);
         var services = structure is null
             ? new Dictionary<int, int>()
@@ -176,9 +176,12 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         if (structure is null || !structure.Snapshot.CoreInstalled || structure.Snapshot.DestroyedMs != 0
             || services.GetValueOrDefault(StructureServiceIds.Reprocessing) != ServiceState.Online
             || !await structureReprocessingAccess(CharacterOf(call.Session), facility.Id, call.Cancellation).ConfigureAwait(false))
-            throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
+            throw ReprocessingDenied(structure);
         return facility;
     }
+
+    private static MachoWrappedException ReprocessingDenied(StructureRecord? structure) => MachoErrors.ThrowUserError(
+        "StructureReprocessingDenied", ("structureName", new PyStr(structure?.Name ?? "this structure")));
 
     [Method("MachoResolveObject")]
     public PyValue MachoResolveObject(ServiceCall call) => new PyInt(MachoMessage.ProxyNodeId);
@@ -195,7 +198,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         if (isStructure)
         {
             if (structures is null || structureReprocessingAccess is null)
-                throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
+                throw ReprocessingDenied(null);
             var structure = await structures.GetAsync(facilityId, call.Cancellation).ConfigureAwait(false);
             var services = structure is null
                 ? new Dictionary<int, int>()
@@ -203,7 +206,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             if (structure is null || !structure.Snapshot.CoreInstalled || structure.Snapshot.DestroyedMs != 0
                 || services.GetValueOrDefault(StructureServiceIds.Reprocessing) != ServiceState.Online
                 || !await structureReprocessingAccess(CharacterOf(call.Session), facilityId, call.Cancellation).ConfigureAwait(false))
-                throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
+                throw ReprocessingDenied(structure);
         }
         var oid = $"N={MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
         _bound[oid] = new BoundFacility(facilityId, isStructure, call.Session.SessionId, CharacterOf(call.Session));
@@ -559,11 +562,11 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             ? await structures!.GetAsync(connection, transaction, facility.Id, forUpdate, cancellationToken).ConfigureAwait(false)
             : null;
         if (facility.IsStructure && (structure is null || !structure.Snapshot.CoreInstalled || structure.Snapshot.DestroyedMs != 0))
-            throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
+            throw ReprocessingDenied(structure);
         if (facility.IsStructure &&
             (await structures!.ServicesAsync(connection, transaction, facility.Id, cancellationToken).ConfigureAwait(false))
                 .GetValueOrDefault(StructureServiceIds.Reprocessing) != ServiceState.Online)
-            throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
+            throw ReprocessingDenied(structure);
         var station = facility.IsStructure ? null : stations.Get(facility.Id);
         if (!facility.IsStructure && station is null)
             throw Notify("Reprocessing is available in the station you are docked in.");

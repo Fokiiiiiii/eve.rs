@@ -784,7 +784,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 switch (await _ships.CheckAbandonedDroneScoopAsync(characterId, shipId, id, system, stillOut, cancellationToken).ConfigureAwait(false))
                 {
                     case DroneBayFull:
-                        refused.Add(new(InventoryWire.Id(id), NotEnoughDroneBaySpace()));
+                        refused.Add(new(InventoryWire.Id(id), await NotEnoughDroneBaySpaceAsync(characterId, shipId, system, drone.TypeId, cancellationToken)));
                         continue;
                     case not DroneScoopReady:
                         refused.Add(new(InventoryWire.Id(id), Refusal("That drone is not in local space.")));
@@ -829,7 +829,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 }
                 if (outcome is DroneBayFull)
                 {
-                    refused.Add(new(InventoryWire.Id(id), NotEnoughDroneBaySpace()));
+                    refused.Add(new(InventoryWire.Id(id), await NotEnoughDroneBaySpaceAsync(characterId, shipId, system, drone.TypeId, cancellationToken)));
                 }
                 else if (outcome is not DroneScooped)
                 {
@@ -844,7 +844,14 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         }
     }
 
-    private static PyValue NotEnoughDroneBaySpace() => Py.Tuple(new PyStr("NotEnoughDroneBaySpace"), new PyDict([]));
+    private async Task<PyValue> NotEnoughDroneBaySpaceAsync(long characterId, long shipId, int system, int typeId, CancellationToken cancellationToken)
+    {
+        var room = await _ships.DroneBayRoomInSpaceAsync(characterId, shipId, system, cancellationToken).ConfigureAwait(false);
+        await _statics.EnsureTypesAsync([typeId], cancellationToken).ConfigureAwait(false);
+        return Py.Tuple(new PyStr("NotEnoughDroneBaySpace"), Py.Dict(
+            ("volume", Py.Number(_statics.Type(typeId)?.Attributes.GetValueOrDefault(VolumeAttribute) ?? 0)),
+            ("available", Py.Number(room is { } bay ? Math.Max(0, bay.Capacity - bay.Used) : 0))));
+    }
 
     /// <summary>Capacity for the active ship's in-space drone-bay inventory (flag 87).</summary>
     public async Task<CharacterShips.Room?> RoomAsync(ClientSession session, long shipId, int flag, CancellationToken cancellationToken)

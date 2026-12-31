@@ -253,8 +253,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             var required = Volume(sample) * (singleton ? count : 1);
             var free = Math.Max(0, capacity - used);
             if (required > free + 0.000001)
-                throw MachoErrors.ThrowUserError("NoSpaceForThat", ("type", new PyInt(typeId)),
-                    ("free", new PyReal(Math.Round(free, 6))), ("required", new PyReal(Math.Round(required, 6))));
+                throw MachoErrors.ThrowUserError("NoSpaceForThat", ("itemTypeName", new PyInt(typeId)),
+                    ("volumeAvailable", new PyReal(Math.Round(free, 6))), ("itemVolume", new PyReal(Math.Round(required, 6))));
             used += required;
         }
     }

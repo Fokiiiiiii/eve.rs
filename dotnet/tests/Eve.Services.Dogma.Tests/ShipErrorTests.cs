@@ -76,7 +76,7 @@ public class ShipErrorTests
             Notified(wrongItem with { DestinationHoldFlag = CharacterShips.FighterBayFlag }));
         var (maintenanceError, maintenanceValues) = Say(wrongItem with { DestinationHoldFlag = CharacterShips.ShipMaintenanceBayFlag });
         Assert.Equal("NotEnoughCargoSpace", maintenanceError);
-        Assert.Equal(new PyInt(Module), Assert.Single(maintenanceValues).Value);
+        Assert.Equal(["available", "volume"], maintenanceValues.Keys.Order());
         var (assembledError, assembledValues) = Say(wrongItem with { DestinationHoldFlag = CharacterShips.CargoFlag });
         Assert.Equal("OwnerPopup", assembledError);
         Assert.Equal(new PyStr("Not enough space"), assembledValues["title"]);

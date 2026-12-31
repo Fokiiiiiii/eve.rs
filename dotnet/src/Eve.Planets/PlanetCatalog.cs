@@ -55,9 +55,12 @@ public sealed record TypeInfo(int TypeId, int GroupId, double Volume, long BaseP
 public sealed record Schematic(int SchematicId, double CycleSeconds, IReadOnlyDictionary<int, int> Inputs, IReadOnlyDictionary<int, int> Outputs, IReadOnlySet<int> PinTypes);
 
 /// <summary>Thrown for a refused change; the message is the client's error key (its UserError name).</summary>
-public sealed class PlanetRefusal(string key, string? detail = null) : Exception(detail ?? key)
+public sealed class PlanetRefusal(string key, string? detail = null, params (string Name, object Value)[] values) : Exception(detail ?? key)
 {
     public string Key { get; } = key;
+
+    /// <summary>What the client's text names: a type (typeName, ecu, skillName), a number or a text.</summary>
+    public IReadOnlyList<(string Name, object Value)> Values { get; } = values;
 }
 
 /// <summary>

@@ -34,7 +34,7 @@ public sealed partial class FleetProxyService(FleetStore store, Func<string, lon
         if (!advert.Value.IsVisible)
             throw MachoErrors.ThrowUserError("FleetNotAllowed");
         if (advert.Value.JoinLimit is { } joinLimit && snapshot.Members.Count >= joinLimit)
-            throw MachoErrors.ThrowUserError("FleetTooManyMembers");
+            throw MachoErrors.ThrowUserError("FleetTooManyMembers", ("num", new PyInt(joinLimit)));
         if (await store.FleetIdForCharacterAsync(characterId, call.Cancellation) is not null)
             throw MachoErrors.ThrowUserError("FleetError");
 
@@ -62,7 +62,8 @@ public sealed partial class FleetProxyService(FleetStore store, Func<string, lon
         }
         catch (FleetAtCapacityException)
         {
-            throw MachoErrors.ThrowUserError("FleetTooManyMembers");
+            throw MachoErrors.ThrowUserError("FleetTooManyMembers",
+                ("num", new PyInt(Math.Min(snapshot.MaxMemberCount, advert.Value.JoinLimit ?? snapshot.MaxMemberCount))));
         }
         catch (FleetJoinRequestLimitException)
         {

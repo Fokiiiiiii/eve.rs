@@ -134,7 +134,7 @@ public sealed class StructureAnchorAuthority
         var corporationId = session.GetInt("corporationID") ?? session.GetInt("corpid") ?? 0;
         if (corporationId is >= NpcCorporationFirst and < NpcCorporationLimit)
         {
-            throw MachoErrors.ThrowUserError("DropNeedsPlayerCorp");
+            throw MachoErrors.ThrowUserError("DropNeedsPlayerCorp", ("item", new PyInt((await _items.GetAsync(request.ItemId, cancellationToken))?.TypeId ?? 0)));
         }
         RequireRole(session);
 

@@ -64,6 +64,21 @@ public sealed class UserErrorContractTests
         AssertSmallNotice(MachoErrors.ForClient(original, "UnrelatedMethod").Payload);
     }
 
+    [Theory]
+    [InlineData("WarpScrambledByWarpDisruptionFieldGenerator")]
+    [InlineData("SystemCheck_JumpFailed_StandingsTooLow")]
+    [InlineData("SkillPrerequisitesForLaunching")]
+    [InlineData("OnlineHasSkillPrerequisites")]
+    [InlineData("CannotLoadNotEnoughCharges")]
+    [InlineData("StructureReprocessingDenied")]
+    [InlineData("CantEnterHighSec")]
+    [InlineData("ShpScoopSecureCC")]
+    public void Every_dialog_of_the_client_reaches_it(string key)
+    {
+        var original = MachoErrors.UserError(key);
+        Assert.Same(original, MachoErrors.ForClient(original));
+    }
+
     [Fact]
     public void A_client_dialog_keeps_its_arguments_and_drops_exception_diagnostics()
     {

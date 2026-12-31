@@ -60,7 +60,7 @@ public sealed partial class SkillHandlerService
         if (itemIds.Count > MaximumSkillOperationEntries)
             throw MachoErrors.ThrowUserError("SkillBulkLimitExceeded");
         if (session.CharacterId is not { } character)
-            throw MachoErrors.ThrowUserError("SkillExtractorNotDockedInStation");
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Only a character can inject skills.")));
         var station = session.DockedLocationId;
         var shipId = session.GetInt("shipid");
         using var access = PgItemStore.AuthorizeSecureContainerItems(session.SecureContainerGrants(), character,

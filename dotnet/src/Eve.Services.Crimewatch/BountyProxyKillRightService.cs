@@ -21,7 +21,8 @@ public sealed class BountyProxyKillRightService(
     Func<long, long, int, JsonObject, string?, CancellationToken, Task>? notificationWriter = null,
     Func<long>? nowUnixMs = null,
     Func<ServiceCall, ValueTask<PyValue?>>? bountyRpcHandler = null,
-    Func<long, CancellationToken, Task<(long CorporationId, long AllianceId)>>? resolveOrganization = null) : IService
+    Func<long, CancellationToken, Task<(long CorporationId, long AllianceId)>>? resolveOrganization = null,
+    CharacterSessions? sessions = null) : IService
 {
     public string Name => "bountyProxy";
 
@@ -179,6 +180,7 @@ public sealed class BountyProxyKillRightService(
                 restrictedTo is null ? KillRightNotificationTypes.AvailableOpen : KillRightNotificationTypes.Available,
                 data, $"kill-right-sale:{killRightId}:{now}", call.Cancellation);
         }
+        sessions?.Of(right.TargetCharacterId)?.SendNotification("OnKillRightForYouSold", "clientID", new PyLong(killRightId));
         return new PyList([Payload(listed)]);
     }
 

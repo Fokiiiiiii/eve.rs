@@ -31,7 +31,7 @@ public sealed partial class DogmaIMService
         {
             "NOT_IN_SPACE" or "NO_SHIP_IN_SPACE" or "SHIP_NOT_FOUND" => MachoErrors.ThrowUserError("DeniedShipChanged"),
             "TARGET_SELF" => MachoErrors.ThrowUserError("DeniedTargetSelf"),
-            "SOURCE_WARPING" => MachoErrors.ThrowUserError("DeniedTargetSelfWarping"),
+            "SOURCE_WARPING" => MachoErrors.ThrowUserError("DeniedTargetSelfWarping", ("targetName", refusal.TargetType > 0 ? Type(refusal.TargetType) : new PyStr("that target"))),
             "TARGET_WARPING" => MachoErrors.ThrowUserError("DeniedTargetOtherWarping", ("targetName", refusal.TargetType > 0 ? Type(refusal.TargetType) : new PyStr("that target"))),
             "TARGET_OUT_OF_RANGE" => MachoErrors.ThrowUserError(
                 "TargetNotWithinRangeGeneric",

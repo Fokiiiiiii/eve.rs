@@ -22,7 +22,7 @@ public sealed partial class DogmaIMService
         }
         if (start.MissingPaste.Count > 0)
         {
-            throw MachoErrors.ThrowUserError("NotEnoughRepairMaterialToFinishAllRepairs");
+            throw MachoErrors.ThrowUserError("NotEnoughRepairMaterialToFinishAllRepairs", ("typeName", new PyStr("Nanite Repair Paste")));
         }
         return start.Started.Count > 0 ? PyBool.True : PyBool.False;
     }

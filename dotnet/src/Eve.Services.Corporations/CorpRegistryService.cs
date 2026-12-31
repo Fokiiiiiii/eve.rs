@@ -1180,7 +1180,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var actor = call.Session.CharacterId;
         var member = actor is { } id ? await store.MemberAsync(id,call.Cancellation) : null;
         if (corp is null || actor is null || member is null || member.CorporationId != corp.Id)
-            return Py.Tuple(new PyInt(0),new PyStr("CrpAccessDenied"),new PyDict([]));
+            return Py.Tuple(new PyInt(0),new PyStr("CrpAccessDenied"),Py.Dict(("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles")))));
         if (corp.CeoId == actor)
             return Py.Tuple(new PyInt(0),new PyStr("CrpCEOCanNotQuit"),new PyDict([]));
         // The client puts this text in its confirmation as it is.

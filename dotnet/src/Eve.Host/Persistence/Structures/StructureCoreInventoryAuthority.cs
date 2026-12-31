@@ -59,7 +59,7 @@ internal sealed class StructureCoreInventoryAuthority(
         // Installation, damage and unanchoring serialize on the same structure row.
         if (await structures.GetAsync(connection, transaction, structureId, true, cancellationToken) is not { } structure
             || !IsLive(structure))
-            throw MachoErrors.ThrowUserError("NoSpaceForThat");
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
         if (corporationId <= 0 || structure.OwnerCorporationId != corporationId)
             throw MachoErrors.ThrowUserError("CrpAccessDenied",
                 ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
@@ -69,7 +69,7 @@ internal sealed class StructureCoreInventoryAuthority(
 
         await statics.EnsureTypesAsync([structure.TypeId], cancellationToken);
         if (RequiredCoreType(statics.Type(structure.TypeId)) is not { } requiredType)
-            throw MachoErrors.ThrowUserError("NoSpaceForThat");
+            throw Notify("This structure cannot hold a Quantum Core.");
 
         foreach (var itemId in itemIds)
         {
@@ -85,7 +85,7 @@ internal sealed class StructureCoreInventoryAuthority(
 
             await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
             if (statics.Type(item.TypeId) is not { GroupId: DeedGroup } coreType)
-                throw MachoErrors.ThrowUserError("NoSpaceForThat", ("type", new PyInt(item.TypeId)));
+                throw Notify("Only a Quantum Core can be placed there.");
             if (item.TypeId != requiredType)
                 throw Notify($"This structure requires core type {requiredType}.");
 

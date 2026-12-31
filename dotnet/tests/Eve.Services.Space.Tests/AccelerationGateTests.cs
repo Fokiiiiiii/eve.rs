@@ -343,7 +343,7 @@ public sealed class AccelerationGateTests
         var far = new Rig(new ShipClass(GroupId: 25, RaceId: 1), new CommandReply(false, 0, "TOO_FAR_FROM_GATE"));
         far.Build();
         var tooFar = await Assert.ThrowsAsync<MachoWrappedException>(() => far.Gates.ActivateAsync(far.Session, gateId, CancellationToken.None));
-        Assert.Equal("TargetTooFar", UserError(tooFar).Name);
+        Assert.Equal("DunGateTooFarAway", UserError(tooFar).Name);
 
         var warping = new Rig(new ShipClass(GroupId: 25, RaceId: 1), new CommandReply(false, 0, "IN_WARP"));
         warping.Build();

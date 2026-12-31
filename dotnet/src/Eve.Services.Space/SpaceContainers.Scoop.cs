@@ -103,6 +103,11 @@ public sealed partial class SpaceContainers
         // The client opens scoopable cans and wrecks at the same 2,500 m range. The common opener also proves the item is in the active scene.
         if (await OpenAsync(session, itemId, cancellationToken) is null)
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
+        // The client asks for the general password (1) when it gets this error and scoops again with it.
+        if (secure && await _items.WithSecureContainerAsync(itemId, cancellationToken, (connection, transaction, current) =>
+                _items.ReadSecurePasswordAsync(connection, transaction, current.Id, 1, cancellationToken)) is { } state
+            && !PgItemStore.VerifySecurePassword(password, state.Verifier))
+            throw MachoErrors.ThrowUserError("ShpScoopSecureCC");
         Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task>? theft = null;
         if (isCargoContainer)
         {

@@ -1,4 +1,5 @@
 using Eve.Inventory;
+using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Inventory;
 using Eve.Ships;
@@ -103,7 +104,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : IAssetSaf
             }
             catch (Exception error) when (error is InsufficientFundsException or WalletNotFoundException)
             {
-                throw MachoErrors.ThrowUserError("NotEnoughMoney");
+                throw MachoErrors.ThrowUserError("NotEnoughMoney", ("amount", new PyReal((double)fee)),
+                    ("balance", new PyReal((double)((error as InsufficientFundsException)?.AvailableBalance ?? 0m))));
             }
         }
 

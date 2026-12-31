@@ -278,6 +278,11 @@ public sealed class PersistenceStructureProfilesRpcBackend(
         var profiles = root["profilesByID"] as JsonObject;
         if (target is null || profiles is null)
             return;
+        var structures = await readTable("structures", cancellationToken).ConfigureAwait(false);
+        var used = structures.Count(entry => entry.Value is JsonObject structure && !Truthy(structure["destroyedAt"]) &&
+            Integer(structure["ownerCorpID"] ?? structure["ownerID"]) == corporationId && Integer(structure["profileID"]) == profileId);
+        if (used > 0)
+            throw MachoErrors.ThrowUserError("CannotDeleteStructureProfileInUse", ("numStructures", new PyInt(used)));
         var wasDefault = Truthy(target["isDefault"]);
         profiles.Remove(profileId.ToString(CultureInfo.InvariantCulture));
         var remaining = ListProfiles(root, corporationId);

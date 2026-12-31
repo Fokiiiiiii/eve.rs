@@ -402,7 +402,9 @@ public sealed partial class OfficeManagerService(
         (!authority.Corporation.CeoRolesSuspended && authority.Corporation.CeoId == actor) ||
         (authority.Roles.AtAll & CorporationRoles.Director) != 0;
 
-    private static MachoWrappedException ClientError(string message) => new(MachoErrors.UserError(message));
+    private static MachoWrappedException ClientError(string message) => message == "CrpAccessDenied"
+        ? MachoErrors.ThrowUserError(message, ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))))
+        : new(MachoErrors.UserError(message));
 
     private static MachoWrappedException NotEnoughMoney(decimal amount, decimal? balance) =>
         MachoErrors.ThrowUserError("NotEnoughMoney",

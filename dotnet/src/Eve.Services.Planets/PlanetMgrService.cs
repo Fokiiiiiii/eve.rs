@@ -222,7 +222,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         }
         catch (PlanetRefusal refusal)
         {
-            throw MachoErrors.ThrowUserError(refusal.Key);
+            throw UserErrorOf(refusal);
         }
     }
 
@@ -589,6 +589,15 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         return Py.Tuple(new PyLong(times.Item1), new PyLong(times.Item2));
     }
 
+    /// <summary>A colony rule's refusal as the client's dialog, with the values its text names.</summary>
+    internal static MachoWrappedException UserErrorOf(PlanetRefusal refusal) => MachoErrors.ThrowUserError(refusal.Key,
+        [.. refusal.Values.Select(entry => (entry.Name, entry.Value switch
+        {
+            string text => (PyValue)new PyStr(text),
+            int type when entry.Name is "typeName" or "ecu" or "skillName" => Py.Tuple(new PyInt(4), new PyInt(type)),
+            _ => new PyLong(Convert.ToInt64(entry.Value, System.Globalization.CultureInfo.InvariantCulture)),
+        }))]);
+
     private sealed class ChangeContext(NpgsqlConnection connection, NpgsqlTransaction transaction, long owner, long planetId, ClientSession? session)
     {
         public NpgsqlConnection Connection { get; } = connection;
@@ -621,7 +630,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         }
         catch (PlanetRefusal refusal)
         {
-            throw MachoErrors.ThrowUserError(refusal.Key);
+            throw UserErrorOf(refusal);
         }
     }
 

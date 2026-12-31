@@ -199,13 +199,16 @@ public sealed class ShipScoopingHostTests
         var (session, bound, container, _, _, owner, ship) = await MakeSpaceContainerAsync(rig, 3467, null, shipTypeId: 28606);
         long child;
         var passwordRevision = Guid.NewGuid();
+        var verifier = new byte[48];
+        System.Security.Cryptography.Rfc2898DeriveBytes.Pbkdf2("open-me", verifier.AsSpan(0, 16), verifier.AsSpan(16), 600_000,
+            System.Security.Cryptography.HashAlgorithmName.SHA256);
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             child = await rig.Items.CreateAsync(connection, transaction,
                 new NewItem(34, owner, container, CharacterShips.ContainerFlag, 5, Singleton: false));
             await rig.Items.SetSecurePasswordAsync(connection, transaction,
-                container, 1, new byte[48], passwordRevision, audit: false, token: default);
+                container, 1, verifier, passwordRevision, audit: false, token: default);
             await transaction.CommitAsync();
         }
         Assert.True(await rig.Items.SetCustomNameAsync(container, "Field supplies"));
@@ -227,7 +230,14 @@ public sealed class ShipScoopingHostTests
         Assert.False(await rig.Items.CanReadSecureContainerAsync(container, new HashSet<Guid>(), default));
         Assert.True(await rig.Items.CanReadSecureContainerAsync(container, new HashSet<Guid> { passwordRevision }, default));
 
-        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, bound, "Scoop", new PyLong(container)));
+        foreach (var password in new PyValue[][] { [], [new PyStr("wrong-one")] })
+        {
+            var refused = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+                rig.RegisteredCallAsync(session, bound, "Scoop", [new PyLong(container), .. password]));
+            Assert.Equal("ShpScoopSecureCC", refused.Error.UserErrorMessage);
+        }
+        Assert.NotNull(await rig.SpaceItems.GetAsync(container));
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, bound, "Scoop", new PyLong(container), new PyStr("open-me")));
         Assert.Null(await rig.SpaceItems.GetAsync(container));
         var recovered = (await rig.Items.GetAsync(container))!;
         Assert.Equal((ship, "Field supplies"), (recovered.LocationId, recovered.CustomName));

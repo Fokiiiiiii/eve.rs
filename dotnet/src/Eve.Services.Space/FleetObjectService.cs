@@ -335,7 +335,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
             if (advert?.JoinLimit is { } joinLimit)
                 capacity = Math.Min(capacity, Math.Max(1, joinLimit));
             if (current is not null && current.Members.Count >= capacity)
-                throw MachoErrors.ThrowUserError("FleetTooManyMembers");
+                throw MachoErrors.ThrowUserError("FleetTooManyMembers", ("num", new PyInt(capacity)));
             throw MachoErrors.ThrowUserError("FleetNotFound");
         }
 

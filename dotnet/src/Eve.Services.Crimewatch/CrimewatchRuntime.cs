@@ -15,6 +15,7 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
     private readonly SemaphoreSlim _engagementGate = new(1, 1);
     private readonly ConcurrentDictionary<long, (long SessionId, CombatTimers Timers)> _told = new();
     private readonly Dictionary<long, (IReadOnlyList<long> Criminals, IReadOnlyList<long> Suspects)> _flagsTold = [];
+    private readonly Dictionary<long, IReadOnlyList<long>> _disapprovalTold = [];
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(long CharacterId, long SolarSystemId), byte> _concordResponses = new();
     private readonly ConcurrentDictionary<(long CharacterId, long ModuleId), ModuleCombatActivity> _moduleCombatActivities = new();
     private readonly ConcurrentDictionary<(long FirstCharacterId, long SecondCharacterId), byte> _ongoingEngagements = new();
@@ -1235,6 +1236,16 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
         {
             return;
         }
+        var disapproved = await store.DisapprovedInAsync(solarSystemId, now, cancellationToken);
+        var wasDisapproved = _disapprovalTold.GetValueOrDefault(solarSystemId, []);
+        if (disapproved.Count == 0)
+            _disapprovalTold.Remove(solarSystemId);
+        else
+            _disapprovalTold[solarSystemId] = disapproved;
+        if (!disapproved.SequenceEqual(wasDisapproved))
+            foreach (var session in sessions.InSolarSystem(solarSystemId))
+                session.SendNotification("OnSystemDisapprovalFlagUpdates", "clientID",
+                    Ids(wasDisapproved.Except(disapproved)), Ids(disapproved.Except(wasDisapproved)));
         var (criminals, suspects) = await store.FlaggedInAsync(solarSystemId, now, cancellationToken);
         var (wasCriminals, wasSuspects) = _flagsTold.GetValueOrDefault(solarSystemId, ([], []));
         var idle = wasCriminals.Except(criminals).Concat(wasSuspects.Except(suspects)).Distinct().Order().ToList();

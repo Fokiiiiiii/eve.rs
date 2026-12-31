@@ -200,7 +200,7 @@ public sealed partial class PlanetMgrService
         }
         catch (PlanetRefusal refusal)
         {
-            throw MachoErrors.ThrowUserError(refusal.Key);
+            throw PlanetMgrService.UserErrorOf(refusal);
         }
     }
 
@@ -246,7 +246,8 @@ public sealed partial class PlanetMgrService
         if (item.LocationId != officeId || item.OwnerId != owner || item.Flag != HangarFlag)
             throw MachoErrors.ThrowUserError("CannotImportEndpointNotFound");
         if (quantity < 1 || quantity > item.Quantity)
-            throw MachoErrors.ThrowUserError("RouteFailedValidationExpeditedSourceLacksCommodityQty");
+            throw MachoErrors.ThrowUserError("RouteFailedValidationExpeditedSourceLacksCommodityQty",
+                ("typeName", Py.Tuple(new PyInt(4), new PyInt(item.TypeId))), ("qty", new PyLong(quantity)));
         colony.ImportToLaunchpad(launchpadId, item.TypeId, quantity);
         imported[item.TypeId] = imported.GetValueOrDefault(item.TypeId) + quantity;
         var remaining = item.Quantity - quantity;

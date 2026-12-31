@@ -1836,7 +1836,7 @@ public class ControlTowerHostTests
         rig.Sim.MeasureAnswer = 100_000;
         rig.Sim.PositionAnswers[ship] = [position[0] + 100_000, position[1], position[2]];
         var tooFar = await Assert.ThrowsAsync<MachoWrappedException>(OpenArrayAsync);
-        Assert.Equal("TargetTooFar", tooFar.Error.UserErrorMessage);
+        Assert.Equal("NotCloseEnoughToOpen", tooFar.Error.UserErrorMessage);
         rig.Sim.MeasureAnswer = 0;
         rig.Sim.PositionAnswers[ship] = position;
         await rig.Deployed.SetTowerStateAsync(array, "offline");
@@ -2026,7 +2026,7 @@ public class ControlTowerHostTests
         rig.Sim.PositionAnswers[tower] = [0, 0, 0];
         rig.Sim.PositionAnswers[ship] = [100_000, 0, 0];
         var far = await Assert.ThrowsAsync<MachoWrappedException>(() => OpenStarbaseInventoryAsync(rig, session, array));
-        Assert.Equal("TargetTooFar", far.Error.UserErrorMessage);
+        Assert.Equal("NotCloseEnoughToOpen", far.Error.UserErrorMessage);
         rig.Sim.MeasureAnswer = 0;
         session.Set("isCEO", PyBool.False);
         session.Set("corprole", new PyLong(1L << 21));

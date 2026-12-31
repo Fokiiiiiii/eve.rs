@@ -213,7 +213,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 depot.GroupId != type.GroupId || !AvailableStorage(depot, solarSystem, item.OwnerId, _nowUnixMs()))
                 throw MachoErrors.ThrowUserError("FakeItemNotFound");
             if (await MeasureContainerAsync(session, [containerId], cancellationToken) > OpenRange)
-                throw MachoErrors.ThrowUserError("TargetTooFar");
+                throw MachoErrors.ThrowUserError(siteRangeError, ("maxdist", new PyInt((int)OpenRange)));
             return (item, false);
         }
         if (type.GroupId == ControlTowerGroup && _deployed is not null &&
@@ -265,7 +265,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             : [(double)containerId];
         if (await MeasureContainerAsync(session, args, cancellationToken) > OpenRange
             && !(abandoning && type.GroupId is CanGroup or WreckGroup))
-            throw MachoErrors.ThrowUserError("TargetTooFar");
+            throw MachoErrors.ThrowUserError(siteRangeError, ("maxdist", new PyInt((int)OpenRange)));
         return (item, false);
     }
 

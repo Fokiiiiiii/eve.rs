@@ -625,7 +625,7 @@ public sealed partial class SpaceSessions
     {
         "NOT_IN_SPACE" or "NO_SHIP_IN_SPACE" or "SHIP_NOT_FOUND" or "SHIP_ID_MISMATCH" or "WRONG_SOLAR_SYSTEM" => MachoErrors.ThrowUserError("DeniedShipChanged"),
         "STARGATE_NOT_FOUND" or "STARGATE_DESTINATION_MISMATCH" => MachoErrors.ThrowUserError("TargetingAttemptCancelled"),
-        "TOO_FAR_FROM_STARGATE" => MachoErrors.ThrowUserError("NotCloseEnoughToJump"),
+        "TOO_FAR_FROM_STARGATE" => MachoErrors.ThrowUserError("NotCloseEnoughToJump", ("maxdist", new PyInt(StructureJumpRangeMeters))),
         "STARGATE_NOT_ACTIVE" => MachoErrors.ThrowUserError("CustomInfo", ("info", Py.Tuple(new PyInt(101), new PyStr("UI/GateIcons/GateClosed")))),
         "IN_WARP" => MachoErrors.ThrowUserError("ShipInWarp"),
         "STARGATE_JUMP_IN_PROGRESS" => MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("Stargate jump already in progress."))),

@@ -1,5 +1,6 @@
 using Eve.Inventory;
 using Eve.Macho;
+using Eve.Marshal;
 using Eve.Services.Ships;
 using Eve.Ships;
 
@@ -60,7 +61,7 @@ public sealed partial class SpaceContainers
         fleet &= distance <= OpenRange;
         maintenance &= distance <= MaintenanceBayUseRange;
         if (!fleet && !maintenance)
-            throw MachoErrors.ThrowUserError("TargetTooFar");
+            throw MachoErrors.ThrowUserError("NotCloseEnoughToOpen", ("maxdist", new PyInt((int)OpenRange)));
         return new SharedShipBays(ship, fleet, maintenance);
     }
 

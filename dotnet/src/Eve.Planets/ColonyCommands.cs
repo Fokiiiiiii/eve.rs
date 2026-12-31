@@ -122,7 +122,7 @@ public sealed partial class Colony
             Routes.Clear();
             return new CommandOutcome(cost, true);
         }
-        if (cost > ctx.Balance) throw new PlanetRefusal("CannotBuildNotEnoughCash");
+        if (cost > ctx.Balance) throw new PlanetRefusal("CannotBuildNotEnoughCash", null, ("cost", FormattableString.Invariant($"{cost:N2} ISK")));
         return new CommandOutcome(cost, false);
     }
 
@@ -213,9 +213,9 @@ public sealed partial class Colony
             if (CommandCenter is not null) throw new PlanetRefusal("CannotBuildMultipleCommandPins");
             if (ctx.PlanetsOwned > 0)
             {
-                if (ctx.ConsolidationLevel < 0) throw new PlanetRefusal("CannotPlaceCommandCenterNotEnoughSkill", "maxPlanets 1");
+                if (ctx.ConsolidationLevel < 0) throw new PlanetRefusal("CannotPlaceCommandCenterNotEnoughSkill", "maxPlanets 1", ("maxPlanets", 1));
                 if (ctx.ConsolidationLevel < ctx.PlanetsOwned)
-                    throw new PlanetRefusal("CannotPlaceCommandCenterNotEnoughSkill", $"maxPlanets {ctx.PlanetsOwned}");
+                    throw new PlanetRefusal("CannotPlaceCommandCenterNotEnoughSkill", $"maxPlanets {ctx.PlanetsOwned}", ("maxPlanets", ctx.PlanetsOwned));
             }
         }
         else if (CommandCenter is null)
@@ -228,9 +228,9 @@ public sealed partial class Colony
         var cpuUsage = t.Attr(PlanetAttr.CpuLoad);
         var powerUsage = t.Attr(PlanetAttr.PowerLoad);
         if (t.Attr(PlanetAttr.CpuOutput) <= 0 && cpuUsage + CpuUsage > CpuSupply)
-            throw new PlanetRefusal("CannotAddToColonyCPUUsageExceeded", t.TypeId.ToString());
+            throw new PlanetRefusal("CannotAddToColonyCPUUsageExceeded", t.TypeId.ToString(), ("typeName", t.TypeId));
         if (t.Attr(PlanetAttr.PowerOutput) <= 0 && powerUsage + PowerUsage > PowerSupply)
-            throw new PlanetRefusal("CannotAddToColonyPowerUsageExceeded", t.TypeId.ToString());
+            throw new PlanetRefusal("CannotAddToColonyPowerUsageExceeded", t.TypeId.ToString(), ("typeName", t.TypeId));
 
         var pin = new Pin { Id = pinId, TypeId = typeId, Kind = kind, OwnerId = OwnerId, LastRunTime = null, State = 0 };
         pin.Latitude = ClampLatitude(latitude);
@@ -271,8 +271,8 @@ public sealed partial class Colony
         var link = new Link { End1 = end1, End2 = end2, TypeId = typeId, Level = level };
         var addCpu = LinkCpuUsage(link, level);
         var addPower = LinkPowerUsage(link, level);
-        if (addCpu + CpuUsage > CpuSupply) throw new PlanetRefusal("CannotAddToColonyCPUUsageExceeded", Catalog.Type(typeId).TypeId.ToString());
-        if (addPower + PowerUsage > PowerSupply) throw new PlanetRefusal("CannotAddToColonyPowerUsageExceeded", Catalog.Type(typeId).TypeId.ToString());
+        if (addCpu + CpuUsage > CpuSupply) throw new PlanetRefusal("CannotAddToColonyCPUUsageExceeded", Catalog.Type(typeId).TypeId.ToString(), ("typeName", typeId));
+        if (addPower + PowerUsage > PowerSupply) throw new PlanetRefusal("CannotAddToColonyPowerUsageExceeded", Catalog.Type(typeId).TypeId.ToString(), ("typeName", typeId));
         Links[(end1, end2)] = link;
     }
 
@@ -291,13 +291,13 @@ public sealed partial class Colony
         (end1, end2) = Ordered(end1, end2);
         if (!Links.TryGetValue((end1, end2), out var link)) throw new PlanetRefusal("PinDoesNotExist");
         level = Math.Max(0, level);
-        if (level > PlanetRules.LinkMaxLevel) throw new PlanetRefusal("CannotUpgradeLinkAlreadyMaxed");
+        if (level > PlanetRules.LinkMaxLevel) throw new PlanetRefusal("CannotUpgradeLinkAlreadyMaxed", null, ("typeName", link.TypeId));
         if (level > link.Level)
         {
             var cpuDelta = LinkCpuUsage(link, level) - LinkCpuUsage(link, link.Level);
             var powerDelta = LinkPowerUsage(link, level) - LinkPowerUsage(link, link.Level);
-            if (cpuDelta + CpuUsage > CpuSupply) throw new PlanetRefusal("CannotAddToColonyCPUUsageExceeded");
-            if (powerDelta + PowerUsage > PowerSupply) throw new PlanetRefusal("CannotAddToColonyPowerUsageExceeded");
+            if (cpuDelta + CpuUsage > CpuSupply) throw new PlanetRefusal("CannotAddToColonyCPUUsageExceeded", null, ("typeName", link.TypeId));
+            if (powerDelta + PowerUsage > PowerSupply) throw new PlanetRefusal("CannotAddToColonyPowerUsageExceeded", null, ("typeName", link.TypeId));
         }
         link.Level = level;
     }
@@ -324,11 +324,11 @@ public sealed partial class Colony
         if (checkProduction && IsProducer(source))
         {
             var used = RoutedQuantity(source.Id, typeId);
-            var made = MaximumRouteOutput(source, typeId) ?? throw new PlanetRefusal("CreateRouteCommodityNotProduced");
-            if (quantity > made - used) throw new PlanetRefusal("CreateRouteCommodityProductionTooSmall");
+            var made = MaximumRouteOutput(source, typeId) ?? throw new PlanetRefusal("CreateRouteCommodityNotProduced", null, ("typeName", typeId));
+            if (quantity > made - used) throw new PlanetRefusal("CreateRouteCommodityProductionTooSmall", null, ("typeName", typeId));
         }
         if (IsConsumer(dest) && !dest.Demands.ContainsKey(typeId))
-            throw new PlanetRefusal("CreateRouteDestinationCannotAcceptCommodity");
+            throw new PlanetRefusal("CreateRouteDestinationCannotAcceptCommodity", null, ("typeName", typeId));
         var volume = Catalog.Type(typeId).Volume * quantity;
         long cycle;
         if (IsProducer(source)) cycle = CycleOf(source) ?? 0;
@@ -404,7 +404,7 @@ public sealed partial class Colony
         if (pin.Kind != PinKind.CommandCenter) throw new PlanetRefusal("CanOnlyLaunchFromCommandCenters");
         if (level <= Level) throw new PlanetRefusal("CannotDowngradeCommandCenter");
         if (level > PlanetRules.CommandCenterMaxLevel) throw new PlanetRefusal("CannotUpgradeCommandCenterAboveMax");
-        if (level > ctx.CommandCenterSkill) throw new PlanetRefusal("CantUpgradeCommandCenterSkillRequired");
+        if (level > ctx.CommandCenterSkill) throw new PlanetRefusal("CantUpgradeCommandCenterSkillRequired", null, ("skillName", 2505), ("requestedLevel", level), ("currentLevel", ctx.CommandCenterSkill));
         var cost = PlanetRules.UpgradeCost(Level, level);
         Level = level;
         return cost;
@@ -417,7 +417,7 @@ public sealed partial class Colony
         if (latitude < 0 || latitude > Math.PI) throw new PlanetRefusal("InvalidHeadPosition");
         if (longitude < 0 || longitude > 2 * Math.PI) throw new PlanetRefusal("InvalidHeadPosition");
         var angle = new SurfacePoint(Radius, ecu.Longitude, ecu.Latitude).AngleTo(new SurfacePoint(Radius, longitude, latitude));
-        if (angle > AreaOfInfluence(ecu)) throw new PlanetRefusal("CannotPlaceHeadTooFarAway");
+        if (angle > AreaOfInfluence(ecu)) throw new PlanetRefusal("CannotPlaceHeadTooFarAway", null, ("maxDist", FormattableString.Invariant($"{AreaOfInfluence(ecu) * Radius / 1000:N0} km")));
     }
 
     /// <summary>AddExtractorHead (baseColony.ValidateAddExtractorHead). Heads are kept sorted by id.</summary>
@@ -429,8 +429,8 @@ public sealed partial class Colony
         if (IsActive(ecu)) throw new PlanetRefusal("PinProgramActive");
         var cpuDelta = PinCpuUsage(ecu, ecu.Heads.Count + 1) - PinCpuUsage(ecu);
         var powerDelta = PinPowerUsage(ecu, ecu.Heads.Count + 1) - PinPowerUsage(ecu);
-        if (cpuDelta + CpuUsage > CpuSupply) throw new PlanetRefusal("CannotAddToColonyCPUUsageExceeded", "ExtractorHead");
-        if (powerDelta + PowerUsage > PowerSupply) throw new PlanetRefusal("CannotAddToColonyPowerUsageExceeded", "ExtractorHead");
+        if (cpuDelta + CpuUsage > CpuSupply) throw new PlanetRefusal("CannotAddToColonyCPUUsageExceeded", "ExtractorHead", ("typeName", "Extractor Head"));
+        if (powerDelta + PowerUsage > PowerSupply) throw new PlanetRefusal("CannotAddToColonyPowerUsageExceeded", "ExtractorHead", ("typeName", "Extractor Head"));
         CheckHeadPosition(ecu, latitude, longitude);
         ecu.Heads.Add(new Head(headId, latitude, longitude));
         ecu.Heads.Sort((x, y) => x.Id.CompareTo(y.Id));
@@ -510,8 +510,9 @@ public sealed partial class Colony
         var ecu = EcuOf(pinId);
         // a program is refused until its install cooldown ends, for a change and for a stop alike (ecuPin.CanInstallProgram)
         if (checkCooldown && ecu.ProgramType is not null && ecu.ExpiryTime > CurrentSimTime &&
-            ecu.InstallTime + PlanetRules.ProgramInstallCooldown > CurrentSimTime)
-            throw new PlanetRefusal("CantInstallProgramNeedsCooldown");
+            ecu.InstallTime + PlanetRules.ProgramInstallCooldown is { } ready && ready > CurrentSimTime)
+            throw new PlanetRefusal("CantInstallProgramNeedsCooldown", null, ("ecu", ecu.TypeId),
+                ("timeDiff", FormattableString.Invariant($"{Math.Ceiling(TimeSpan.FromTicks(ready - CurrentSimTime).TotalSeconds)} seconds")));
         if (ecu.Heads.Count < 1) typeId = null;
         if (!double.IsFinite(headRadius) || headRadius < PlanetRules.RadiusMin || headRadius > PlanetRules.RadiusMax) throw new PlanetRefusal("InvalidProgramRadius");
 
@@ -716,9 +717,9 @@ public sealed partial class Colony
         if (!IsStorageLike(source)) throw new PlanetRefusal("RouteFailedValidationExpeditedSourceNotStorage");
         foreach (var (type, qty) in commodities)
         {
-            if (!source.Contents.TryGetValue(type, out var have)) throw new PlanetRefusal("RouteFailedValidationExpeditedSourceLacksCommodity");
-            if (qty > have) throw new PlanetRefusal("RouteFailedValidationExpeditedSourceLacksCommodityQty");
-            if (CanAccept(dest, type, qty) < 1) throw new PlanetRefusal("RouteFailedValidationExpeditedDestinationCannotAccept");
+            if (!source.Contents.TryGetValue(type, out var have)) throw new PlanetRefusal("RouteFailedValidationExpeditedSourceLacksCommodity", null, ("typeName", type));
+            if (qty > have) throw new PlanetRefusal("RouteFailedValidationExpeditedSourceLacksCommodityQty", null, ("typeName", type), ("qty", qty));
+            if (CanAccept(dest, type, qty) < 1) throw new PlanetRefusal("RouteFailedValidationExpeditedDestinationCannotAccept", null, ("typeName", type));
         }
         double? minimum = null;
         for (var i = 1; i < path.Count; i++)
@@ -771,7 +772,7 @@ public sealed partial class Colony
     {
         var pad = PinOf(pinId);
         if (pad.Kind != PinKind.Launchpad) throw new PlanetRefusal("CannotImportEndpointNotFound");
-        if (quantity < 1 || pad.Contents.GetValueOrDefault(typeId) < quantity) throw new PlanetRefusal("RouteFailedValidationExpeditedSourceLacksCommodityQty");
+        if (quantity < 1 || pad.Contents.GetValueOrDefault(typeId) < quantity) throw new PlanetRefusal("RouteFailedValidationExpeditedSourceLacksCommodityQty", null, ("typeName", typeId), ("qty", quantity));
         RemoveCommodity(pad, typeId, quantity);
     }
 

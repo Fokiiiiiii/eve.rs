@@ -41,7 +41,9 @@ public sealed class PersistenceCrimewatchCallbacks(
     Eve.GameStore.GameStoreCache cache,
     Eve.Services.CharacterSessions sessions,
     Func<long, CancellationToken, Task<Eve.Relations.Affiliation>> affiliationOf,
-    Func<long> nowUnixMs)
+    Func<long> nowUnixMs,
+    Func<long, CancellationToken, ValueTask<CharMgrPersonalData?>> readPersonalData,
+    Func<int, Eve.Universe.SolarSystemInfo?> solarSystemOf)
     : Eve.Services.Crimewatch.ICrimewatchPersistenceCallbacks
 {
     private const string RuntimeTable = "crimewatchRuntime";
@@ -76,6 +78,15 @@ public sealed class PersistenceCrimewatchCallbacks(
         }).ToArray();
     }
 
+    /// <summary>Where a duel can be offered: the same station or the same space, never inside a structure.</summary>
+    private static (string Kind, long Id)? DuelLocation(Eve.Services.ClientSession session) =>
+        session.GetInt("structureid") is not null ? null
+        : session.GetInt("stationid") is { } station ? ("station", station)
+        : session.GetInt("solarsystemid") is { } system ? ("space", system) : null;
+
+    /// <summary>An owner in an error's text, which the client shows by name (UE_OWNERID).</summary>
+    private static PyValue OwnerName(long characterId) => Py.Tuple(new PyInt(2), new PyLong(characterId));
+
     public async Task<long?> StartDuelChallengeAsync(
         long challengerCharacterId,
         long targetCharacterId,
@@ -90,7 +101,12 @@ public sealed class PersistenceCrimewatchCallbacks(
 
         var challenger = sessions.Of(challengerCharacterId);
         var target = sessions.Of(targetCharacterId);
-        if (challenger?.CharacterId != challengerCharacterId || target?.CharacterId != targetCharacterId)
+        if (challenger?.CharacterId != challengerCharacterId || target?.CharacterId != targetCharacterId ||
+            DuelLocation(challenger) is not { } location || location != DuelLocation(target))
+            throw MachoErrors.ThrowUserError("DuelChallengeFailNoSesssionForTarget", ("targetCharID", OwnerName(targetCharacterId)));
+        // duels need CONCORD's or the empires' law, and Exordium knows none
+        if (solarSystemOf((int)(challenger.GetInt("solarsystemid2") ?? challenger.GetInt("solarsystemid") ?? 0)) is not { Security: > 0 } system ||
+            system.RegionId == Eve.Services.Space.Homefront.HomefrontCatalog.ExordiumRegionId)
             return null;
 
         var affiliation = await affiliationOf(challengerCharacterId, cancellationToken);
@@ -100,6 +116,10 @@ public sealed class PersistenceCrimewatchCallbacks(
             (challenger.GetInt("allianceid") ?? 0) != challengerAllianceId)
             return null;
 
+        var personal = await readPersonalData(targetCharacterId, cancellationToken);
+        var blocked = personal?.BlockedSenders.Contains(challengerCharacterId) == true ||
+            personal?.CharacterSettings.GetValueOrDefault("autoRejectDuelInvitations") is PyStr { Value: "1" } or PyWString { Value: "1" } or PyInt { Value: 1 } or PyBool { Value: true };
+
         var issuedAt = nowUnixMs();
         var expiresAtUnixMs = checked(issuedAt + DuelChallengeLifetimeMs);
         var expiresAtFileTime = Py.FileTimeFromUnixMs(expiresAtUnixMs);
@@ -108,6 +128,21 @@ public sealed class PersistenceCrimewatchCallbacks(
         {
             if (HasActiveEngagement(root, challengerCharacterId, targetCharacterId, issuedAt))
                 return (false, false);
+            if (blocked)
+                throw MachoErrors.ThrowUserError("DuelChallengeFailBlockedByTarget", ("targetCharID", OwnerName(targetCharacterId)));
+            foreach (var row in root.Select(entry => entry.Value).OfType<JsonObject>().Where(row =>
+                         Text(row["kind"]) == "duelChallenge" && Number(row["expiresAtMs"]) > issuedAt))
+            {
+                var outstanding = Number(row["targetCharacterID"]);
+                var from = Number(row["challengerCharacterID"]);
+                if (sessions.Of(outstanding) is null || sessions.Of(from) is null)
+                    continue;
+                if (from == challengerCharacterId)
+                    throw MachoErrors.ThrowUserError("DuelChallengeFailTooManyOutgoingRequests",
+                        ("newTargetCharID", OwnerName(targetCharacterId)), ("outstandingTargetCharID", OwnerName(outstanding)));
+                if (outstanding == targetCharacterId)
+                    throw MachoErrors.ThrowUserError("DuelChallengeFailTooManyIncomingRequests", ("targetCharID", OwnerName(targetCharacterId)));
+            }
 
             root[key] = new JsonObject
             {

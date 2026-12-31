@@ -12,7 +12,7 @@ public sealed partial class TourneyMgrService
             !ReferenceEquals(binding.Session, call.Session) || !GameMasterRoles.Has(call.Session, GameMasterRoles.Tournament) ||
             call.Session.CharacterId is not > 0 || call.Session.DockedLocationId is not null ||
             call.Session.GetInt("solarsystemid") != binding.SystemId)
-            throw MachoErrors.ThrowUserError("UnMachoDestination");
+            throw MachoErrors.ThrowUserError("UnMachoDestination", ("what", new PyStr("The bound object is not available to this session.")));
         static long? Number(PyValue x) => x switch { PyInt n => n.Value, PyLong n => n.Value, _ => null };
         var team = Number(call.Arg(1));
         if (call.Args.Count != 3 || call.Kwargs is not PyNone || Positive(call.Arg(0)) is not { } matchId ||

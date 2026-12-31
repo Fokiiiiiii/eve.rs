@@ -1086,7 +1086,7 @@ public sealed partial class SpaceContainers
             var range = type.Attributes.GetValueOrDefault(attribute, OpenRange);
             if (await MeasureContainerAsync(session, [item.Id], token) > range &&
                 (towerState != TowerOnline || !await IsWithinMaintenanceTowerShieldAsync(session, ship, tower, system, token)))
-                throw MachoErrors.ThrowUserError("TargetTooFar");
+                throw MachoErrors.ThrowUserError("NotCloseEnoughToOpen", ("maxdist", Py.Number(range)));
         }
         return tower.DeployableId;
 

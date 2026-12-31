@@ -1,5 +1,6 @@
 using Eve.Data;
 using Npgsql;
+using System.Security.Cryptography;
 
 namespace Eve.Inventory;
 
@@ -210,6 +211,15 @@ public sealed partial class PgItemStore
             ON CONFLICT (item_id) DO UPDATE SET configuration = EXCLUDED.configuration, audit_enabled = true
             """, id, configuration);
         await command.ExecuteNonQueryAsync(token);
+    }
+
+    public static bool VerifySecurePassword(string? password, byte[] verifier)
+    {
+        if (password is not { Length: >= 3 and <= 16 })
+            return false;
+        Span<byte> derived = stackalloc byte[32];
+        Rfc2898DeriveBytes.Pbkdf2(password, verifier.AsSpan(0, 16), derived, 600_000, HashAlgorithmName.SHA256);
+        return CryptographicOperations.FixedTimeEquals(derived, verifier.AsSpan(16));
     }
 
     public async Task<(byte[] Verifier, Guid Revision)?> ReadSecurePasswordAsync(

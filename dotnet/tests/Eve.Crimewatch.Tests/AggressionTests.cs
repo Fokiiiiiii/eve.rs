@@ -159,6 +159,10 @@ public class AggressionTests
             Assert.Equal([2L], suspects);
             Assert.Empty((await store.FlaggedInAsync(System, Now + 900_000)).Criminals);   // a flag that has run out is not told
             Assert.Empty((await store.FlaggedInAsync(30000142, Now)).Criminals);           // pilot 3 is no crime: nobody is flagged there
+            await store.UpdateAsync(4, s => s with { SolarSystemId = System, DisapprovalUntilMs = Now + 40_000 }, Now);
+            Assert.Equal([4L], await store.DisapprovedInAsync(System, Now));
+            Assert.Empty(await store.DisapprovedInAsync(System, Now + 40_000));
+            await store.UpdateAsync(4, _ => CombatState.Idle, Now);
             Assert.Equal([1L, 2L, 3L], (await store.ActiveAsync(Now)).Select(a => a.CharacterId).Order());
             Assert.Equal([1L, 2L, 3L], (await store.ActiveAsync(Now + 60_000)).Select(a => a.CharacterId).Order());   // the weapons timers are over, the pvp ones run
             Assert.Empty(await store.ActiveAsync(Now + 900_000));

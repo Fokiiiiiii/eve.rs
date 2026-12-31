@@ -1014,6 +1014,9 @@ public sealed partial class CharMgrService(
             };
         });
 
+        if (updated is not null && contactId > 0)
+            call.Session.SendNotification("OnPersonalContactsUpdated", "charid",
+                new PyList([new PyLong(contactId)]), new PyInt(relationshipId), new PyInt(inWatchlist ? 1 : 0));
         if (updated is not null && watchlistAdded && contactId != senderId)
             watchlistEntryAdded?.Invoke(senderId, contactId);
 

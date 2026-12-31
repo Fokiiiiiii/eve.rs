@@ -73,7 +73,8 @@ public static class ShipErrors
                 return MachoErrors.ThrowUserError("OwnerPopup", ("title", new PyStr("Not enough space")),
                     ("body", new PyStr("Assembled ships don't fit in cargo.<br><br>Try repackaging them first.")));
             case ShipRefusal.NotAllowedInHold when refused.DestinationHoldFlag == CharacterShips.ShipMaintenanceBayFlag:
-                return MachoErrors.ThrowUserError("NotEnoughCargoSpace", ("type", new PyInt(refused.ModuleTypeId)));
+                return MachoErrors.ThrowUserError("NotEnoughCargoSpace",
+                    ("volume", Py.Number(refused.Volume)), ("available", Py.Number(refused.Available)));
             case ShipRefusal.MaintenanceBayCargoRestricted:
                 return Notify("You cannot store a ship that contains cargo other than charges, modules and rigs, subsystems, drones, "
                     + "deployables, implants and boosters, filaments, Liquid Ozone, or Strontium Clathrates in a Ship Maintenance Bay.");

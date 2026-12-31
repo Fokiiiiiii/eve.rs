@@ -551,6 +551,19 @@ public sealed class PgCrimewatchStore
         return (criminals, suspects);
     }
 
+    /// <summary>The characters of a system whose disapproval timer runs.</summary>
+    public async Task<IReadOnlyList<long>> DisapprovedInAsync(long solarSystemId, long nowMs, CancellationToken cancellationToken = default)
+    {
+        List<long> disapproved = [];
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Sql.Command(connection, null,
+            Q("SELECT character_id FROM {schema}.combat_state WHERE solar_system_id = $1 AND disapproval_until_ms > $2 ORDER BY character_id"), solarSystemId, nowMs);
+        await using var row = await command.ExecuteReaderAsync(cancellationToken);
+        while (await row.ReadAsync(cancellationToken))
+            disapproved.Add(row.GetInt64(0));
+        return disapproved;
+    }
+
     /// <summary>The characters with something running at this time (what a process that starts must wake up for).</summary>
     public async Task<IReadOnlyList<(long CharacterId, CombatState State)>> ActiveAsync(long nowMs, CancellationToken cancellationToken = default)
     {

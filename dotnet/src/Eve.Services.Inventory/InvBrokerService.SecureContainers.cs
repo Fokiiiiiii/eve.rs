@@ -35,15 +35,6 @@ public sealed partial class InvBrokerService
         return verifier;
     }
 
-    private static bool VerifyPassword(string? password, byte[] verifier)
-    {
-        if (password is not { Length: >= 3 and <= 16 })
-            return false;
-        Span<byte> derived = stackalloc byte[32];
-        Rfc2898DeriveBytes.Pbkdf2(password, verifier.AsSpan(0, 16), derived, 600_000, HashAlgorithmName.SHA256);
-        return CryptographicOperations.FixedTimeEquals(derived, verifier.AsSpan(16));
-    }
-
     private static MachoWrappedException SecurePasswordError(int type) => MachoErrors.ThrowUserError(
         type == GeneralPassword ? "SCGeneralPasswordRequired" : "SCConfigPasswordRequired");
 
@@ -218,7 +209,7 @@ public sealed partial class InvBrokerService
         var accepted = await SecureContainerCallAsync(call, auditOnly: false, manage: true, async (connection, transaction, item, group) =>
         {
             var old = await items.ReadSecurePasswordAsync(connection, transaction, item.Id, type, call.Cancellation);
-            var valid = old is null || VerifyPassword(JsSemantics.StringValue(call.Arg(1)), old.Value.Verifier);
+            var valid = old is null || PgItemStore.VerifySecurePassword(JsSemantics.StringValue(call.Arg(1)), old.Value.Verifier);
             if (valid)
                 await items.SetSecurePasswordAsync(connection, transaction, item.Id, type, CreatePasswordVerifier(password), revision, group == AuditContainerGroup, call.Cancellation);
             if (group == AuditContainerGroup)
@@ -238,7 +229,7 @@ public sealed partial class InvBrokerService
         var accepted = await SecureContainerCallAsync(call, auditOnly: false, manage: false, async (connection, transaction, item, group) =>
         {
             var state = await items.ReadSecurePasswordAsync(connection, transaction, item.Id, type, call.Cancellation);
-            var valid = state is null || VerifyPassword(JsSemantics.StringValue(call.Arg(1)), state.Value.Verifier);
+            var valid = state is null || PgItemStore.VerifySecurePassword(JsSemantics.StringValue(call.Arg(1)), state.Value.Verifier);
             if (group == AuditContainerGroup)
                 await LogSecureActionAsync(call, connection, transaction, item, 9, type, 0, valid);
             return (valid, state?.Revision);

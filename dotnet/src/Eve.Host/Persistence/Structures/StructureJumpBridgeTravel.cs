@@ -14,6 +14,7 @@ using Eve.Structures;
 using Eve.Universe;
 using Eve.Wallet;
 using Npgsql;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 
 namespace Eve.Host;
@@ -228,8 +229,6 @@ internal sealed class StructureJumpBridgeTravel(
             await space.RestoreJumpDestinationAsync(travel.DestinationSolarSystemId, call.Cancellation);
         await using var connection = await database.OpenConnectionAsync(call.Cancellation);
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation);
-        if (!travel.SourceServiceOnline)
-            throw MachoErrors.ThrowUserError("StructureServiceUnavailable");
         var locked = new Dictionary<long, StructureRecord>();
         foreach (var id in new[] { structureId, travel.DestinationStructureId }.Where(id => id > 0).Order())
         {
@@ -240,13 +239,13 @@ internal sealed class StructureJumpBridgeTravel(
         }
 
         var sourceRecord = locked[structureId];
-        if (sourceRecord.SolarSystemId != travel.SolarSystemId ||
+        if (sourceRecord.SolarSystemId != travel.SolarSystemId || !travel.SourceServiceOnline ||
             !await StructureServiceOnlineAsync(connection, transaction, structureId, call.Cancellation))
-            throw MachoErrors.ThrowUserError("StructureServiceUnavailable");
+            throw ServiceUnavailable(sourceRecord.Name);
         if (await HasProximityConflictAsync(connection, transaction, sourceRecord, call.Cancellation))
-            throw MachoErrors.ThrowUserError("StructureServiceUnavailable");
+            throw ServiceUnavailable(sourceRecord.Name);
         if (!travel.CharacterHasAccess)
-            throw MachoErrors.ThrowUserError("ActivateJumpBridgeDenied");
+            throw MachoErrors.ThrowUserError("ActivateJumpBridgeDenied", ("structureName", new PyStr(sourceRecord.Name)));
         if (travel.DestinationStructureId <= 0)
             throw MachoErrors.ThrowUserError("NoLinkToDestination");
 
@@ -256,9 +255,9 @@ internal sealed class StructureJumpBridgeTravel(
             throw MachoErrors.ThrowUserError("NoLinkToDestination");
         if (destination.SolarSystemId != travel.DestinationSolarSystemId || !travel.DestinationServiceOnline ||
             !await StructureServiceOnlineAsync(connection, transaction, destination.Snapshot.StructureId, call.Cancellation))
-            throw MachoErrors.ThrowUserError("StructureServiceUnavailable");
+            throw ServiceUnavailable(destination.Name);
         if (await HasProximityConflictAsync(connection, transaction, destination, call.Cancellation))
-            throw MachoErrors.ThrowUserError("StructureServiceUnavailable");
+            throw ServiceUnavailable(destination.Name);
 
         var sourcePosition = await space.PositionOfAsync(call.Session, sourceRecord.Snapshot.StructureId, call.Cancellation);
         var shipPosition = await space.PositionOfAsync(call.Session, shipId, call.Cancellation);
@@ -279,7 +278,9 @@ internal sealed class StructureJumpBridgeTravel(
         if (shipMass is not { } mass || !double.IsFinite(mass) || mass <= 0)
             throw Notify("You need an active ship to use a jump bridge.");
         if (mass > MaximumShipMassKg)
-            throw MachoErrors.ThrowUserError("CannotUseJumpGateShipTooHeavy");
+            throw MachoErrors.ThrowUserError("CannotUseJumpGateShipTooHeavy",
+                ("maxMass", new PyStr(MaximumShipMassKg.ToString("N0", CultureInfo.InvariantCulture))),
+                ("shipMass", new PyStr(mass.ToString("N0", CultureInfo.InvariantCulture))));
 
         var ozoneRequired = Math.Max(50L, checked((long)Math.Ceiling(mass * (distanceLy ?? 0) * 0.000003 + 50)));
         var fuel = (await items.LockContainerAsync(connection, transaction, structureId, call.Cancellation))
@@ -421,6 +422,9 @@ internal sealed class StructureJumpBridgeTravel(
         var dz = az - bz;
         return Math.Sqrt(dx * dx + dy * dy + dz * dz);
     }
+
+    private static MachoWrappedException ServiceUnavailable(string structureName) => MachoErrors.ThrowUserError("StructureServiceUnavailable",
+        ("serviceName", new PyStr("jump bridge")), ("structureName", new PyStr(structureName)));
 
     private static MachoWrappedException Notify(string text) =>
         MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));

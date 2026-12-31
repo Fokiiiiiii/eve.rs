@@ -507,7 +507,8 @@ private readonly IInsuranceWriteModel? _writeModel;
         if (isCorporation && (actor.CorporationId <= 0 ||
             !await CanUseCorporationInsuranceAsync(call.Session, call.Cancellation)))
         {
-            throw Eve.Services.MachoErrors.ThrowUserError("CrpAccessDenied");
+            throw Eve.Services.MachoErrors.ThrowUserError("CrpAccessDenied",
+                ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
         }
 
         var nowUnixMs = _nowUnixMs();
@@ -594,7 +595,7 @@ private readonly IInsuranceWriteModel? _writeModel;
         lock (_boundGate)
         {
             if (!_boundSessions.TryGetValue(oid, out var session) || session.SessionId != call.Session.SessionId)
-                throw Eve.Services.MachoErrors.ThrowUserError("UnMachoDestination");
+                throw Eve.Services.MachoErrors.ThrowUserError("UnMachoDestination", ("what", new PyStr("The insurance office is no longer available to this session.")));
         }
     }
 

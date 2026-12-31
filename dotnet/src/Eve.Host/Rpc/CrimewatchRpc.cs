@@ -131,6 +131,7 @@ internal sealed partial class CharacterServicesComposition
                         return (0, 0);
                     var corporation = await corporations.GetAsync(member.CorporationId, token);
                     return (member.CorporationId, corporation?.AllianceId ?? 0);
-                }),
+                },
+                sessions: characterSessions),
     ];
 }

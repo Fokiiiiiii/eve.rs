@@ -236,7 +236,12 @@ internal sealed partial class CharacterServicesComposition
             var now = this.now();
             var result = await Ess.ExecuteAsync(request, now, cancellationToken);
             if (result.Succeeded && request.Operation == EssMgrOperation.RequestUnlockReserveBank)
+            {
                 foundations.Scheduler.Wake();
+                var region = request.Call.Session.GetInt("regionid") ?? 0;
+                foreach (var session in region > 0 ? characterSessions.All().Where(pilot => pilot.GetInt("regionid") == region) : [])
+                    session.SendNotification("OnReserveBankUnlock", "regionid", Py.Dict(("regionID", Py.Number(region))));
+            }
             if (result.Succeeded && request.Operation == EssMgrOperation.AttemptLinkToMainBank)
             {
                 // a link starts a weapon timer of its own, which does not refresh the log-off timer (CCP 19.10)

@@ -50,7 +50,7 @@ public sealed partial class WarRegistryService
         var id = Integral(call.Arg(0)) ?? 0;
         var negotiation = id > 0 ? await negotiations.GetAsync(id, call.Cancellation) : null;
         if (negotiation is not null && negotiation.OwnerId1 != ownerId && negotiation.OwnerId2 != ownerId)
-            throw MachoErrors.ThrowUserError("CrpAccessDenied");
+            throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
         return negotiation is null ? PyNone.Instance : NegotiationPayload(negotiation);
     }
 
@@ -65,7 +65,7 @@ public sealed partial class WarRegistryService
 
         var requestedDefender = Integral(call.Arg(2)) ?? 0;
         if (requestedDefender > 0 && requestedDefender != war.AgainstId)
-            throw MachoErrors.ThrowUserError("CrpAccessDenied");
+            throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
         var creator = call.Session.CharacterId ?? 0;
         var createdAt = Py.FileTimeFromUnixMs(nowMs());
         WarNegotiation negotiation;

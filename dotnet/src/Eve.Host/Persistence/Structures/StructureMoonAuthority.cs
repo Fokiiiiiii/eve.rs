@@ -173,7 +173,7 @@ public sealed class StructureMoonAuthority
         var pilot = await _pilots.GetBySessionAsync(connection, transaction, call.Session.SessionId, call.Cancellation, forUpdate: true);
         if (pilot is null || pilot.CharacterId != characterId || pilot.StructureId != structureId ||
             !await _hasMoonAccess(characterId, structureId, call.Cancellation))
-            throw StructureDefenseDenied();
+            throw StructureDefenseDenied(record.Name);
         var services = await _structures.ServicesAsync(connection, transaction, structureId, call.Cancellation);
         if (services.GetValueOrDefault(Eve.Structures.StructureServiceIds.MoonMining) != ServiceState.Online)
             throw DrillRequired();
@@ -190,7 +190,8 @@ public sealed class StructureMoonAuthority
         return record;
     }
 
-    private static Exception StructureDefenseDenied() => MachoErrors.ThrowUserError("StructureDefenseDenied");
+    private static Exception StructureDefenseDenied(string structureName = "this structure") =>
+        MachoErrors.ThrowUserError("StructureDefenseDenied", ("structureName", new PyStr(structureName)));
 
     private static Exception DrillRequired() => Refusal("An online Standup Moon Drill is required.");
 

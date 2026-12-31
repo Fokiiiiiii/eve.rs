@@ -71,6 +71,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
 
     /// <summary>Resolves an active universe site instance to its current-system warp point.</summary>
     public Func<long, int, CancellationToken, Task<WarpCoordinates?>>? EpicInstanceForSystem { get; set; }
+    public Func<long, long, int, CancellationToken, Task<WarpCoordinates?>>? ExpeditionForCharacter { get; set; }
 
     /// <summary>Whether a character has a mercenary den by that id in the system.</summary>
     public Func<long, long, int, bool>? OwnsMercenaryDen { get; set; }
@@ -724,9 +725,12 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         else if (type is "epinstance" or "moonMiningPoint")
         {
             var resolver = type == "epinstance" ? EpicInstanceForSystem : MoonMiningPointForSystem;
-            if (callerSystem is not { } destinationSystem
-                || resolver is null
-                || await resolver(targetId, destinationSystem, call.Cancellation) is not { } destination
+            if (callerSystem is not { } destinationSystem)
+                throw WarpRefusal();
+            var owned = type == "epinstance" && ExpeditionForCharacter is { } readExpedition
+                ? await readExpedition(characterId, targetId, destinationSystem, call.Cancellation)
+                : null;
+            if ((owned ?? (resolver is null ? null : await resolver(targetId, destinationSystem, call.Cancellation))) is not { } destination
                 || destination.SolarSystemId != destinationSystem
                 || !double.IsFinite(destination.X)
                 || !double.IsFinite(destination.Y)

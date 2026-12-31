@@ -41,7 +41,19 @@ impl Scene {
         stop: f64,
         now: i64,
     ) -> Vec<Out> {
-        self.begin_warp_with(session, code, target_id, raw, stop, now, None)
+        self.begin_warp_with(session, code, target_id, raw, stop, now, None, None)
+    }
+
+    pub(crate) fn warp_npc(
+        &mut self,
+        session: SessionId,
+        destination: Vec3,
+        range: f64,
+        speed: f64,
+        now: i64,
+    ) -> Vec<Out> {
+        let code = Command::WarpToPoint { destination, range }.code();
+        self.begin_warp_with(session, code, None, destination, range, now, None, Some(speed))
     }
 
     /// Start a normal warp or an acceleration gate transit, with the same ship state checks.
@@ -55,6 +67,7 @@ impl Scene {
         stop: f64,
         now: i64,
         gate_id: Option<i64>,
+        npc_speed: Option<f64>,
     ) -> Vec<Out> {
         let gate_transit = gate_id.is_some();
         let refused = |reason| vec![Out::Refused { session, command: code, reason }];
@@ -134,6 +147,9 @@ impl Scene {
             && !immune
             && let Some(landing) = self.bubbled_warp_landing(end, toward, total, now)
         {
+            if npc_speed.is_some() {
+                return refused("WARP_DISRUPTED_BY_BUBBLE");
+            }
             total = (landing.x - ship.position.x)
                 .hypot(landing.y - ship.position.y)
                 .hypot(landing.z - ship.position.z);
@@ -176,7 +192,8 @@ impl Scene {
             }
         }
 
-        let profile = warp::Profile::new(total, ship.spec.warp_speed_au, ship.spec.max_velocity);
+        let warp_speed = npc_speed.unwrap_or(ship.spec.warp_speed_au);
+        let profile = warp::Profile::new(total, warp_speed, ship.spec.max_velocity);
         let ship_id = id(ship.spec.ship_id);
         let mut out = self.cancel_stargate_jump_cloak(session, now);
         out.extend(self.break_tether(session, now));

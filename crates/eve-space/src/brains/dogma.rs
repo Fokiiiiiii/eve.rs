@@ -8,7 +8,7 @@ use eve_behaviors::consts::{
     ATTRIBUTE_MAX_TARGET_RANGE, ATTRIBUTE_MAX_VELOCITY, ATTRIBUTE_MISSILE_ENTITY_FLIGHT_TIME_MULTIPLIER,
     ATTRIBUTE_MISSILE_ENTITY_VELOCITY_MULTIPLIER, ATTRIBUTE_RATE_OF_FIRE, ATTRIBUTE_SHIELD_CAPACITY,
     ATTRIBUTE_SHIELD_CHARGE, ATTRIBUTE_SIGNATURE_RADIUS, ATTRIBUTE_THERMAL_DAMAGE,
-    EFFECT_MISSILE_LAUNCHING_FOR_ENTITY,
+    ATTRIBUTE_WARP_SPEED_MULTIPLIER, EFFECT_MISSILE_LAUNCHING_FOR_ENTITY,
 };
 use eve_behaviors::env::{Dogma, EffectCycle, EffectInfo, WorldError, WorldResult};
 use eve_behaviors::value::Value;
@@ -110,6 +110,7 @@ impl SceneWorld<'_> {
         match attribute_id {
             ATTRIBUTE_MAX_VELOCITY => spec.max_velocity,
             ATTRIBUTE_MASS => spec.mass,
+            ATTRIBUTE_WARP_SPEED_MULTIPLIER => spec.warp_speed_au,
             ATTRIBUTE_MAX_TARGET_RANGE => spec.max_target_range,
             ATTRIBUTE_MAX_LOCKED_TARGETS => f64::from(spec.max_locked_targets),
             ATTRIBUTE_SCAN_RESOLUTION => spec.scan_resolution,

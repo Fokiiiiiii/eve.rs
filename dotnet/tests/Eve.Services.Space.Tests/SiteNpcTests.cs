@@ -57,6 +57,33 @@ public sealed class SiteNpcTests
     }
 
     [PgFact]
+    public async Task An_occupied_public_ore_anomaly_rolls_again_without_a_new_warp()
+    {
+        var config = BeltRatConfig.Reference with { ChanceHighSec = 1, ChanceLowSec = 1, ChanceNullSec = 1, SpecialsEnabled = false };
+        var (rig, character, session) = await InSpaceAsync(config);
+        await using var _ = rig;
+        var host = await SiteHost.CreateAsync(rig);
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var template = host.Templates.All.First(site => site is { IsAnomaly: true, Family: "ore", Gated: false, Waves.Count: 0 });
+        var ore = await host.StartSiteAsync(system, template);
+        SimSpawn[] Rats() => rig.Sim.Heard.OfType<SimSpawn>().Where(spawn => spawn.Behavior == "belt rat").ToArray();
+
+        rig.Sim.PositionAnswers[character.ShipId] = [ore.Position[0] + config.LandingRadiusMeters + 1, ore.Position[1], ore.Position[2]];
+        await rig.Space.CheckOccupiedOreSitesAsync(host.Director, default);
+        Assert.Empty(Rats());
+
+        rig.Sim.PositionAnswers[character.ShipId] = ore.Position;
+        await rig.Space.CheckOccupiedOreSitesAsync(host.Director, default);
+        var first = Rats();
+        Assert.NotEmpty(first);
+        foreach (var rat in first)
+            rig.Sim.Say(new SimDamageableEntityRemoved(system, rat.Ship.ShipId));
+        rig.Now += Math.Max(config.RollCooldownMs, config.RespawnCooldownMs);
+        await rig.Space.CheckOccupiedOreSitesAsync(host.Director, default);
+        Assert.True(Rats().Length > first.Length);
+    }
+
+    [PgFact]
     public async Task A_pilot_in_a_system_brings_the_first_wave_of_each_site_to_its_place_once()
     {
         var (rig, _, session) = await InSpaceAsync();
@@ -409,9 +436,9 @@ public sealed class SiteNpcTests
     private static SimDestroyed Destroyed(SimSpawn spawn, long killerShip) =>
         new(1UL << 62, spawn.Ship.ShipId, 4_300_000_000_000_001, [0, 0, 0], [1, 0, 0], 47, killerShip);
 
-    private static async Task<(Rig Rig, Eve.Characters.Created Character, ClientSession Session)> InSpaceAsync()
+    private static async Task<(Rig Rig, Eve.Characters.Created Character, ClientSession Session)> InSpaceAsync(BeltRatConfig? beltRats = null)
     {
-        var rig = await Rig.CreateAsync();
+        var rig = await Rig.CreateAsync(beltRats: beltRats);
         var character = await rig.NewCharacterAsync();
         var session = await rig.SessionAsync(character);
         var oid = await rig.BindShipAsync(session);
@@ -479,9 +506,11 @@ public sealed class SiteNpcTests
             await transaction.CommitAsync();
         }
 
-        public async Task<SiteRecord> StartCoreCitadelAsync(int solarSystemId)
+        public Task<SiteRecord> StartCoreCitadelAsync(int solarSystemId) =>
+            StartSiteAsync(solarSystemId, Templates.ById("wormhole-3704")!);
+
+        public async Task<SiteRecord> StartSiteAsync(int solarSystemId, SiteTemplate template)
         {
-            var template = Templates.ById("wormhole-3704")!;
             await using var connection = await Rig.Source.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
             var started = await Content.StartAsync(connection, transaction, template.DefinitionId, solarSystemId, new
@@ -491,7 +520,7 @@ public sealed class SiteNpcTests
                 template = template.Id,
                 family = template.Family,
                 slot = 0,
-                targetID = "test-core-citadel",
+                targetID = $"test-{template.Id}",
                 position = new[] { 12_000d, 24_000d, 36_000d },
                 anchorID = 1,
                 difficulty = template.Difficulty,

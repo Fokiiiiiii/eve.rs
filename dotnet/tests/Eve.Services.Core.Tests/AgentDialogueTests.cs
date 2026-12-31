@@ -310,6 +310,37 @@ public class AgentDialogueTests
     }
 
     [AgentsPgFact]
+    public async Task Confirming_a_mission_action_at_expiry_does_not_turn_expiry_into_a_decline_or_quit()
+    {
+        await using var world = await World.CreateAsync();
+        await world.MigrateAsync();
+        world.Pool = Courier with { ExpirationMinutes = 30 };
+        var machine = Machine(world);
+        foreach (var (pilot, button, state) in new[]
+                 {
+                     (Pilot, AgentDialogueToken.Decline, AgentMissionState.Offered),
+                     (Pilot + 1, AgentDialogueToken.Quit, AgentMissionState.Accepted),
+                 })
+        {
+            world.Now = Start;
+            await machine.DoActionAsync(pilot, Basic(), Button(AgentDialogueToken.Request), false, default);
+            if (state == AgentMissionState.Accepted)
+                await machine.DoActionAsync(pilot, Basic(), Button(AgentDialogueToken.Accept), false, default);
+            var pending = (await world.Store.ReadAsync(pilot, Agent))!;
+            Assert.Equal(state, pending.State);
+            var asked = await machine.StepAsync(pilot, Basic(), Button(button), true, default);
+            world.Now = pending.ExpiresAt!.Value;
+            await asked.Prompt!.Then(PyBool.True);
+            Assert.Equal(state, (await world.Store.ReadAsync(pilot, Agent))!.State);
+            await world.Store.ExpireDueAsync(world.Now);
+            var expired = (await world.Store.ReadAsync(pilot, Agent))!;
+            Assert.Equal(state == AgentMissionState.Offered ? AgentMissionState.Allocated : AgentMissionState.Failed, expired.State);
+            Assert.Null(expired.DeclineUntil);
+            Assert.Null(expired.QuitAt);
+        }
+    }
+
+    [AgentsPgFact]
     public async Task A_decline_allows_a_new_offer_while_the_remaining_four_hour_warning_is_preserved()
     {
         await using var world = await World.CreateAsync();

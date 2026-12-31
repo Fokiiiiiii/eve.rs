@@ -297,7 +297,7 @@ impl Scene {
             self.destroyed.clear();
             return Vec::new();
         };
-        if brains.is_empty() {
+        if brains.is_empty() && !brains.has_spawned_drones() {
             // no tree to hear of the offensive acts and the ships lost since the last poll: they are of no use to anyone
             self.aggressions.clear();
             self.destroyed.clear();

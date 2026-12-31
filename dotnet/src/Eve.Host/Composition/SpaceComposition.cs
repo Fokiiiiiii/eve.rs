@@ -173,6 +173,16 @@ internal sealed partial class CharacterServicesComposition
             await ScheduleDynamicBountyProcessAsync(connection, transaction, loss.SolarSystemId, update.NextAtMs, cancellationToken);
     }
 
+    private async Task<double[]?> ReadExpeditionStarAsync(int system, CancellationToken token)
+    {
+        var stars = await sde.ReadByFieldAsync("mapStars", "solarSystemID", [system], token);
+        if (stars.FirstOrDefault()?.Doc is not { } star || !star.TryGetProperty("position", out var position) ||
+            !position.TryGetProperty("x", out var x) || !position.TryGetProperty("y", out var y) ||
+            !position.TryGetProperty("z", out var z))
+            return null;
+        return [x.GetDouble(), y.GetDouble(), z.GetDouble()];
+    }
+
     private async Task SpaceSimulation()
     {
         await Eve.Services.Space.Beacons.AnalysisBeaconStore.MigrateAsync(source, spaceSchema);
@@ -489,6 +499,7 @@ internal sealed partial class CharacterServicesComposition
             foundations.Scheduler.Register("space.bounty.pay", async (_, token) => await bounties.PayBountiesAsync(token));
             await foundations.Scheduler.EnsureRecurringAsync("space.bounty.pay", "pay", TimeSpan.FromSeconds(10));
             foundations.Scheduler.Register("space.ess.tick", async (_, token) => await TickEssAsync(token));
+            await RegisterEssReservePulsesAsync();
             await foundations.Scheduler.EnsureRecurringAsync("space.ess.tick", "tick", TimeSpan.FromSeconds(10));
             deployedStore = new PgDeployedStore(source, spaceSchema);
             spaceSessions.DeployedRecords = deployedStore;
@@ -728,6 +739,11 @@ internal sealed partial class CharacterServicesComposition
             });
             if (cosmicSites is { } endingSites)
                 endingSites.RemoveResources = (connection, transaction, system, site) => spaceContainers!.RemoveSiteResourcesAsync(connection, transaction, system, site);
+            var oreSites = cosmicSites;
+            var oreSiteSpace = spaceSessions;
+            foundations.Scheduler.Register("space.npc.occupied-ore",
+                (_, token) => oreSiteSpace.CheckOccupiedOreSitesAsync(oreSites, token));
+            await foundations.Scheduler.EnsureRecurringAsync("space.npc.occupied-ore", "check", TimeSpan.FromSeconds(30));
             spaceSessions.SystemEntered += system => _ = EnsureSitesAsync(system);
             // the NPC waves of the dungeons (A-W1): the host runs their sweep and kill subscriber; a feature starts a dungeon through DungeonWaveDirector.StartAsync
             await Eve.Services.Space.Waves.DungeonWaveDirector.MigrateAsync(source, spaceSchema);
@@ -856,6 +872,16 @@ internal sealed partial class CharacterServicesComposition
                 var waves = new Eve.Services.Space.Sites.SiteNpcs(sitesOfWaves, foundations.Content, spaceSessions);
                 siteNpcs = waves;
                 waves.Register(foundations.Events);
+                var expeditions = new SiteExpeditions(foundations.Content, dungeonWaves, templates, dungeonCatalog,
+                    stargateGraph, solarSystems, ReadExpeditionStarAsync, DungeonNameIdsAsync, now, (owner, instance) =>
+                    {
+                        var session = characterSessions.Of(owner);
+                        session?.SendNotification("OnEscalatingPathChange", "charid");
+                        if (instance is { } id)
+                            session?.SendNotification("OnEscalatingPathMessage", "charid", new PyLong(id));
+                    });
+                expeditions.Register(foundations.Events);
+                spaceSessions.Expeditions = expeditions;
                 var escalations = new Eve.Services.Space.Sites.SiteEscalations(source, sitesOfWaves, foundations.Content, spaceSessions,
                     Eve.Services.Space.Sites.SiteEscalationRules.Load());
                 escalations.Register(foundations.Events);

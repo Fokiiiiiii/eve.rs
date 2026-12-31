@@ -206,6 +206,98 @@ fn a_rat_that_was_given_its_tree_runs_it_without_raising_anything_and_has_a_sens
 }
 
 #[test]
+fn a_rat_retargets_when_its_first_target_warps_and_stops_when_the_next_leaves() {
+    let mut scene = Scene::new(system());
+    let origin = Vec3::new(500_000.0, 500_000.0, 500_000.0);
+    scene.enter_in_space(PLAYER, spec(), [origin.x, origin.y, origin.z], [1.0, 0.0, 0.0], NOON).unwrap();
+    scene.bind(PLAYER, NOON);
+    let place = place_near(&mut scene, 8_000.0);
+    let (rat, _) =
+        scene.spawn_npc_with_behavior(rat_spec(), rat_identity(15_000.0), place, BELT_RAT, LATER).unwrap();
+    run(&mut scene, LATER, 20);
+    assert!(scene.locked_by(rat).contains(&spec().ship_id));
+
+    let second = PLAYER + 1;
+    let mut ship = spec();
+    ship.ship_id += 1;
+    ship.character_id += 1;
+    ship.owner_id = ship.character_id;
+    let second_id = ship.ship_id;
+    scene
+        .enter_in_space(
+            second,
+            ship,
+            [origin.x + 4_000.0, origin.y, origin.z],
+            [1.0, 0.0, 0.0],
+            LATER + 21 * SECOND,
+        )
+        .unwrap();
+    scene.bind(second, LATER + 21 * SECOND);
+    let destination = Vec3::new(origin.x + 10_000_000.0, origin.y, origin.z);
+    let order = crate::scene::Command::WarpToPoint { destination, range: 0.0 };
+    assert!(
+        scene
+            .command(PLAYER, order, LATER + 22 * SECOND)
+            .iter()
+            .any(|out| matches!(out, Out::Accepted { .. }))
+    );
+    run(&mut scene, LATER + 22 * SECOND, 30);
+    assert!(
+        scene.locked_by(rat).contains(&second_id),
+        "locks: {:?}, course: {:?}, faults: {:?}",
+        scene.locked_by(rat),
+        scene.pilots[&rat].ship.course,
+        scene.brains().unwrap().faults(rat)
+    );
+    assert!(!scene.locked_by(rat).contains(&spec().ship_id));
+
+    scene.leave(second, crate::scene::Departure::Docked, LATER + 53 * SECOND).unwrap();
+    run(&mut scene, LATER + 53 * SECOND, 90);
+    assert!(scene.locked_by(rat).is_empty());
+    let ship = &scene.pilots[&rat].ship;
+    assert_eq!(ship.course, crate::ship::Course::Stop);
+    assert!(
+        super::world::distance(
+            [ship.position.x, ship.position.y, ship.position.z],
+            [place.position.x, place.position.y, place.position.z],
+        ) < 2_000.0
+    );
+
+    use eve_behaviors::env::Ballpark;
+    let at = LATER + 144 * SECOND;
+    let mut state = super::WorldState::for_test();
+    let mut out = Vec::new();
+    let mut world = super::SceneWorld::new(&mut scene, at, &mut out, &mut state);
+    let retreat = [origin.x, origin.y + 10_000_000.0, origin.z];
+    assert_eq!(world.npc_warp_to(RAT_SHIP, retreat, 0.0, 0.0, 3.0), Some(Ok(())));
+    assert!(matches!(scene.pilots[&rat].ship.course, crate::ship::Course::Warp { factor: 3000, .. }));
+    run(&mut scene, at, 90);
+    let rat = &scene.pilots[&rat];
+    assert!(rat.flight.is_none());
+    assert!((rat.ship.position.y - retreat[1]).abs() < 5_000.0, "{:?}", rat.ship.position);
+}
+
+#[test]
+fn a_career_evader_warps_when_a_pilot_begins_locking_and_leaves_after_landing() {
+    let mut scene = Scene::new(system());
+    scene.enter_in_space(PLAYER, spec(), [500_000.0; 3], [1.0, 0.0, 0.0], NOON).unwrap();
+    scene.bind(PLAYER, NOON);
+    let place = place_near(&mut scene, 8_000.0);
+    let (evader, _) = scene
+        .spawn_npc_with_behavior(rat_spec(), rat_identity(0.0), place, super::CAREER_MISSION_EVADER, LATER)
+        .unwrap();
+
+    scene.poll(LATER);
+    assert!(matches!(scene.pilots[&evader].ship.course, crate::ship::Course::Follow { .. }));
+    scene.target_order(PLAYER, Order::Lock(RAT_SHIP), LATER + SECOND);
+    assert!(scene.pilots[&PLAYER].targeting.pending_targets().contains(&RAT_SHIP));
+    scene.poll(LATER + SECOND);
+    assert!(matches!(scene.pilots[&evader].ship.course, crate::ship::Course::Warp { .. }));
+    run(&mut scene, LATER + SECOND, 90);
+    assert!(scene.session_of(RAT_SHIP).is_none());
+}
+
+#[test]
 fn concord_shoots_only_its_offender_and_does_not_retarget_after_departure() {
     let mut scene = scene_with_a_player();
     const OFFENDER: SessionId = PLAYER + 1;
@@ -836,6 +928,67 @@ fn entity_projection_ecm_jams_the_target() {
     check_entity_projection(6757, &[(238, 10.0)], "electronic", |scene| {
         assert_eq!(scene.pilots[&PLAYER].incoming.jammers(), [RAT_SHIP]);
     });
+}
+
+#[test]
+fn two_npc_webs_stack_and_each_ends_independently() {
+    use crate::npc::electronic::{Bindings, load};
+    use serde_json::json;
+
+    let mut scene = scene_with_a_player();
+    let bindings = Bindings {
+        effects: [(575, json!({"durationAttributeID": 513, "rangeAttributeID": 514}))].into(),
+        ..Bindings::default()
+    };
+    let row = json!({"_key": rat_spec().type_id});
+    let emitters = load(&row, &bindings, |id| match id {
+        512 => Some(1.0),
+        513 => Some(60_000.0),
+        514 => Some(15_000.0),
+        20 => Some(-50.0),
+        _ => None,
+    });
+    Arc::get_mut(&mut scene.profiles)
+        .unwrap()
+        .electronic
+        .insert(rat_spec().type_id, emitters.into_boxed_slice());
+    let speed = scene.pilots[&PLAYER].ship.spec.max_velocity;
+    let first_place = place_near(&mut scene, 8_000.0);
+    let second_place = place_near(&mut scene, 11_000.0);
+    let mut first_spec = rat_spec();
+    first_spec.max_velocity = 0.0;
+    let mut second_spec = first_spec.clone();
+    second_spec.ship_id += 1;
+    let mut second_identity = rat_identity(15_000.0);
+    second_identity.combat.weapons[0].module_id = second_spec.ship_id;
+    let (first, _) = scene
+        .spawn_npc_with_behavior(first_spec, rat_identity(15_000.0), first_place, BELT_RAT, LATER)
+        .unwrap();
+    let (second, _) =
+        scene.spawn_npc_with_behavior(second_spec, second_identity, second_place, BELT_RAT, LATER).unwrap();
+
+    let told = run(&mut scene, LATER, 20);
+    assert_eq!(
+        notified(&told, "OnEwarStart").len(),
+        2,
+        "locks: {:?} {:?}",
+        scene.locked_by(first),
+        scene.locked_by(second)
+    );
+    let two_webs = speed * 0.5 * (1.0 - 0.5 * (-(1.0_f64 / 2.67).powi(2)).exp());
+    assert!((scene.pilots[&PLAYER].ship.spec.max_velocity - two_webs).abs() < 1e-9);
+
+    let at = LATER + 21 * SECOND;
+    let ended = scene.destroy(first, Some(PLAYER), at);
+    assert_eq!(notified(&ended, "OnEwarEnd").len(), 1);
+    assert_eq!(scene.pilots[&PLAYER].ship.spec.max_velocity, speed * 0.5);
+
+    let position = scene.pilots[&PLAYER].ship.position;
+    scene.pilots.get_mut(&second).unwrap().ship.position =
+        Vec3::new(position.x + 30_000.0, position.y, position.z);
+    let ended = run(&mut scene, at, 1);
+    assert_eq!(notified(&ended, "OnEwarEnd").len(), 1);
+    assert_eq!(scene.pilots[&PLAYER].ship.spec.max_velocity, speed);
 }
 
 #[test]

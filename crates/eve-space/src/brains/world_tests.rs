@@ -83,6 +83,81 @@ fn heard(brains: &mut Brains) -> Vec<Vec<Value>> {
 }
 
 #[test]
+fn behavior_deployment_creates_real_drone_and_reinforcement_members() {
+    use eve_behaviors::env::{Deployment, Entities, Spawning};
+
+    let (mut scene, rat) = scene_with_a_rat();
+    let origin = scene.pilots[&rat].ship.position;
+    let mut drone = rat_spec();
+    drone.type_id = 2454;
+    drone.category_id = 18;
+    let reinforcement = rat_spec();
+    let reinforcement_type = reinforcement.type_id;
+    let owner = reinforcement.owner_id;
+    let combat = rat_identity(30_000.0).combat;
+    let profiles = std::sync::Arc::get_mut(&mut scene.profiles).unwrap();
+    for ship in [reinforcement, drone] {
+        profiles.behavior_hulls.insert(
+            ship.type_id,
+            super::spawning::BehaviorHull {
+                ship,
+                combat: combat.clone(),
+                graphic_id: 0,
+                orbit_distance: 700.0,
+                cruise_fraction: 0.5,
+            },
+        );
+    }
+    with_world(&mut scene, LATER, |world, brains| {
+        let point = [origin.x, origin.y, origin.z];
+        let data = world.spawn_data_for_entities(&[(2454, 2)], Some(point), 0.0, None);
+        let drones = world
+            .deploy_behavior_entities(Deployment {
+                owner_id: Some(owner),
+                spawn_data: data,
+                drone_controller: Some((RAT_SHIP, true)),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(world.group_members(drones.group_id), Some(drones.entity_item_ids.clone()));
+        let scope = eve_behaviors::blackboards::entity_group_scope(drones.group_id);
+        brains.shared.blackboards.get_blackboard(scope).unwrap().send_message(
+            eve_behaviors::constants::blackboardchannels::GROUP_PRIMARY_TARGET_CHANNEL_NAME,
+            LATER,
+            Value::Int(PLAYER_SHIP),
+        );
+        world.update_spawned_drones(&mut brains.shared);
+        for &id in &drones.entity_item_ids {
+            let session = world.session_of(id).unwrap();
+            assert_eq!(world.scene.controller_of_drone(session), Some(rat));
+            assert!(matches!(
+                world.scene.pilots[&session].ship.course,
+                crate::ship::Course::Orbit { target: PLAYER_SHIP, .. }
+            ));
+        }
+        world.scene.destroy(rat, None, LATER);
+        world.update_spawned_drones(&mut brains.shared);
+        assert!(!world.group_exists(drones.group_id));
+        assert!(drones.entity_item_ids.iter().all(|&id| world.session_of(id).is_none()));
+
+        let data =
+            world.spawn_data_for_entities(&[(i64::from(reinforcement_type), 1)], Some(point), 35_000.0, None);
+        let wave = world
+            .deploy_behavior_entities(Deployment {
+                owner_id: Some(owner),
+                spawn_data: data,
+                ..Default::default()
+            })
+            .unwrap();
+        let ship_id = wave.entity_item_ids[0];
+        assert_eq!(world.group_members(wave.group_id), Some(vec![ship_id]));
+        assert!((distance(world.ball_position(ship_id).unwrap(), point) - 35_000.0).abs() < 0.01);
+        let spawned = world.session_of(ship_id).unwrap();
+        assert!(world.scene.brains.as_ref().unwrap().has(spawned));
+    });
+}
+
+#[test]
 fn a_sensor_sees_the_ships_within_its_range_measured_between_centres_and_never_its_own() {
     let (mut scene, _) = scene_with_a_rat();
     with_world(&mut scene, LATER, |world, _| {

@@ -645,7 +645,7 @@ public sealed class ContentRuntime
                     break;
                 }
                 ValidateProgressDelta(effect.Delta, nameof(effect));
-                if (effect.Delta > 0 && await AddProgressAsync(context.Connection, context.Transaction, row, objective, effect.Delta, cancellationToken))
+                if (effect.Delta > 0 && await AddProgressAsync(context.Connection, context.Transaction, row, objective, effect.Delta, cancellationToken, @event))
                 {
                     break;   // the content ended
                 }
@@ -654,7 +654,7 @@ public sealed class ContentRuntime
     }
 
     /// <summary>Adds progress to an active objective, completing it (and maybe the content) when it reaches its target. Returns whether the content ended.</summary>
-    private async Task<bool> AddProgressAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Row row, ObjectiveRow objective, double delta, CancellationToken cancellationToken)
+    private async Task<bool> AddProgressAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Row row, ObjectiveRow objective, double delta, CancellationToken cancellationToken, DomainEvent? trigger = null)
     {
         ValidateProgressDelta(delta, nameof(delta));
         var progress = Math.Min(objective.Target, objective.Progress + delta);
@@ -667,18 +667,18 @@ public sealed class ContentRuntime
         }
         await _bus.PublishAsync(connection, transaction, $"content.{row.Info.Kind}.objective_completed",
             new { instanceId = row.Info.Id, kind = row.Info.Kind, definition = row.Info.Definition, owner = row.Info.Owner, objective = objective.Id }, $"{row.Info.Kind}:{row.Info.Id}", cancellationToken);
-        return await AdvanceAsync(connection, transaction, row, cancellationToken);
+        return await AdvanceAsync(connection, transaction, row, cancellationToken, trigger);
     }
 
     /// <summary>After an objective is done: start the next one, or complete the content. Returns whether the content ended.</summary>
-    private async Task<bool> AdvanceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Row row, CancellationToken cancellationToken)
+    private async Task<bool> AdvanceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Row row, CancellationToken cancellationToken, DomainEvent? trigger = null)
     {
         var objectives = await ObjectivesAsync(connection, transaction, row.Info.Id, cancellationToken);
         if (row.OrderMode == "parallel")
         {
             if (objectives.Where(o => o.Required).All(o => o.State == "done"))
             {
-                await FinishAsync(connection, transaction, row, "completed", null, cancellationToken);
+                await FinishAsync(connection, transaction, row, "completed", null, cancellationToken, trigger);
                 return true;
             }
             return false;
@@ -688,7 +688,7 @@ public sealed class ContentRuntime
         {
             if (objectives.All(o => o.State == "done"))
             {
-                await FinishAsync(connection, transaction, row, "completed", null, cancellationToken);
+                await FinishAsync(connection, transaction, row, "completed", null, cancellationToken, trigger);
                 return true;
             }
             return false;
@@ -764,7 +764,7 @@ public sealed class ContentRuntime
         }
     }
 
-    private async Task FinishAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Row row, string outcome, string? reason, CancellationToken cancellationToken)
+    private async Task FinishAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Row row, string outcome, string? reason, CancellationToken cancellationToken, DomainEvent? trigger = null)
     {
         var now = _scheduler.Now;
         var changed = await Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.instances SET state = $2, finished_ms = $3, result = $4 WHERE id = $1 AND state = 'active'"), cancellationToken,
@@ -794,8 +794,14 @@ public sealed class ContentRuntime
             }
             await run(actionContext, ToElement(action.Args), cancellationToken);
         }
-        await _bus.PublishAsync(connection, transaction, $"content.{row.Info.Kind}.{outcome}",
-            Announcement(row.Info.Id, row.Info.Kind, row.Info.Definition, row.Info.Owner, reason, JsonDocument.Parse(row.Info.DataJson).RootElement.Clone()), $"{row.Info.Kind}:{row.Info.Id}", cancellationToken);
+        var data = JsonDocument.Parse(row.Info.DataJson).RootElement.Clone();
+        var announcement = trigger is { Topic: "npc.killed" } && trigger.Json().TryGetProperty("characterId", out var killer)
+            && killer.TryGetInt64(out var characterId) && characterId > 0
+            ? new { instanceId = row.Info.Id, kind = row.Info.Kind, definition = row.Info.Definition,
+                owner = row.Info.Owner, reason, data, finalBlowCharacterId = characterId }
+            : Announcement(row.Info.Id, row.Info.Kind, row.Info.Definition, row.Info.Owner, reason, data);
+        await _bus.PublishAsync(connection, transaction, $"content.{row.Info.Kind}.{outcome}", announcement,
+            $"{row.Info.Kind}:{row.Info.Id}", cancellationToken);
     }
 
     public async Task<ContentInstance?> GetAsync(long instanceId, CancellationToken cancellationToken = default)

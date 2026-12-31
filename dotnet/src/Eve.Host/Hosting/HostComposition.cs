@@ -705,6 +705,7 @@ internal static class HostComposition
                 : static (_, _) => ValueTask.FromResult<IReadOnlyList<ControlTowerRow>>([]),
             petitioner: petitions is null ? null : petitions.InvokeAsync,
             submitInGameReport: inGameReportStore is { } reportStore ? reportStore.SubmitAsync : null,
+            readEscalatingPathDetails: space?.Expeditions is { } expeditions ? expeditions.ReadAsync : null,
             keeperRpcCallbacks: keeperRpcCallbacks,
             superWeaponRpcCallbacks: superWeaponCallbacks,
             tourneyQueryCallback: tourneyQueryCallback,

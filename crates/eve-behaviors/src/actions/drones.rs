@@ -39,7 +39,14 @@ fn get_max_drones(t: &mut TaskCtx<'_, '_>, drones_spawned_total: i64) -> Option<
 
 /// `DroneGetter.get_spawn_data_for_entities`: the drones that are missing from those the controller may have out.
 pub fn get_spawn_data_for_drones(t: &mut TaskCtx<'_, '_>) -> Vec<EntitySpawnData> {
-    let Some(drone_type_id) = t.required("droneTypeId") else { return Vec::new() };
+    let configured_type = if t.attribute("droneTypeIdAddress").truthy() {
+        t.value_at("droneTypeIdAddress").filter(|value| !value.is_none())
+    } else {
+        None
+    };
+    let Some(drone_type_id) = configured_type.or_else(|| t.required("droneTypeId")) else {
+        return Vec::new();
+    };
     let Some(spawned) = t.value_at("dronesSpawnedCountAddress") else { return Vec::new() };
     let Some(drones_spawned_total) = spawned.as_int() else {
         type_error(t, "unsupported operand type(s) for -: 'int' and 'NoneType'");
@@ -47,14 +54,11 @@ pub fn get_spawn_data_for_drones(t: &mut TaskCtx<'_, '_>) -> Vec<EntitySpawnData
     };
     let Some(max_drones) = get_max_drones(t, drones_spawned_total) else { return Vec::new() };
     let Some(active_drone_count) = get_active_drone_count(t) else { return Vec::new() };
-    let drone_count_for_spawning = max_drones - active_drone_count;
+    let drone_count_for_spawning = (max_drones - active_drone_count).max(0);
     let Some(drone_type_id) = drone_type_id.as_int() else {
         type_error(t, "int() argument must be a string or a number");
         return Vec::new();
     };
-    // `_reduce_drone_capacity`
-    let Some(address) = t.required_address("dronesSpawnedCountAddress") else { return Vec::new() };
-    t.send_blackboard_value(&address, Value::Int(drones_spawned_total + drone_count_for_spawning));
     let behavior_override_id = get_behavior_override_id(t);
     EntityGetter::spawn_data(t, &[(drone_type_id, drone_count_for_spawning)], behavior_override_id.as_ref())
 }

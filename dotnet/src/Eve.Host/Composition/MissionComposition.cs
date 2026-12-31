@@ -49,6 +49,11 @@ internal sealed partial class CharacterServicesComposition
     private Eve.Services.Space.Waves.DungeonWaveDirector? dungeonWavesDirector;
 
     private const int AgentMissionDeclinedStandingEventTypeId = 75;
+    private const int AgentMissionFailedStandingEventTypeId = 74;
+    private const string MissionFailureStandingsTopic = "agents.mission.failure.standings";
+
+    private sealed record MissionFailureStanding(long EntityId, double RawChange);
+    private sealed record MissionFailureStandings(long CharacterId, List<MissionFailureStanding> Changes);
 
 
     private MissionDungeonRuntime? missionDungeons;
@@ -208,6 +213,24 @@ internal sealed partial class CharacterServicesComposition
             .Where(row => row.Doc.TryGetProperty("factionID", out var faction) && faction.ValueKind == System.Text.Json.JsonValueKind.Number)
             .ToDictionary(row => row.Key, row => row.Doc.GetProperty("factionID").GetInt64());
         agentMissionAgentById = agentMissionAgentRows.ToDictionary(agent => agent.AgentId);
+        agentMissionStore.SettlingFailure = (connection, transaction, mission, now, token) =>
+            agentMissionAgentById.TryGetValue(mission.AgentId, out var agent)
+                ? SettleMissionFailureAsync(connection, transaction, foundations.Relations, foundations.Events,
+                    agent, mission, now, token)
+                : Task.CompletedTask;
+        foundations.Events.Subscribe(MissionFailureStandingsTopic, [MissionFailureStandingsTopic], (context, _) =>
+        {
+            var change = context.Event.Payload<MissionFailureStandings>()
+                ?? throw new InvalidOperationException("Mission failure standings are missing.");
+            context.AfterCommit(_ =>
+            {
+                characterSessions.Of(change.CharacterId)?.SendNotification("OnStandingsModified", "charid",
+                    new PyList([.. change.Changes.Select(item =>
+                        StandingSetNotification.Modification(item.EntityId, change.CharacterId, item.RawChange))]));
+                return Task.CompletedTask;
+            });
+            return Task.CompletedTask;
+        });
 
         agentMissionStatic = await MissionStaticCatalog.LoadAsync(new SdeReader(source, MissionStaticCatalog.DefaultSchema));
         agentMissionStore.Accepting = new MissionAgentGifts(items, itemTypes, agentMissionStatic.Mission, agentMissionAgentById.GetValueOrDefault,
@@ -457,13 +480,15 @@ internal sealed partial class CharacterServicesComposition
                     : null,
                 OnMissionDecline: async (characterId, agent, now, reference, token) =>
                 {
-                    await DeclineInTransactionAsync(source, agentMissionStore, foundations.Relations,
+                    var decline = await DeclineInTransactionAsync(source, agentMissionStore, foundations.Relations,
                         characterId, agent, now, reference, token,
                         modifications =>
                         {
                             characterSessions.Of(characterId)?.SendNotification("OnStandingsModified", "charid", modifications);
                             return Task.CompletedTask;
                         });
+                    if (decline is null)
+                        throw new AgentMissionRefusedException("not_offered", "there is no active offer to decline");
                 },
                 ReadMissionMessageId: (missionId, key) =>
                     clientMissionMessages.TryGetValue(missionId, out var messages) && messages.TryGetValue(key, out var messageId)
@@ -649,10 +674,10 @@ internal sealed partial class CharacterServicesComposition
 
     internal static void RegisterMissionQuitCleanup(EventBus events, Func<Eve.Agents.AgentMissionRecord, CancellationToken, Task> cleanup)
     {
-        events.Subscribe("agents.mission.quit.cargo", [Eve.Agents.AgentMissionStore.QuitTopic], async (context, token) =>
+        events.Subscribe("agents.mission.quit.cargo", [AgentMissionStore.QuitTopic, AgentMissionStore.ExpiredCargoTopic], async (context, token) =>
         {
             var record = context.Event.Payload<Eve.Agents.AgentMissionRecord>()
-                ?? throw new InvalidDataException("The mission quit event has no record.");
+                ?? throw new InvalidDataException("The mission cargo cleanup event has no record.");
             await cleanup(record, token);
         });
     }
@@ -1183,20 +1208,46 @@ internal sealed partial class CharacterServicesComposition
                 standingModifications.Add(modification);
         }
         await transaction.CommitAsync(cancellationToken);
-        foreach (var (stack, taken) in takes)
-            afterItemCommit?.Invoke(MissionItemTaken(stack, taken));
-        foreach (var reward in rewardChanges) afterItemCommit?.Invoke(reward);
         afterWalletCommit?.Invoke();
         foreach (var loyaltyChange in loyaltyChanges) loyalty!.AnnounceCommitted(loyaltyChange);
         if (standingModifications.Count > 0 && afterStandingCommit is not null)
             await afterStandingCommit(new PyList(standingModifications));
         agentMissionStore.Announce(change);
+        foreach (var (stack, taken) in takes)
+            afterItemCommit?.Invoke(MissionItemTaken(stack, taken));
+        foreach (var reward in rewardChanges) afterItemCommit?.Invoke(reward);
         return loyaltyPointsPaid;
+    }
+
+    internal static async Task SettleMissionFailureAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Eve.Relations.RelationStore relations, EventBus events, AgentMissionAgentData agent, AgentMissionRecord mission,
+        DateTimeOffset now, CancellationToken token)
+    {
+        var losses = AgentMissionStandingRules.FailureLossesFor(agent, mission.Content);
+        foreach (var ownerId in losses.Select(loss => loss.EntityId).Distinct().Order())
+        {
+            await Sql.ExecuteAsync(connection, transaction,
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", token,
+                $"mission-standing:{mission.CharacterId}:{ownerId}");
+        }
+
+        var changes = new List<MissionFailureStanding>(losses.Count);
+        foreach (var loss in losses)
+        {
+            await ApplyMissionStandingAsync(connection, transaction, relations, mission.CharacterId, loss,
+                AgentMissionFailedStandingEventTypeId, now, token,
+                raw => changes.Add(new MissionFailureStanding(loss.EntityId, raw)));
+        }
+
+        if (changes.Count > 0)
+            await events.PublishAsync(connection, transaction, MissionFailureStandingsTopic,
+                new MissionFailureStandings(mission.CharacterId, changes),
+                AgentMissionStore.ExpiryJobKey(mission.CharacterId, mission.AgentId), token);
     }
 
     private static async Task<PyList?> ApplyMissionStandingAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         Eve.Relations.RelationStore relations, long characterId, MissionStandingGain gain, int eventType, DateTimeOffset now,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Action<double>? afterTransform = null)
     {
         var reason = JsonSerializer.Serialize(new
         {
@@ -1207,9 +1258,10 @@ internal sealed partial class CharacterServicesComposition
         });
         var change = await relations.TransformAsync(connection, transaction, Eve.Relations.RelationKinds.Standing.Name,
             gain.EntityId, characterId, gain.ResultingStanding, reason, cancellationToken: cancellationToken, skipUnchanged: true);
-        return change?.NewValue is { } next
-            ? StandingSetNotification.Modification(gain.EntityId, characterId, StandingSetNotification.RawChange(change.OldValue ?? 0d, next))
-            : null;
+        if (change?.NewValue is not { } next) return null;
+        var rawChange = StandingSetNotification.RawChange(change.OldValue ?? 0d, next);
+        afterTransform?.Invoke(rawChange);
+        return StandingSetNotification.Modification(gain.EntityId, characterId, rawChange);
     }
 
     private static ItemChanged MissionItemTaken(Item stack, long taken)

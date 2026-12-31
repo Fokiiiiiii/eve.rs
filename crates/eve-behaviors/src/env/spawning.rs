@@ -13,6 +13,7 @@ use crate::value::Value;
 pub struct EntitySpawnData {
     pub entity_type_id: i64,
     pub spawn_position: Option<[f64; 3]>,
+    pub deployment_range: f64,
     pub direction: Option<[f64; 3]>,
     pub behavior_override_id: Option<Value>,
 }
@@ -44,6 +45,7 @@ pub struct Deployment {
     pub owner_id: Option<i64>,
     pub spawn_data: Vec<EntitySpawnData>,
     pub group_id: Option<i64>,
+    pub drone_controller: Option<(i64, bool)>,
     pub group_behavior_tree_name: Option<Value>,
     pub extra_context: HashMap<String, Value>,
     pub spawn_tags: Value,

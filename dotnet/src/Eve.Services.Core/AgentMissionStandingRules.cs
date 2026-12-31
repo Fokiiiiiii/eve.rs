@@ -55,17 +55,34 @@ public static class AgentMissionStandingRules
     internal static long? OrdinaryFaction(long agentTypeId, bool important, long? factionId) =>
         agentTypeId == AgentMissionKindRules.TypeBasicAgent && !important ? factionId : null;
 
+    public static IReadOnlyList<MissionStandingGain> FailureLossesFor(
+        AgentMissionAgentData agent, Eve.Agents.AgentMissionContent content)
+    {
+        if (content.IsAnomic) return [];
+
+        // Ordinary quit and accepted-mission expiry share the observed direct standing losses.
+        var message = MissionTitle(content);
+        return
+        [
+            new MissionStandingGain(agent.CorporationId, -0.003505365, Diminishing: true, message),
+            new MissionStandingGain(agent.AgentId, -0.04089592555998041, Diminishing: true, message),
+        ];
+    }
+
+    private static string MissionTitle(Eve.Agents.AgentMissionContent content) =>
+        string.IsNullOrWhiteSpace(content.Title)
+            ? content.MissionId.ToString(CultureInfo.InvariantCulture)
+            : content.Title.Trim();
+
     /// <summary>Returns the reference's direct agent and corporation raw changes for a supported agent level.</summary>
     public static IReadOnlyList<MissionStandingGain> DeclinePenaltyFor(
         AgentMissionAgentData agent, Eve.Agents.AgentMissionContent content)
     {
-        if (agent.Level is < 1 or > 5)
+        if (content.IsAnomic || agent.Level is < 1 or > 5)
             return [];
 
         var agentLoss = -AgentStandingByLevel[agent.Level];
-        var message = string.IsNullOrWhiteSpace(content.Title)
-            ? content.MissionId.ToString(CultureInfo.InvariantCulture)
-            : content.Title.Trim();
+        var message = MissionTitle(content);
         return
         [
             new MissionStandingGain(agent.CorporationId, agentLoss / 10, Diminishing: true, message),

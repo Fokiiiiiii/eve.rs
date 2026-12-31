@@ -317,7 +317,7 @@ public sealed class MissionDungeonRuntime(
 
     public async Task OnQuitAsync(AgentMissionRecord record, CancellationToken cancellationToken = default)
     {
-        if (record.State != AgentMissionState.Quit) return;
+        if (record.State is not (AgentMissionState.Quit or AgentMissionState.Failed)) return;
         if (CourierOf(record.Content.MissionId)?.ObjectiveTypeId is not { } cargoType) return;
         await host.TakeCargoAsync(record.CharacterId, MissionCourierRules.CargoTag(record), (int)cargoType, cancellationToken);
     }

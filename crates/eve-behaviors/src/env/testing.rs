@@ -1367,6 +1367,7 @@ impl Spawning for TestWorld {
                 data.push(EntitySpawnData {
                     entity_type_id: *type_id,
                     spawn_position: position,
+                    deployment_range,
                     direction: None,
                     behavior_override_id: behavior_override_id.cloned(),
                 });

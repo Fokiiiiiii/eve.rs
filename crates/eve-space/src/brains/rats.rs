@@ -67,6 +67,7 @@ pub(super) fn wormhole_drifter() -> BehaviorTree {
             proximity_sensor_tags: Value::Tuple(vec![Value::Str(RAT_TAG.to_string())]),
             ..Combat::default()
         }))
+        .add(eve_behaviors::trees::regroup::create_re_group_behavior())
         .add(Node::class("WaitAction"))
         .into_tree()
 }

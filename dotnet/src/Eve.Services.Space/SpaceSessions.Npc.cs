@@ -890,6 +890,7 @@ public sealed partial class SpaceSessions
                 {
                     37472 => "wormhole avenger",
                     34495 or 37473 or 86498 => "wormhole drifter",
+                    _ when type.GroupId == 829 && type.Name.EndsWith(" Resilient Destroyer", StringComparison.Ordinal) => "career mission evader",
                     _ => NpcBehavior,
                 }), identity);
             var npc = new NpcShip(profile, type.TypeId, anchor.SolarSystemId, anchor.BeltId, anchor.Group, anchor.SiteId)
@@ -929,6 +930,50 @@ public sealed partial class SpaceSessions
             }
         }
         return (composition, unarmed);
+    }
+
+    public async Task CheckOccupiedOreSitesAsync(Sites.CosmicSiteDirector director, CancellationToken token)
+    {
+        if (BeltRats is not { Config.Enabled: true } rats)
+            return;
+        foreach (var group in _pilots.ToArray().Where(entry =>
+                     entry.Value.SimulationScene == SimSceneKey.SolarSystem(entry.Value.SolarSystemId))
+                     .GroupBy(entry => entry.Value.SolarSystemId))
+        {
+            var system = group.Key;
+            var oreSites = (await director.ActiveAsync(system, token))
+                .Where(site => site is { IsAnomaly: true, Name: null }
+                    && director.Templates.ById(site.TemplateId) is { Family: "ore", Gated: false, Waves.Count: 0 })
+                .ToArray();
+            if (oreSites.Length == 0)
+                continue;
+
+            var checkedSites = new HashSet<long>();
+            foreach (var (session, pilot) in group)
+            {
+                if (_warping.ContainsKey(session))
+                    continue;
+
+                try
+                {
+                    if (await PositionOfAsync(pilot.Session, pilot.ShipId, token) is not { } at || at.SolarSystemId != system)
+                        continue;
+                    foreach (var site in oreSites)
+                    {
+                        var x = at.X - site.Position[0];
+                        var y = at.Y - site.Position[1];
+                        var z = at.Z - site.Position[2];
+                        var radius = rats.Config.LandingRadiusMeters;
+                        if (x * x + y * y + z * z <= radius * radius && checkedSites.Add(site.InstanceId))
+                            await BeltArrivalAsync(session, site.InstanceId, site.Position, token, (system, pilot.ShipId));
+                    }
+                }
+                catch (MachoWrappedException error)
+                {
+                    _log?.Invoke($"the place of ship {pilot.ShipId} is not known: {error.Message}");
+                }
+            }
+        }
     }
 
     private void CheckOccupiedBelt(SimServiceNotify message)

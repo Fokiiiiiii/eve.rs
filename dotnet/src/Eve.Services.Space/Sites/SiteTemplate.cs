@@ -5,6 +5,9 @@ namespace Eve.Services.Space.Sites;
 
 public sealed record SiteNpcCount(string ProfileId, int Count);
 
+public sealed record SiteExpeditionAward(int DestinationDungeonId, long? JournalEntryTemplateId, double Chance,
+    long? DestinationNameId = null);
+
 public sealed record SiteWave(string Query, int Amount, IReadOnlyList<SiteNpcCount>? ProfileCounts = null);
 
 /// <summary>A rock of a deposit site: its ore type, its quantity, and its offset from the site's origin (metres).</summary>
@@ -49,6 +52,7 @@ public sealed record SiteTemplate(
 
     /// <summary>The DED rating (1 to 10).</summary>
     public int? Rating { get; init; }
+    public SiteExpeditionAward? ExpeditionAward { get; init; }
 
     /// <summary>Whether the site has rooms behind acceleration gates: its waves are those of its dungeon in the catalogue.</summary>
     public bool Gated { get; init; }
@@ -162,6 +166,15 @@ public sealed class SiteTemplates
     public static SiteTemplates Load()
     {
         var known = Read("kspace-site-templates.json").Templates;
+        // SDE 3396210 gives dungeons 2249 and 2400 identical localized names and factions.
+        // The public Scout Outpost's client label also names its expedition version.
+        const int ScoutOutpostExpedition = 2400;
+        var scoutName = known.Single(site => site.DungeonId == 2249).DungeonNameId;
+        for (var i = 0; i < known.Count; i++)
+        {
+            if (known[i].DungeonId is 14211 or 14212)
+                known[i] = known[i] with { ExpeditionAward = new(ScoutOutpostExpedition, null, 0.05, scoutName) };
+        }
         var ids = known.Select(site => site.Id).ToHashSet(StringComparer.Ordinal);
         // the older table: its sites stay known (one may be running), but only the unrated complexes are still drawn
         var older = Read("site-templates.json").Templates.Where(site => !ids.Contains(site.Id))

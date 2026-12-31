@@ -163,9 +163,13 @@ impl LazyPythonRandom {
 
 /// Draw uniformly by volume around the requested point, independently of the scene's other random draws.
 pub(crate) fn jitter(point: Vec3, random: &mut PythonRandom) -> Vec3 {
+    jitter_with_radius(point, WARP_JITTER_RADIUS, random)
+}
+
+pub(crate) fn jitter_with_radius(point: Vec3, radius: f64, random: &mut PythonRandom) -> Vec3 {
     let theta = random.random() * std::f64::consts::TAU;
     let vertical = random.random() * 2.0 - 1.0;
-    let reach = WARP_JITTER_RADIUS * random.random().cbrt();
+    let reach = radius * random.random().cbrt();
     let planar = (1.0 - vertical * vertical).sqrt() * reach;
     Vec3::new(point.x + theta.cos() * planar, point.y + vertical * reach, point.z + theta.sin() * planar)
 }

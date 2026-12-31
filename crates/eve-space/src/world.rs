@@ -222,6 +222,7 @@ pub(crate) struct SimulationProfiles {
     pub(crate) ice_drone: HashMap<i32, bool>,
     pub(crate) turrets: HashMap<i32, (f64, f64)>,
     pub(crate) fof_ranges: HashMap<i32, f64>,
+    pub(crate) behavior_hulls: HashMap<i32, crate::brains::spawning::BehaviorHull>,
 }
 
 struct WorldIndex {
@@ -266,6 +267,16 @@ impl World {
         // Filter on the integer token's digits only; the JSON check below verifies the field and value.
         let mut profiles = SimulationProfiles::default();
         let effects = crate::npc::electronic::bindings(&sde)?;
+        let mut hull_weapons = HashMap::new();
+        if sde.dir().join("dogmaEffects.jsonl").is_file() {
+            sde.scan("dogmaEffects", None, |id, row| {
+                if row["name"].as_str() == Some("targetAttack")
+                    && let Some(guid) = row["guid"].as_str().filter(|value| value.starts_with("effects."))
+                {
+                    hull_weapons.insert(id, guid.to_owned());
+                }
+            })?;
+        }
         let capital_attribute_needle = ATTRIBUTE_IS_CAPITAL_SIZE.to_string();
         sde.scan_matching(
             "typeDogma",
@@ -276,6 +287,8 @@ impl World {
                     || line.contains("2700")
                     || line.contains("43702")
                     || line.contains("3438")
+                    || line.contains("265")
+                    || line.contains("263")
             },
             |key, record| {
                 if let Some(attributes) = record["dogmaAttributes"].as_array() {
@@ -291,6 +304,28 @@ impl World {
                         let emitters = crate::npc::electronic::load(record, &effects, attribute);
                         if !emitters.is_empty() {
                             profiles.electronic.insert(key as i32, emitters.into_boxed_slice());
+                        }
+                    }
+                    if let Some(info) = types.get(&key)
+                        && let Some(&category @ (11 | 18)) = category_of_group.get(&i64::from(info.group_id))
+                        && let Ok(type_id) = i32::try_from(key)
+                    {
+                        let weapon = record["dogmaEffects"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|effect| i(effect, "effectID"))
+                            .find_map(|id| hull_weapons.get(&id).map(|fx| (id as i32, fx.as_str())));
+                        if let Some(profile) = crate::brains::spawning::BehaviorHull::load(
+                            type_id,
+                            info.group_id,
+                            category,
+                            info.radius,
+                            info.graphic_id.unwrap_or(0) as i32,
+                            attribute,
+                            weapon,
+                        ) {
+                            profiles.behavior_hulls.insert(type_id, profile);
                         }
                     }
                     if let Some(range) = attribute(2700).filter(|range| *range > 0.0) {

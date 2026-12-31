@@ -461,6 +461,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// </summary>
     public event Action<PodLoss>? PodLost;
 
+    public Sites.SiteExpeditions? Expeditions { get; set; }
+
     /// <summary>
     /// The domain events bus (set by the host that has one). What happens in space is announced on it as well (<c>npc.killed</c>, <c>ship.lost</c>, <c>bounty.paid</c>) so that
     /// missions, crimewatch and the rest subscribe instead of hooking this class; the C# events above stay for the code that needs a synchronous call.

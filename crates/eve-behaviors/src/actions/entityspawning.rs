@@ -277,6 +277,12 @@ impl Task for SpawnNewEntities {
             return;
         }
         let Some(deployed) = spawner.spawn_new_entities(t, spawn_data) else { return };
+        if self.is_drones()
+            && let Some(address) = t.required_address("dronesSpawnedCountAddress")
+            && let Some(spawned) = t.get_last_blackboard_value(&address).as_int()
+        {
+            t.send_blackboard_value(&address, Value::Int(spawned + deployed.entity_item_ids.len() as i64));
+        }
         self.update_group(t, deployed.group_id, deployed.entity_item_ids.len(), existing_entity_group_id);
         if t.faulted() {
             return;

@@ -302,6 +302,7 @@ internal sealed partial class CharacterServicesComposition
                     OwnsMercenaryDen = (character, den, system) => mercenaryDens?.Of(character, den)?.SolarSystemId == system,
                     ExternalActivitySite = (session, activity, system, token) => mercenaryOperations?.SiteAsync(session, activity, system, token)
                         ?? Task.FromResult<WarpCoordinates?>(null),
+                    ExpeditionForCharacter = spaceSessions.Expeditions is { } expeditions ? expeditions.WarpAsync : null,
                     EpicInstanceForSystem = async (instanceId, systemId, token) =>
                     {
                         if (cosmicSites is not { } sites)

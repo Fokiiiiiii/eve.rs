@@ -1,5 +1,7 @@
 using Eve.Agents;
 using Eve.Host;
+using Eve.Marshal;
+using Eve.Services;
 using Eve.Services.Core;
 using Eve.Universe;
 using Eve.Services.Space.Sites;
@@ -115,6 +117,63 @@ public sealed class DungeonWaveTests
         Assert.Equal(new[] { 7, 8, 9, 10 }, rig.Spawner.Batches.Select(batch => batch.Amount).ToArray());
         Assert.Equal(new[] { "content.dungeon.completed" }, rig.Completions.Select(completion => completion.Topic).ToArray());
         Assert.Empty(rig.Spawner.Removed);
+    }
+
+    [PgFact]
+    public async Task Final_blow_grants_one_private_expedition_and_its_journal_row_expires()
+    {
+        const int destination = SystemId + 1;
+        var catalog = DungeonCatalog.LoadEmbedded();
+        var template = SiteTemplates.Load().All.Single(site => site.DungeonId == 14211);
+        var sourceSite = template with
+        {
+            Waves = [new("guristas_deadspace_pve", 1)],
+            ExpeditionAward = (template.ExpeditionAward ?? throw new InvalidDataException("The site has no award.")) with { Chance = 1 },
+        };
+        await using var rig = await WaveRig.CreateAsync(sourceSite, catalog);
+        var notifications = new List<(long Character, long? Instance)>();
+        SiteExpeditions Reader() => new(rig.Content, rig.Director, new SiteTemplates([sourceSite]), catalog,
+            new StargateGraph([(SystemId, destination)]),
+            new SolarSystemCatalog([new SolarSystemInfo(destination, "Destination", 1, 1, 0.8)]),
+            (_, _) => Task.FromResult<double[]?>(Origin),
+            _ => Task.FromResult<IReadOnlyDictionary<long, long>>(new Dictionary<long, long>()),
+            () => rig.Scheduler.Now, (owner, instance) => notifications.Add((owner, instance)));
+        var expeditions = Reader();
+        expeditions.Register(rig.Bus);
+
+        long site;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            site = (await rig.Content.StartAsync(connection, transaction, sourceSite.DefinitionId, SystemId)).Id;
+            await transaction.CommitAsync();
+        }
+
+        for (var attempt = 0; attempt < 2; attempt++)
+            await rig.Bus.PublishAsync("npc.killed", new { characterId = Pilot, solarSystemId = SystemId, site });
+        await rig.RunDueAndDeliverAsync();
+
+        Assert.Equal((Pilot, (long?)null), Assert.Single(notifications));
+        var owner = new ClientSession { CharacterId = Pilot };
+        var other = new ClientSession { CharacterId = Pilot + 1 };
+        static PyList Lines(PyValue? rowset) =>
+            Assert.IsType<PyList>(Assert.IsType<PyDict>(Assert.IsType<PyObject>(rowset).Args).Entries
+                .Single(pair => pair.Key.Equals(new PyStr("lines"))).Value);
+
+        await rig.RestartAsync();
+        expeditions = Reader();
+        var row = Assert.IsType<PyList>(Assert.Single(Lines(await expeditions.ReadAsync(owner, default)).Items));
+        var instance = Assert.IsType<PyLong>(row.Items[0]).Value;
+        Assert.Same(PyNone.Instance, row.Items[4]);
+        Assert.Empty(Lines(await expeditions.ReadAsync(other, default)).Items);
+        Assert.NotNull(await expeditions.WarpAsync(Pilot, instance, destination, default));
+        Assert.Null(await expeditions.WarpAsync(Pilot + 1, instance, destination, default));
+        Assert.Null(await expeditions.WarpAsync(Pilot, instance, SystemId, default));
+
+        rig.Advance(TimeSpan.FromDays(1));
+        await rig.RunDueAndDeliverAsync();
+        Assert.Empty(Lines(await expeditions.ReadAsync(owner, default)).Items);
+        Assert.Null(await expeditions.WarpAsync(Pilot, instance, destination, default));
     }
 
     private static DungeonDesign TwoRooms() => new(

@@ -53,9 +53,13 @@ public sealed record DungeonInstanceData(long DungeonID, int SolarSystemId, doub
     public long? Revision { get; init; }
     public string? ModId { get; init; }
     public bool UsesMissionDelivery { get; init; }
+    public DungeonExpedition? Expedition { get; init; }
     public long? EditorSession { get; init; }
     public long? EditorShip { get; init; }
 }
+
+public sealed record DungeonExpedition(long SourceDungeonId, long SourceNameId, long DestinationNameId, int FactionId,
+    int Difficulty, long? JournalEntryTemplateId);
 
 /// <param name="Origin">Where the wave comes when it is not the dungeon's origin (the anchor of its room).</param>
 public sealed record DungeonWaveData(int WaveIndex, string SpawnQuery, int Amount, double[]? Origin = null,
@@ -410,6 +414,17 @@ public sealed partial class DungeonWaveDirector
         await transaction.CommitAsync(cancellationToken);
         _scheduler.Wake();
         return result;
+    }
+
+    public async Task<StartResult?> GrantExpeditionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long sourceInstanceId, int system, double[] origin, long dungeonId,
+        DungeonExpedition expedition, CancellationToken token)
+    {
+        if (ValidatedPlan(dungeonId, out var plan) is not null)
+            return null;
+        var data = InRooms(InstanceOf(dungeonId, system, origin, plan!)) with { Expedition = expedition };
+        return await _content.StartSnapshotAsync(connection, transaction, Definition(plan!), characterId, data,
+            FormattableString.Invariant($"expedition:{sourceInstanceId}"), (long)TimeSpan.FromDays(1).TotalMilliseconds, token);
     }
 
     /// <summary>The dungeon instance an NPC's ship came in a wave of, in the caller's transaction, or null. Its kill ends that: after <c>npc.killed</c> there is none.</summary>
@@ -797,7 +812,7 @@ public sealed partial class DungeonWaveDirector
                 }
                 continue;
             }
-            if (data.UsesMissionDelivery || _spawner.IsPilotInSystem(instance.Owner, data.SolarSystemId))
+            if (data.Expedition is not null || data.UsesMissionDelivery || _spawner.IsPilotInSystem(instance.Owner, data.SolarSystemId))
             {
                 _absentSince.TryRemove(instance.Id, out _);
                 continue;

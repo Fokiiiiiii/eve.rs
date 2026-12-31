@@ -38,6 +38,7 @@ internal sealed class EssRig : IAsyncDisposable
     public Func<NpgsqlConnection, NpgsqlTransaction, Task>? KeyEffect { get; set; }
 
     public Func<long, Task>? BondGrantEffect { get; set; }
+    public Func<NpgsqlConnection, NpgsqlTransaction, int, long, CancellationToken, Task>? ScheduleReservePulse { get; set; }
     public List<long> AnnouncedBonds { get; } = [];
 
     /// <summary>The alliance that holds the sovereignty of the systems (null: none does).</summary>
@@ -102,7 +103,9 @@ internal sealed class EssRig : IAsyncDisposable
                 received.Add(await Items.CreateAsync(connection, transaction, new NewItem(typeId, character, shipId, ItemFlags.Cargo, quantity), token));
             if (BondGrantEffect is { } effect) await effect(character);
             return (paid, () => AnnouncedBonds.AddRange(received));
-        });
+        },
+        scheduleReservePulse: (connection, transaction, system, due, token) =>
+            ScheduleReservePulse?.Invoke(connection, transaction, system, due, token) ?? Task.CompletedTask);
 
     public static async Task<EssRig> CreateAsync()
     {
@@ -167,6 +170,29 @@ public sealed class PgEssStoreTests
 
         Assert.Equal((Jita, EssId, (long?)Owner), await rig.Ess.PlacementAsync(Jita));
         Assert.Null(await rig.Ess.PlacementAsync(Jita + 1));
+    }
+
+    [PgFact]
+    public async Task Reserve_pulse_queues_the_next_payout_at_its_exact_deadline()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        await rig.Ess.RegisterAsync(Jita, EssId, Owner, Now);
+        var scheduled = new List<(int SystemId, long DueMs)>();
+        rig.ScheduleReservePulse = (_, _, system, due, _) =>
+        {
+            scheduled.Add((system, due));
+            return Task.CompletedTask;
+        };
+        var openedAt = Now + 1_234;
+        var first = openedAt + EssRules.PulseIntervalMs;
+        Assert.True((await rig.Ess.ExecuteAsync(
+            Request(EssMgrOperation.RequestUnlockReserveBank, Jita, Thief, keyTypeId: 57714), openedAt)).Succeeded);
+        Assert.Equal(new[] { (Jita, first) }, scheduled);
+        Assert.Equal(scheduled, await rig.Ess.OpenReservePulsesAsync(default));
+        Assert.Empty(await rig.Ess.TickSystemAsync(Jita, first - 1, default));
+        Assert.Single(await rig.Ess.TickSystemAsync(Jita, first, default));
+        Assert.Empty(await rig.Ess.TickSystemAsync(Jita, first, default));
+        Assert.Equal(new[] { (Jita, first), (Jita, first + EssRules.PulseIntervalMs) }, scheduled);
     }
 
     private const int Jita = 30000142;

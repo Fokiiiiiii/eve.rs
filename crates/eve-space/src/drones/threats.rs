@@ -190,7 +190,7 @@ impl Scene {
     }
 
     /// The drone is sent at a target: it circles it at full speed and is told as pursuing, approaching or fighting by how far off it is.
-    pub(super) fn engage(&mut self, session: SessionId, target: i64, now: i64) -> Vec<Out> {
+    pub(crate) fn engage(&mut self, session: SessionId, target: i64, now: i64) -> Vec<Out> {
         if self.drones.get(&session).is_some_and(|ai| !ai.can_combat) {
             return Vec::new();
         }

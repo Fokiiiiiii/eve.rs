@@ -58,6 +58,21 @@ public sealed class AgentMissionStandingRulesTests
     }
 
     [Fact]
+    public void Ordinary_mission_failure_lowers_agent_and_corporation_standings_but_anomic_missions_are_exempt()
+    {
+        var ordinary = Content();
+        Assert.True(ordinary.HasDeclineTimer);
+        var losses = AgentMissionStandingRules.FailureLossesFor(Agent(), ordinary);
+        Assert.Equal(-0.035, losses.Single(gain => gain.EntityId == CorporationId).ResultingStanding(0), 3);
+        Assert.Equal(-0.409, losses.Single(gain => gain.EntityId == AgentId).ResultingStanding(0), 3);
+
+        var anomic = Content("Anomic Agent");
+        Assert.False(anomic.HasDeclineTimer);
+        Assert.Empty(AgentMissionStandingRules.DeclinePenaltyFor(Agent(4), anomic));
+        Assert.Empty(AgentMissionStandingRules.FailureLossesFor(Agent(4), anomic));
+    }
+
+    [Fact]
     public void A_decline_loss_moves_the_standing_down_by_the_raw_change_fraction()
     {
         var loss = AgentMissionStandingRules.DeclinePenaltyFor(Agent(), Content()).Last();

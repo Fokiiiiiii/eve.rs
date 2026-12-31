@@ -5,6 +5,7 @@ using Eve.Services;
 using Eve.Npc;
 using Eve.Inventory;
 using Eve.Services.Space;
+using Eve.Scheduler;
 using Eve.Ships;
 using Eve.Space;
 using Eve.Structures;
@@ -44,7 +45,31 @@ internal sealed partial class CharacterServicesComposition
         consumeKey: ConsumeEssKeyAsync,
         quadrantOf: systemId => _essQuadrantBySystem.TryGetValue(systemId, out var quadrant) ? quadrant : null,
         sovereigntyOwnerOf: SovereigntyOwnerOfAsync,
-        payReserveBonds: PayEssReserveBondsAsync);
+        payReserveBonds: PayEssReserveBondsAsync,
+        scheduleReservePulse: async (connection, transaction, system, due, token) =>
+            await foundations.Scheduler.ScheduleAsync(connection, transaction, ReservePulseJob(system, due), token));
+
+    private const string ReservePulseKind = "space.ess.reserve-pulse";
+
+    private static JobSpec ReservePulseJob(int systemId, long dueMs) => new(ReservePulseKind, dueMs)
+    {
+        Key = FormattableString.Invariant($"{systemId}:{dueMs}"),
+        Payload = systemId,
+        OnDuplicate = OnDuplicate.Keep,
+    };
+
+    private async Task RegisterEssReservePulsesAsync()
+    {
+        var scheduler = foundations.Scheduler;
+        scheduler.Register(ReservePulseKind, async (job, token) =>
+        {
+            var events = await Ess.TickSystemAsync(job.Payload<int>(), job.NowMs, token);
+            scheduler.Wake();
+            await AnnounceEssChangesAsync(events, token);
+        });
+        foreach (var (system, due) in await Ess.OpenReservePulsesAsync(CancellationToken.None))
+            await scheduler.ScheduleAsync(ReservePulseJob(system, due));
+    }
 
     /// <summary>Registers an ESS for every claimable nullsec system from the pinned SDE, then applies any explicit operator overrides.</summary>
     private async Task RegisterEssSystemsAsync()
@@ -210,6 +235,8 @@ internal sealed partial class CharacterServicesComposition
         {
             var now = this.now();
             var result = await Ess.ExecuteAsync(request, now, cancellationToken);
+            if (result.Succeeded && request.Operation == EssMgrOperation.RequestUnlockReserveBank)
+                foundations.Scheduler.Wake();
             if (result.Succeeded && request.Operation == EssMgrOperation.AttemptLinkToMainBank)
             {
                 // a link starts a weapon timer of its own, which does not refresh the log-off timer (CCP 19.10)
@@ -293,6 +320,12 @@ internal sealed partial class CharacterServicesComposition
     private async Task TickEssAsync(CancellationToken cancellationToken)
     {
         var events = await Ess.TickAsync(now(), cancellationToken);
+        foundations.Scheduler.Wake();
+        await AnnounceEssChangesAsync(events, cancellationToken);
+    }
+
+    private async Task AnnounceEssChangesAsync(IReadOnlyList<EssEvent> events, CancellationToken cancellationToken)
+    {
         foreach (var systemId in events.Select(e => e.SolarSystemId).Distinct())
         {
             var sessions = spaceSessions?.PilotSessionsIn(systemId) ?? [];

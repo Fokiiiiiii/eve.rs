@@ -2,9 +2,9 @@
 //! the rest is answered from the scene, and what it orders is done to the scene's ships. Each trait is answered as far as the scene has the thing
 //! (`ballpark.rs`); what it has not is left at the trait's default, the answer of a world with nothing of the kind.
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use eve_behaviors::env::{Entities, Inventory, InventoryItem, Logging, Random, Spawning, Universe};
+use eve_behaviors::env::{Entities, Inventory, InventoryItem, Logging, Random, Universe};
 use eve_behaviors::events::{Subject, message};
 use eve_behaviors::tree::Shared;
 use eve_behaviors::value::Value;
@@ -62,10 +62,135 @@ impl<'a> SceneWorld<'a> {
         self.out.extend(told.into_iter().filter(|out| !is_npc_session(out.session())));
     }
 
+    /// A career leader approaches the pilot and leaves when the pilot starts a target lock.
+    pub(super) fn career_evasion(
+        &mut self,
+        session: SessionId,
+        prior: super::Evasion,
+    ) -> Option<super::Evasion> {
+        use super::Evasion::{Aligning, Approach, Warping};
+        use crate::ship::Course;
+        use eve_destiny::Vec3;
+        const APPROACH_RANGE: f64 = 150_000.0;
+
+        let pilot = self.scene.pilots.get(&session)?;
+        if let Some(flight) = pilot.flight.as_ref() {
+            if flight.is_warping() {
+                return Some(Warping);
+            }
+            if !flight.is_coasting() {
+                return Some(prior);
+            }
+        }
+        if matches!(prior, Warping) {
+            return None;
+        }
+
+        let ship = &pilot.ship;
+        let id = ship.spec.ship_id;
+        let position = ship.position;
+        let bubble = super::ballpark::local_ship_bubble(ship);
+        let mut being_locked = false;
+        let player = self
+            .scene
+            .pilots
+            .iter()
+            .filter(|(session, pilot)| {
+                !is_npc_session(**session)
+                    && pilot.ship.spec.character_id > 0
+                    && pilot.cloak == crate::visibility::CloakState::Uncloaked
+                    && super::ballpark::local_ship_bubble(&pilot.ship) == bubble
+                    && !self.scene.unpiloted.contains_key(&pilot.ship.spec.ship_id)
+            })
+            .filter_map(|(_, pilot)| {
+                being_locked |= pilot.targeting.all_targets().any(|target| target == id);
+                let at = pilot.ship.position;
+                let range = distance([position.x, position.y, position.z], [at.x, at.y, at.z]);
+                (range <= APPROACH_RANGE).then_some((pilot, range))
+            })
+            .min_by(|(a, a_range), (b, b_range)| {
+                a_range.total_cmp(b_range).then_with(|| a.ship.spec.ship_id.cmp(&b.ship.spec.ship_id))
+            });
+        let Some((player, range)) = player else {
+            if matches!(ship.course, Course::Follow { .. }) {
+                self.command(id, Command::Stop);
+            }
+            return Some(Approach);
+        };
+
+        if being_locked {
+            let at = player.ship.position;
+            let span = crate::visibility::GRID_BOX;
+            let destination = if range > 0.0 {
+                Vec3::new(
+                    position.x + (position.x - at.x) / range * span,
+                    position.y + (position.y - at.y) / range * span,
+                    position.z + (position.z - at.z) / range * span,
+                )
+            } else {
+                Vec3::new(position.x + span, position.y, position.z)
+            };
+            let speed = ship.spec.warp_speed_au;
+            let told = self.scene.warp_npc(session, destination, 0.0, speed, self.now);
+            let accepted = told.iter().any(|notice| matches!(notice, Out::Accepted { .. }));
+            self.out.extend(told.into_iter().filter(|notice| !is_npc_session(notice.session())));
+            self.invalidate_proximity();
+            return Some(if accepted { Aligning } else { Approach });
+        }
+
+        let target_id = player.ship.spec.ship_id;
+        if !matches!(ship.course, Course::Follow { target, .. } if target == target_id) {
+            let (range, throttle) = self
+                .scene
+                .profiles
+                .behavior_hulls
+                .get(&ship.spec.type_id)
+                .map_or((0.0, 1.0), |hull| (hull.orbit_distance, hull.cruise_fraction));
+            self.command(id, Command::SetSpeedFraction(throttle));
+            self.command(id, Command::FollowBall { target_id, range });
+        }
+        Some(Approach)
+    }
+
+    pub(super) fn return_idle_rat(
+        &mut self,
+        session: SessionId,
+        home: eve_destiny::Vec3,
+        returning: bool,
+    ) -> bool {
+        use crate::ship::Course;
+        let Some(pilot) = self.scene.pilots.get(&session) else { return false };
+        let ship = &pilot.ship;
+        if pilot.flight.is_some() {
+            return false;
+        }
+        if !self.scene.locked_by(session).is_empty()
+            || matches!(ship.course, Course::Follow { .. } | Course::Orbit { .. })
+        {
+            return true;
+        }
+        if !returning || !matches!(ship.course, Course::Stop | Course::Goto) {
+            return false;
+        }
+
+        let id = ship.spec.ship_id;
+        let position = ship.position;
+        let heading = eve_destiny::Vec3::new(home.x - position.x, home.y - position.y, home.z - position.z);
+        if distance([home.x, home.y, home.z], [position.x, position.y, position.z]) <= 1_500.0 {
+            if !matches!(ship.course, Course::Stop) {
+                self.command(id, Command::Stop);
+            }
+            return false;
+        }
+        self.command(id, Command::GotoDirection(heading));
+        true
+    }
+
     /// What happened in the scene since the trees were last told, told to whoever asked to hear of it: locks that were had or lost, ships that came
     /// within a sensor's range or left it, and offensive acts against the NPCs.
     pub(crate) fn tell_what_happened(&mut self, shared: &mut Shared) {
         self.scene.prune_pending_crime_events(self.now);
+        self.tell_ship_motion(shared);
         self.tell_locks(shared);
         self.tell_proximity(shared);
         self.tell_aggressions(shared);
@@ -74,6 +199,79 @@ impl<'a> SceneWorld<'a> {
         self.tell_criminal_flags(shared);
         self.tell_protection(shared);
         self.tell_destroyed(shared);
+    }
+
+    fn tell_ship_motion(&mut self, shared: &mut Shared) {
+        let system = Value::Int(i64::from(self.scene.system().id));
+        let previous = std::mem::take(&mut self.state.ship_motion);
+        let current: BTreeMap<_, _> = self
+            .scene
+            .pilots
+            .values()
+            .map(|pilot| {
+                let ship = &pilot.ship;
+                let bubble = super::ballpark::local_ship_bubble(ship);
+                (ship.spec.ship_id, (bubble, super::ballpark::ship_mode(ship).0))
+            })
+            .collect();
+        let mut left = BTreeMap::new();
+        let tell_bubble = |shared: &mut Shared, item, bubble, entered| {
+            shared.tell_subscribers(
+                Subject::Notify,
+                message::DO_BUBBLE_PROXIMITY,
+                &[system.clone(), Value::Int(bubble), Value::Int(item), Value::Bool(entered)],
+            );
+        };
+        for (&item, &(from_bubble, from_mode)) in &previous {
+            if let Some(&(_, mode)) = current.get(&item) {
+                if mode != from_mode {
+                    shared.tell_subscribers(
+                        Subject::Item(item),
+                        message::ON_BALL_MODE_CHANGED,
+                        &[Value::Int(from_mode), Value::Int(mode)],
+                    );
+                }
+            } else {
+                shared.tell_subscribers(
+                    Subject::Item(item),
+                    message::ON_ITEM_REMOVED_FROM_PARK,
+                    &[Value::Int(item)],
+                );
+            }
+            if let Some(bubble) = from_bubble
+                && current.get(&item).and_then(|&(value, _)| value) != from_bubble
+            {
+                tell_bubble(shared, item, bubble, false);
+                left.insert(item, bubble);
+            }
+        }
+        for (&item, &(to_bubble, _)) in &current {
+            if let Some(bubble) = to_bubble
+                && previous.get(&item).and_then(|&(value, _)| value) != to_bubble
+            {
+                tell_bubble(shared, item, bubble, true);
+            }
+        }
+        self.state.ship_motion = current;
+        if !left.is_empty() {
+            let followers: Vec<_> = self
+                .scene
+                .pilots
+                .iter()
+                .filter_map(|(&session, pilot)| {
+                    let ship = &pilot.ship;
+                    let (_, target) = super::ballpark::ship_mode(ship);
+                    (is_npc_session(session)
+                        && left
+                            .get(&target)
+                            .is_some_and(|&bubble| super::ballpark::local_ship_bubble(ship) == Some(bubble)))
+                    .then_some(ship.spec.ship_id)
+                })
+                .collect();
+            for ship in followers {
+                self.command(ship, Command::Stop);
+            }
+        }
     }
 
     /// `ON_BALLPARK_ITEM_DESTROY(item)` about every ship that was destroyed since the trees were last told.
@@ -314,6 +512,17 @@ impl Entities for SceneWorld<'_> {
         self.state.groups.get(&group_id).map(Vec::len)
     }
 
+    fn group_owner_id(&self, group_id: i64) -> Option<i64> {
+        self.state.groups.get(&group_id)?.iter().find_map(|&item| {
+            let session = self.session_of(item)?;
+            Some(self.scene.pilots.get(&session)?.ship.spec.owner_id)
+        })
+    }
+
+    fn behavior_group_owner_id(&self, group_id: i64) -> Option<i64> {
+        self.group_owner_id(group_id)
+    }
+
     fn group_has_entity(&self, group_id: i64, item_id: i64) -> Option<bool> {
         self.state.groups.get(&group_id).map(|members| members.contains(&item_id))
     }
@@ -355,6 +564,11 @@ impl Inventory for SceneWorld<'_> {
     }
 }
 impl Universe for SceneWorld<'_> {
+    fn security_status(&self, solar_system_id: i64) -> f64 {
+        let system = self.scene.system();
+        if i64::from(system.id) == solar_system_id { system.security } else { 0.0 }
+    }
+
     /// `get_standings_from_npc_to_item`, with the Pochven rule: an NPC of one of the four Pochven factions is hostile to an NPC of another (both ids are
     /// the corporations the NPCs fly for). Every other standing is the default, and so is every standing outside Pochven (`pochven.rs`).
     fn standings_from_npc_to_item(&self, npc_owner_id: i64, to_id: i64) -> f64 {
@@ -370,4 +584,3 @@ impl Universe for SceneWorld<'_> {
     }
 }
 impl Logging for SceneWorld<'_> {}
-impl Spawning for SceneWorld<'_> {}

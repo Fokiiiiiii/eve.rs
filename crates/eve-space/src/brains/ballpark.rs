@@ -5,7 +5,7 @@ use eve_behaviors::consts::{
     DESTINY_MODE_FOLLOW, DESTINY_MODE_GOTO, DESTINY_MODE_ORBIT, DESTINY_MODE_STOP, DESTINY_MODE_WARP,
     SHIP_NOT_WARPING,
 };
-use eve_behaviors::env::{Ball, Ballpark, ProximitySensor, SlimItem, WorldError, WorldResult};
+use eve_behaviors::env::{Ball, Ballpark, NpcWarpKind, ProximitySensor, SlimItem, WorldError, WorldResult};
 use eve_behaviors::value::Value as TaskValue;
 use eve_destiny::Vec3;
 
@@ -16,8 +16,8 @@ use super::{NotifyTarget, RangeNotification, Sensor};
 use crate::geo::{SpatialEntity, SpatialFilter, SpatialQuery};
 use crate::link::SlimValue;
 use crate::npc::is_npc_session;
-use crate::scene::{Command, SessionId};
-use crate::ship::Course;
+use crate::scene::{Command, Out, SessionId};
+use crate::ship::{Course, Ship};
 use crate::visibility::grid_of;
 use crate::world::BodyKind;
 
@@ -27,6 +27,20 @@ pub(crate) fn bubble_of(position: [f64; 3]) -> i64 {
     const OFFSET: i64 = 1 << 20;
     let pack = |axis: i64| (axis + OFFSET).clamp(0, (1 << 21) - 1);
     (pack(x) << 42) | (pack(y) << 21) | pack(z) | (1 << 62)
+}
+
+pub(super) fn ship_mode(ship: &Ship) -> (i64, i64) {
+    match ship.course {
+        Course::Goto | Course::GotoPoint { .. } => (DESTINY_MODE_GOTO, 0),
+        Course::Stop => (DESTINY_MODE_STOP, 0),
+        Course::Follow { target, .. } => (DESTINY_MODE_FOLLOW, target),
+        Course::Orbit { target, .. } => (DESTINY_MODE_ORBIT, target),
+        Course::Warp { .. } => (DESTINY_MODE_WARP, 0),
+    }
+}
+
+pub(super) fn local_ship_bubble(ship: &Ship) -> Option<i64> {
+    (!matches!(ship.course, Course::Warp { active: true, .. })).then(|| bubble_of(as_array(ship.position)))
 }
 
 fn as_array(v: Vec3) -> [f64; 3] {
@@ -218,13 +232,7 @@ impl SceneWorld<'_> {
     fn ship_ball(&self, ball_id: i64) -> Option<Ball> {
         let session = self.session_of(ball_id)?;
         let ship = &self.scene.pilots.get(&session)?.ship;
-        let (mode, follow_id) = match ship.course {
-            Course::Goto | Course::GotoPoint { .. } => (DESTINY_MODE_GOTO, 0),
-            Course::Stop => (DESTINY_MODE_STOP, 0),
-            Course::Follow { target, .. } => (DESTINY_MODE_FOLLOW, target),
-            Course::Orbit { target, .. } => (DESTINY_MODE_ORBIT, target),
-            Course::Warp { .. } => (DESTINY_MODE_WARP, 0),
-        };
+        let (mode, follow_id) = ship_mode(ship);
         let position = as_array(ship.position);
         let heading = as_array(ship.direction);
         Some(Ball {
@@ -237,7 +245,7 @@ impl SceneWorld<'_> {
                 position[2] + heading[2] * 1.0e16,
             ],
             mode,
-            new_bubble_id: bubble_of(position),
+            new_bubble_id: local_ship_bubble(ship).unwrap_or(-1),
             follow_id,
             radius: ship.spec.radius,
             is_cloaked: false,
@@ -421,10 +429,14 @@ impl Ballpark for SceneWorld<'_> {
     }
 
     fn in_same_bubble(&self, item_id: i64, other_id: i64) -> bool {
-        match (self.ball_position(item_id), self.ball_position(other_id)) {
-            (Some(a), Some(b)) => bubble_of(a) == bubble_of(b),
-            _ => false,
-        }
+        let bubble = |item| {
+            if let Some(ship) = self.session_of(item).and_then(|id| self.scene.pilots.get(&id)) {
+                local_ship_bubble(&ship.ship)
+            } else {
+                self.ball_position(item).map(bubble_of)
+            }
+        };
+        bubble(item_id).is_some_and(|left| bubble(other_id) == Some(left))
     }
 
     fn items_in_bubble_of(&self, ball_id: i64) -> Vec<i64> {
@@ -602,6 +614,69 @@ impl Ballpark for SceneWorld<'_> {
         if let Some(sensor) = self.state.sensors.get_mut(&item_id) {
             sensor.in_range.clear();
         }
+    }
+
+    fn warp_destination_point(&self, _ship_id: i64, target_id: i64) -> [f64; 3] {
+        self.scene
+            .system()
+            .body(target_id)
+            .and_then(crate::warp::warp_in_point)
+            .map(as_array)
+            .or_else(|| self.ball_position(target_id))
+            .unwrap_or([f64::NAN; 3])
+    }
+
+    fn npc_warp_to(
+        &mut self,
+        ball_id: i64,
+        destination: [f64; 3],
+        jitter_radius: f64,
+        range: f64,
+        speed: f64,
+    ) -> Option<WorldResult<()>> {
+        let session = self.session_of(ball_id).filter(|session| is_npc_session(*session))?;
+        if !jitter_radius.is_finite()
+            || jitter_radius < 0.0
+            || !speed.is_finite()
+            || speed <= 0.0
+            || !range.is_finite()
+            || range < 0.0
+        {
+            return Some(Err(WorldError::NpcWarp(NpcWarpKind::Other("BAD_WARP_POINT".into()))));
+        }
+        let point = Vec3::new(destination[0], destination[1], destination[2]);
+        let point = if jitter_radius > 0.0 {
+            crate::warp::jitter_with_radius(point, jitter_radius, &mut self.state.rng)
+        } else {
+            point
+        };
+        let told = self.scene.warp_npc(session, point, range, speed, self.now);
+        let result = told.iter().find_map(|message| match message {
+            Out::Accepted { .. } => Some(Ok(())),
+            Out::Refused { reason, .. } | Out::TargetRefused { reason, .. } => {
+                let kind = match *reason {
+                    "WARP_SCRAMBLED" => NpcWarpKind::Scrambled,
+                    "WARP_DISRUPTED_BY_BUBBLE" if matches!(message, Out::TargetRefused { .. }) => {
+                        NpcWarpKind::Bubbled
+                    }
+                    "WARP_DISRUPTED_BY_BUBBLE" => NpcWarpKind::PathBubbled,
+                    reason => NpcWarpKind::Other(reason.into()),
+                };
+                Some(Err(WorldError::NpcWarp(kind)))
+            }
+            _ => None,
+        });
+        self.invalidate_proximity();
+        self.out.extend(told.into_iter().filter(|message| !is_npc_session(message.session())));
+        result
+    }
+
+    fn npc_end_warp(&mut self, ball_id: i64) -> WorldResult<()> {
+        if self.session_of(ball_id).is_none() {
+            return Err(WorldError::Key(ball_id.to_string()));
+        }
+        self.command(ball_id, Command::Stop);
+        Ok(())
     }
 
     fn stop_movement(&mut self, ball_id: i64) {

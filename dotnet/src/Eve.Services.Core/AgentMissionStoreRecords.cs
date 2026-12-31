@@ -154,11 +154,11 @@ public sealed class AgentMissionAnnouncer : IDisposable
 
         var agentId = new PyInt(change.AgentId);
         var objectiveCompleted = change.Action == "objective_completed";
+        if (change.From != change.To && _isEpicStep?.Invoke(change.MissionId) == true)
+            session.SendNotification("OnEpicJournalChange", "clientID");
         session.SendNotification("OnAgentMissionChange", "clientID", new PyStr(objectiveCompleted ? "modified" : change.Action), agentId);
         if (objectiveCompleted)
             session.SendNotification("OnAgentMissionObjectivesCompleted", "charid", agentId);
-        if (change.From != change.To && _isEpicStep?.Invoke(change.MissionId) == true)
-            session.SendNotification("OnEpicJournalChange", "clientID");
     }
 
     public void Dispose() => _store.Committed -= Changed;

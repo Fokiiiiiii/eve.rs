@@ -29,7 +29,7 @@ impl Scene {
             return refused("TOO_FAR_FROM_GATE");
         }
         // A normal room warp aligns first. Short room transfers use EntityWarpIn.
-        let warp = self.begin_warp_with(session, code, None, destination, 0.0, now, Some(gate_id));
+        let warp = self.begin_warp_with(session, code, None, destination, 0.0, now, Some(gate_id), None);
         if warp.iter().any(|out| matches!(out, Out::Refused { .. } | Out::TargetRefused { .. })) {
             return warp;
         }

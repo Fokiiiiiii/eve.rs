@@ -12,6 +12,7 @@ mod pochven_tests;
 #[cfg(test)]
 pub(crate) mod rat_tests;
 mod rats;
+pub(crate) mod spawning;
 mod world;
 #[cfg(test)]
 mod world_tests;
@@ -31,6 +32,14 @@ use crate::warp::PythonRandom;
 
 pub(crate) use rats::CONCORD_RESPONSE;
 pub(crate) const WORMHOLE_DRIFTER: &str = "wormhole drifter";
+pub(crate) const CAREER_MISSION_EVADER: &str = "career mission evader";
+
+#[derive(Clone, Copy)]
+pub(super) enum Evasion {
+    Approach,
+    Aligning,
+    Warping,
+}
 pub use rats::{BELT_RAT, EMPIRE_SENTRY, MILITIA_GUARD, POCHVEN_NPC, POCHVEN_NPC_TAG, RAT_TAG};
 pub use world::SceneWorld;
 
@@ -77,8 +86,10 @@ impl WorldState {
             rng: PythonRandom::new(0x4e50_4353),
             notifications: Vec::new(),
             groups: BTreeMap::new(),
+            spawned_drones: BTreeMap::new(),
             sensors: BTreeMap::new(),
             locks_seen: BTreeMap::new(),
+            ship_motion: BTreeMap::new(),
             protected: BTreeSet::new(),
         }
     }
@@ -96,6 +107,10 @@ struct Brain {
     /// The item id of the ship, and the entity group it belongs to.
     ship_id: i64,
     group_id: i64,
+    /// The spawn position of a belt rat that returns home after a chase.
+    home: Option<eve_destiny::Vec3>,
+    returning_home: bool,
+    evasion: Option<Evasion>,
     /// What the tree raised (an exception in the client's tick), the latest last.
     faults: Vec<BehaviorError>,
 }
@@ -106,10 +121,13 @@ pub(crate) struct WorldState {
     pub(crate) notifications: Vec<RangeNotification>,
     /// The entity groups: the ships that belong to each, in the order they joined (`groupManager`).
     pub(crate) groups: BTreeMap<i64, Vec<i64>>,
+    pub(crate) spawned_drones: BTreeMap<SessionId, spawning::SpawnedDrone>,
     /// The proximity sensors (`componentRegistry`): what sees which ships, by the item that has one.
     pub(crate) sensors: BTreeMap<i64, Sensor>,
     /// What each NPC had locked when the trees were last told (the locks that came or went since are told to them).
     pub(crate) locks_seen: BTreeMap<i64, Vec<i64>>,
+    /// The last bubble and Destiny mode of each ship seen by the brains.
+    pub(crate) ship_motion: BTreeMap<i64, (Option<i64>, i64)>,
     /// Ships that were still under undock protection when the trees were last told.
     pub(crate) protected: BTreeSet<i64>,
 }
@@ -172,6 +190,10 @@ pub enum GiveError {
 impl Brains {
     pub fn is_empty(&self) -> bool {
         self.brains.is_empty()
+    }
+
+    pub(crate) fn has_spawned_drones(&self) -> bool {
+        !self.state.spawned_drones.is_empty()
     }
 
     /// The number of NPCs that have a brain.
@@ -247,6 +269,9 @@ impl Brains {
             Concord(offender) => rats::create_concord_response_behavior_tree(offender),
             Scripted(BELT_RAT | "wormhole avenger") => rats::create_belt_rat_behavior_tree(),
             Scripted(WORMHOLE_DRIFTER) => rats::wormhole_drifter(),
+            Scripted(CAREER_MISSION_EVADER) => {
+                eve_behaviors::trees::builder::Node::class("WaitAction").into_tree()
+            }
             Scripted(MILITIA_GUARD) => rats::create_militia_guard_behavior_tree(),
             Scripted(EMPIRE_SENTRY) => rats::create_empire_sentry_behavior_tree(),
             Scripted(name) => {
@@ -275,11 +300,16 @@ impl Brains {
             ..BehaviorContext::default()
         };
         self.insert(session, tree, ctx);
-        if let Some(npc) = ship
-            .npc
-            .as_ref()
-            .filter(|npc| matches!(behavior, Scripted(_)) && npc.combat.aggression_range > 0.0)
-        {
+        if matches!(behavior, Scripted(BELT_RAT)) {
+            self.brains.get_mut(&session).expect("new brain").home = Some(ship.position);
+        }
+        if matches!(behavior, Scripted(CAREER_MISSION_EVADER)) {
+            self.brains.get_mut(&session).expect("new brain").evasion = Some(Evasion::Approach);
+        }
+        if let Some(npc) = ship.npc.as_ref().filter(|npc| {
+            matches!(behavior, Scripted(name) if name != CAREER_MISSION_EVADER)
+                && npc.combat.aggression_range > 0.0
+        }) {
             self.state.sensors.insert(
                 ship.spec.ship_id,
                 Sensor {
@@ -310,7 +340,19 @@ impl Brains {
         if ctx.my_entity_group_id.is_some() {
             self.state.groups.entry(group_id).or_default().push(ship_id);
         }
-        self.brains.insert(session, Brain { tree, ctx, ship_id, group_id, faults: Vec::new() });
+        self.brains.insert(
+            session,
+            Brain {
+                tree,
+                ctx,
+                ship_id,
+                group_id,
+                home: None,
+                returning_home: false,
+                evasion: None,
+                faults: Vec::new(),
+            },
+        );
     }
 
     /// An NPC is gone: its tree lets go (its subscriptions and ball callbacks with it).
@@ -335,12 +377,16 @@ impl Brains {
 
     /// What was made while the brains were being run (an NPC that another spawned) is taken in.
     pub(crate) fn absorb(&mut self, other: Brains) {
+        self.state.sensors.extend(other.state.sensors);
         for (session, mut brain) in other.brains {
             let tree = self.next_tree;
             self.next_tree += 1;
             brain.tree.core.id = tree;
             self.trees.insert(tree, session);
-            self.state.groups.entry(brain.group_id).or_default().push(brain.ship_id);
+            let members = self.state.groups.entry(brain.group_id).or_default();
+            if !members.contains(&brain.ship_id) {
+                members.push(brain.ship_id);
+            }
             self.brains.insert(session, brain);
         }
     }
@@ -364,15 +410,28 @@ impl Brains {
         deliver_pending(shared, brains, trees, &mut world);
         let delivery_done = std::time::Instant::now();
         let mut ticks_done = delivery_done;
+        let mut departed = Vec::new();
         if now >= *next_tick {
             *next_tick = now + TICK;
-            for brain in brains.values_mut() {
+            for (&session, brain) in brains.iter_mut() {
+                if let Some(evasion) = brain.evasion {
+                    if let Some(next) = world.career_evasion(session, evasion) {
+                        brain.evasion = Some(next);
+                    } else {
+                        departed.push(session);
+                    }
+                    continue;
+                }
                 if let Err(error) = brain.tree.tick(&mut brain.ctx, shared, &mut world) {
                     fault(brain, shared, &mut world, error);
+                }
+                if let Some(home) = brain.home {
+                    brain.returning_home = world.return_idle_rat(session, home, brain.returning_home);
                 }
             }
             ticks_done = std::time::Instant::now();
             deliver_pending(shared, brains, trees, &mut world);
+            world.update_spawned_drones(shared);
         }
         let done = std::time::Instant::now();
         if (done - started).as_secs() >= 1 {
@@ -384,6 +443,10 @@ impl Brains {
                 (ticks_done - delivery_done).as_secs_f64(),
                 (done - ticks_done).as_secs_f64(),
             );
+        }
+        for session in departed {
+            self.forget(session);
+            out.extend(scene.remove_npc(session, now).unwrap_or_default());
         }
         out
     }

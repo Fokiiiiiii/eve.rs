@@ -70,6 +70,7 @@ public sealed class PgEssStore
     private readonly Func<NpgsqlConnection, NpgsqlTransaction, int, long, long, decimal, CancellationToken,
         Task<(decimal Paid, Action? Announce)>>? _payReserveBonds;
     private readonly double _reserveMaxPayout;
+    private readonly Func<NpgsqlConnection, NpgsqlTransaction, int, long, CancellationToken, Task>? _scheduleReservePulse;
 
     /// <param name="holderOf">
     /// The pilot of a character in the system, as the space simulation sees it (null when the character is not in it). Without it no link can be checked, so none is
@@ -93,7 +94,8 @@ public sealed class PgEssStore
         Func<int, CancellationToken, ValueTask<long?>>? sovereigntyOwnerOf = null,
         double reserveMaxPayout = EssRules.ReserveBankMaxPayout,
         Func<NpgsqlConnection, NpgsqlTransaction, int, long, long, decimal, CancellationToken,
-            Task<(decimal Paid, Action? Announce)>>? payReserveBonds = null)
+            Task<(decimal Paid, Action? Announce)>>? payReserveBonds = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, int, long, CancellationToken, Task>? scheduleReservePulse = null)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$"))
         {
@@ -109,6 +111,7 @@ public sealed class PgEssStore
         _sovereigntyOwnerOf = sovereigntyOwnerOf;
         _payReserveBonds = payReserveBonds;
         _reserveMaxPayout = reserveMaxPayout;
+        _scheduleReservePulse = scheduleReservePulse;
     }
 
     public static IReadOnlyList<Migration> MigrationSet() => Migrations.Embedded(typeof(PgEssStore).Assembly, "EssMigrations");
@@ -343,6 +346,8 @@ public sealed class PgEssStore
                 {
                     await open.ExecuteNonQueryAsync(cancellationToken);
                 }
+                if (_scheduleReservePulse is { } schedule)
+                    await schedule(connection, transaction, systemId, nowMs + EssRules.PulseIntervalMs, cancellationToken);
                 result = new EssMgrOperationResult(true, ToClient(state));
                 break;
 
@@ -406,6 +411,19 @@ public sealed class PgEssStore
         return events;
     }
 
+    public async Task<IReadOnlyList<(int SystemId, long DueMs)>> OpenReservePulsesAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(
+            "SELECT solar_system_id, next_pulse_ms FROM {schema}.systems WHERE reserve_pulses_remaining > 0 AND next_pulse_ms IS NOT NULL",
+            connection, null);
+        var pulses = new List<(int, long)>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            pulses.Add((reader.GetInt32(0), reader.GetInt64(1)));
+        return pulses;
+    }
+
     private async Task<IReadOnlyList<int>> DueSystemsAsync(long nowMs, CancellationToken cancellationToken)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
@@ -464,7 +482,7 @@ public sealed class PgEssStore
         return new(state, main, reserve, needsSovereignty, sovereign);
     }
 
-    private async Task<IReadOnlyList<EssEvent>> TickSystemAsync(int systemId, long nowMs, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<EssEvent>> TickSystemAsync(int systemId, long nowMs, CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -608,6 +626,8 @@ public sealed class PgEssStore
         }
         if (pulsed)
         {
+            if (_scheduleReservePulse is { } schedule && state.NextPulseMs is { } next)
+                await schedule(connection, transaction, systemId, next, cancellationToken);
             events.Add(new EssEvent(EssEventKind.Changed, systemId, string.Empty, 0, 0, 0));
         }
 

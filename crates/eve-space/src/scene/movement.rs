@@ -1,6 +1,8 @@
 use super::collision_index::{Bounds, CollisionIndex};
 use super::*;
-use crate::world::Body;
+use crate::world::{
+    ARMOR_REINFORCE, ARMOR_VULNERABLE, Body, HULL_VULNERABLE, SHIELD_VULNERABLE, SKYHOOK_GROUP,
+};
 
 impl Scene {
     pub(crate) fn speed_limit_actions(ship: &mut Ship, stamp: u32, actions: &mut Vec<Value>) {
@@ -306,7 +308,14 @@ impl Scene {
     }
 
     fn belt_distance(position: Vec3, body: &Body) -> Option<f64> {
-        if body.kind != BodyKind::Belt || !body.radius.is_finite() || body.radius < 0.0 {
+        if body.kind != BodyKind::Belt {
+            return None;
+        }
+        Self::rat_anchor_distance(position, body)
+    }
+
+    fn rat_anchor_distance(position: Vec3, body: &Body) -> Option<f64> {
+        if !body.radius.is_finite() || body.radius < 0.0 {
             return None;
         }
         let distance = crate::geo::distance3(
@@ -316,15 +325,28 @@ impl Scene {
         (distance <= BELT_LANDING_RADIUS + body.radius).then_some(distance)
     }
 
-    /// Recheck public belts while pilots remain nearby, separately from warp arrivals and ore seeding.
+    /// Recheck public belts and online nullsec skyhooks while pilots remain nearby.
     pub(super) fn check_occupied_belts(&mut self, now: i64) -> Vec<Out> {
         const INTERVAL: i64 = 30 * TICKS_PER_SECOND;
         if self.abyssal.is_some() || self.last_occupied_belt_check.is_some_and(|last| now - last < INTERVAL) {
             return Vec::new();
         }
         self.last_occupied_belt_check = Some(now);
-        let belts: Vec<_> = self.system.bodies.iter().filter(|body| body.kind == BodyKind::Belt).collect();
-        if belts.is_empty() {
+        let nullsec = self.system.id < 31_000_000 && self.system.security < 0.05;
+        let anchors: Vec<_> = self
+            .system
+            .bodies
+            .iter()
+            .filter(|body| {
+                body.kind == BodyKind::Belt
+                    || (nullsec
+                        && body.group_id == SKYHOOK_GROUP
+                        && matches!(&body.detail, Detail::Structure { planet_id, status, .. }
+                            if *planet_id > 0 && matches!(status.state,
+                                SHIELD_VULNERABLE | ARMOR_REINFORCE | ARMOR_VULNERABLE | HULL_VULNERABLE)))
+            })
+            .collect();
+        if anchors.is_empty() {
             return Vec::new();
         }
         let mut checked = BTreeSet::new();
@@ -339,8 +361,8 @@ impl Scene {
             {
                 continue;
             }
-            for belt in &belts {
-                if Self::belt_distance(pilot.ship.position, belt).is_some() && checked.insert(belt.id) {
+            for belt in &anchors {
+                if Self::rat_anchor_distance(pilot.ship.position, belt).is_some() && checked.insert(belt.id) {
                     told.push(Out::ServiceNotify {
                         session,
                         service: "npc",

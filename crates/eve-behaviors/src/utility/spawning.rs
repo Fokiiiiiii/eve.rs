@@ -273,10 +273,16 @@ impl EntitySpawner {
         let spool = get_spawn_pool_id(t).and_then(|v| v.as_int());
         let stable = crate::actions::entityspawning::get_spawn_table_id_of_task(t).and_then(|v| v.as_int());
         let extra_context = get_extra_context(t.ctx(), spool, stable);
+        let drone_controller = if self == Self::Drone {
+            Some((t.ctx().my_item_id?, t.required("shouldSelfDestructOnControllerDeath")?.truthy()))
+        } else {
+            None
+        };
         let deployment = Deployment {
             owner_id,
             spawn_data,
             group_id,
+            drone_controller,
             group_behavior_tree_name: Self::behavior_group_tree_name(t),
             extra_context,
             spawn_tags: get_required_npc_tags(t),

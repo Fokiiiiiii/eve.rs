@@ -72,7 +72,7 @@ public sealed partial class DungeonExplorationMgrService(
     Func<long>? nowUnixMs = null)
 {
     private static readonly string[] Header = [
-        "instanceID", "dungeon", "destDungeon", "srcDungeon", "expiryTime", "journalEntryTemplateID",
+        "instanceID", "dungeon", "srcDungeon", "destDungeon", "journalEntryTemplateID", "expiryTime",
     ];
 
     [Method("GetMyEscalatingPathDetails")]
@@ -89,13 +89,9 @@ public sealed partial class DungeonExplorationMgrService(
             versionCheck: "always");
     }
 
-    private static PyValue EmptyRowset() => new PyObject(
-        new PyStr("eve.common.script.sys.rowset.Rowset"),
-        Py.Dict(
-            ("header", new PyList([.. Header.Select(name => (PyValue)new PyStr(name))])),
-            ("columns", new PyList([.. Header.Select(name => (PyValue)new PyStr(name))])),
-            ("RowClass", new PyToken("util.Row")),
-            ("lines", new PyList([]))));
+    public static PyValue EscalatingPathRowset(IEnumerable<PyValue> rows) => Py.Rowset(Header, rows);
+
+    private static PyValue EmptyRowset() => EscalatingPathRowset([]);
 }
 
 public sealed record KeeperRpcCallbacks(

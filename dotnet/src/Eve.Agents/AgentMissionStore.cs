@@ -22,7 +22,11 @@ public enum AgentMissionState
 /// <summary>What a mission is, as the offer names it. The title is the text the client shows when there is no name id.</summary>
 public sealed record AgentMissionContent(
     long MissionId, long NameId, string Title, string MissionTypeLabel, bool Important, long? ExpirationMinutes = null,
-    AgentMissionRewards? Rewards = null);
+    AgentMissionRewards? Rewards = null)
+{
+    public bool IsAnomic => Title.StartsWith("Anomic ", StringComparison.OrdinalIgnoreCase);
+    public bool HasDeclineTimer => !Important && !IsAnomic;
+}
 
 public sealed record AgentMissionRewards(
     long RewardTypeId, decimal RewardQuantity, long? BonusRewardTypeId, decimal BonusRewardQuantity,
@@ -88,6 +92,7 @@ public sealed class AgentMissionStore
     public const string CompletedTopic = "agents.mission.completed";
     public const string QuitTopic = "agents.mission.quit";
     public const string ExpiredTopic = "agent.mission.expired";
+    public const string ExpiredCargoTopic = "agents.mission.expired.cargo";
     public static readonly TimeSpan DefaultExpiry = TimeSpan.FromDays(7);
 
     public static readonly TimeSpan DeclineReplayDelay = TimeSpan.FromHours(4);
@@ -300,6 +305,9 @@ public sealed class AgentMissionStore
     /// </summary>
     public Func<NpgsqlConnection, NpgsqlTransaction, AgentMissionChange, CancellationToken, Task<Action?>>? Accepting { get; set; }
 
+    /// <summary>Settles the standing losses of a quit or expired accepted mission in its transition transaction.</summary>
+    public Func<NpgsqlConnection, NpgsqlTransaction, AgentMissionRecord, DateTimeOffset, CancellationToken, Task>? SettlingFailure { get; set; }
+
     /// <summary>The character accepts the offer. An offer past its expiry is refused; <see cref="ExpireOffersAsync"/> removes it.</summary>
     public Task<AgentMissionChange?> AcceptAsync(
         long characterId, long agentId, DateTimeOffset now, string reference, CancellationToken cancellationToken = default) =>
@@ -314,7 +322,7 @@ public sealed class AgentMissionStore
         long characterId, long agentId, DateTimeOffset now, string reference, CancellationToken cancellationToken = default) =>
         ChangeAsync(characterId, agentId, reference, "declined", now, cancellationToken, current =>
         {
-            if (current?.State != AgentMissionState.Offered) throw Refused("not_offered", "there is no offer to decline");
+            current = EnsureDeclinable(current, now);
             return current with { State = AgentMissionState.Declined, ExpiresAt = null, DeclineUntil = DeclineUntilAfter(current, now) };
         });
 
@@ -329,9 +337,8 @@ public sealed class AgentMissionStore
         var change = await ChangeInAsync(connection, transaction, characterId, agentId, reference, "declined", now,
             cancellationToken, current =>
             {
-                if (current?.State != AgentMissionState.Offered) throw Refused("not_offered", "there is no offer to decline");
-                // An important (storyline, epic arc) mission is declined freely: no replay timer, no penalty.
-                penalized = !current.Content.Important && current.DeclineUntil is { } until && until > now;
+                current = EnsureDeclinable(current, now);
+                penalized = current.Content.HasDeclineTimer && current.DeclineUntil is { } until && until > now;
                 content = current.Content;
                 return current with
                 {
@@ -343,8 +350,15 @@ public sealed class AgentMissionStore
         return change is null ? null : new AgentMissionDecline(change, content!, penalized);
     }
 
+    private static AgentMissionRecord EnsureDeclinable(AgentMissionRecord? current, DateTimeOffset now)
+    {
+        if (current?.State != AgentMissionState.Offered) throw Refused("not_offered", "there is no offer to decline");
+        if (current.ExpiresAt is { } expires && expires <= now) throw Refused("offer_expired", "the offer has expired");
+        return current;
+    }
+
     private static DateTimeOffset? DeclineUntilAfter(AgentMissionRecord current, DateTimeOffset now) =>
-        current.Content.Important ? current.DeclineUntil : now + DeclineReplayDelay;
+        current.Content.HasDeclineTimer ? now + DeclineReplayDelay : current.DeclineUntil;
 
     /// <summary>The character quits the accepted mission.</summary>
     public Task<AgentMissionChange?> QuitAsync(
@@ -352,7 +366,8 @@ public sealed class AgentMissionStore
         ChangeAsync(characterId, agentId, reference, "quit", now, cancellationToken, current =>
         {
             if (current?.State != AgentMissionState.Accepted) throw Refused("not_accepted", "there is no accepted mission to quit");
-            return current with { State = AgentMissionState.Quit, QuitAt = now };
+            if (current.ExpiresAt is { } expires && expires <= now) throw Refused("mission_expired", "the mission has expired");
+            return current with { State = AgentMissionState.Quit, QuitAt = now, ExpiresAt = null };
         });
 
     /// <summary>Resets a non-allocated mission to Allocated; refuses when the agent has no mission to reset.</summary>
@@ -677,7 +692,7 @@ public sealed class AgentMissionStore
             var change = await ChangeAsync(offer.CharacterId, offer.AgentId, reference, "offer_expired", now, cancellationToken, current =>
             {
                 if (current?.State is not (AgentMissionState.Offered or AgentMissionState.Accepted) ||
-                    current.ExpiresAt is not { } expires || expires > now)
+                    current.ExpiresAt != offer.ExpiresAt || offer.ExpiresAt > now)
                 {
                     throw Refused("not_due", "the mission deadline is no longer due");
                 }
@@ -743,7 +758,7 @@ public sealed class AgentMissionStore
         if (change is not null)
         {
             _scheduler?.Wake();
-            if (action is "offered" or "accepted" or "completed" or "quit") _events?.Wake();
+            if (action is "offered" or "accepted" or "completed" or "quit" or "offer_expired") _events?.Wake();
             accepted?.Invoke();
             Committed?.Invoke(change);
         }
@@ -872,6 +887,8 @@ public sealed class AgentMissionStore
         }
 
         await PersistExpiryJobAsync(connection, transaction, updated, cancellationToken);
+        if (from == AgentMissionState.Accepted && action is ("quit" or "offer_expired") && SettlingFailure is { } settle)
+            await settle(connection, transaction, updated, at, cancellationToken);
 
         var change = new AgentMissionChange(characterId, agentId, from, to, action, reference, updated.Content.MissionId,
             updated.Content.NameId, updated.Content.Title);
@@ -881,10 +898,11 @@ public sealed class AgentMissionStore
             "accepted" => AcceptedTopic,
             "completed" => CompletedTopic,
             "quit" => QuitTopic,
+            "offer_expired" when from == AgentMissionState.Accepted => ExpiredCargoTopic,
             _ => null,
         };
         if (topic is not null && _events is not null)
-            await _events.PublishAsync(connection, transaction, topic, action == "quit" ? (object)updated : change,
+            await _events.PublishAsync(connection, transaction, topic, topic is QuitTopic or ExpiredCargoTopic ? (object)updated : change,
                 $"{characterId.ToString(System.Globalization.CultureInfo.InvariantCulture)}:{agentId.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
                 cancellationToken);
         return change;

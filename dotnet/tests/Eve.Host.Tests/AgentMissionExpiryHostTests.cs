@@ -8,6 +8,7 @@ using Eve.GameStore;
 using Eve.Host.Persistence.Mail;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Relations;
 using Eve.Scheduler;
 using Eve.Services;
 using Eve.Services.Core;
@@ -44,15 +45,35 @@ public sealed class AgentMissionExpiryHostTests
         var suffix = Guid.NewGuid().ToString("N")[..12];
         var agentsSchema = "lock_expiry_" + suffix;
         var schedulerSchema = "lock_sched_" + suffix;
+        var eventSchema = "lock_event_" + suffix;
+        var relationSchema = "lock_relation_" + suffix;
         try
         {
             await AgentMissionStore.MigrateAsync(source, agentsSchema);
             await DurableScheduler.MigrateAsync(source, schedulerSchema);
             long nowMs = Start.ToUnixTimeMilliseconds();
             await using var scheduler = NewScheduler(source, schedulerSchema, () => nowMs);
-            var store = new AgentMissionStore(source, agentsSchema, scheduler);
-            await store.OfferAsync(Pilot, Agent, new AgentMissionContent(5001, 9100, "", "courier", false, 30), Start, "lock:offer");
+            await EventBus.MigrateAsync(source, eventSchema);
+            await RelationStore.MigrateAsync(source, relationSchema);
+            var events = NewEvents(source, scheduler, eventSchema);
+            var relations = new RelationStore(source, scheduler, events, relationSchema);
+            var agent = new AgentMissionAgentData(
+                Agent, 2, 22, 1, 60000001, Corporation, false, false, null, false,
+                "courier", "courier", null, null, null, 30000001, null, null, null);
+            var store = new AgentMissionStore(source, agentsSchema, scheduler)
+            {
+                SettlingFailure = (connection, transaction, record, at, token) =>
+                    CharacterServicesComposition.SettleMissionFailureAsync(connection, transaction, relations, events,
+                        agent, record, at, token),
+            };
+            var offer = new AgentMissionContent(5001, 9100, "", "courier", false, 30);
+            await store.OfferAsync(Pilot, Agent, offer, Start, "lock:offer");
             await store.AcceptAsync(Pilot, Agent, Start, "lock:accept");
+            const long quittingPilot = Pilot + 1;
+            await store.OfferAsync(quittingPilot, Agent, offer, Start, "quit:offer");
+            await store.AcceptAsync(quittingPilot, Agent, Start, "quit:accept");
+            await store.QuitAsync(quittingPilot, Agent, Start.AddMinutes(1), "quit");
+            Assert.Null(await store.QuitAsync(quittingPilot, Agent, Start.AddMinutes(1), "quit"));
             await using var connection = await source.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
             await using (var locked = new NpgsqlCommand($"SELECT 1 FROM {agentsSchema}.missions WHERE character_id = $1 AND agent_id = $2 FOR UPDATE", connection, transaction))
@@ -66,10 +87,16 @@ public sealed class AgentMissionExpiryHostTests
             await transaction.CommitAsync();
             Assert.Null(await completion);
             Assert.Equal(AgentMissionState.Failed, (await store.ReadAsync(Pilot, Agent))!.State);
+            Assert.Empty(await store.ExpireDueAsync(Start.AddMinutes(30)));
+            foreach (var character in new[] { Pilot, quittingPilot })
+            {
+                Assert.Equal(-0.409, await relations.ValueAsync(RelationKinds.Standing.Name, Agent, character), 3);
+                Assert.Equal(-0.035, await relations.ValueAsync(RelationKinds.Standing.Name, Corporation, character), 3);
+            }
         }
         finally
         {
-            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {agentsSchema} CASCADE; DROP SCHEMA IF EXISTS {schedulerSchema} CASCADE");
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {agentsSchema} CASCADE; DROP SCHEMA IF EXISTS {schedulerSchema} CASCADE; DROP SCHEMA IF EXISTS {eventSchema} CASCADE; DROP SCHEMA IF EXISTS {relationSchema} CASCADE");
             await drop.ExecuteNonQueryAsync();
         }
     }

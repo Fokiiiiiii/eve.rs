@@ -285,7 +285,7 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                         {
                             try
                             {
-                                await sources.Store.QuitAsync(characterId, agent.AgentId, now,
+                                await sources.Store.QuitAsync(characterId, agent.AgentId, sources.Now(),
                                     $"quit:{characterId}:{agent.AgentId}:{now.ToUnixTimeMilliseconds()}", cancellationToken);
                                 if (sources.OnQuit is { } onQuit) await onQuit(characterId, agent.AgentId, cancellationToken);
                                 return AgentDialogueStep.Of(await ShowConversation(LastInfo(quit: true)));

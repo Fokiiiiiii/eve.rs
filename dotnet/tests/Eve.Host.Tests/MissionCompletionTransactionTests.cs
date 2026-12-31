@@ -458,7 +458,13 @@ public class MissionCompletionTransactionTests
     }
 
     [PgFact]
-    public async Task Quit_cargo_cleanup_replays_after_restart_and_a_new_offer()
+    public async Task Former_mission_cargo_cleanup_replays_after_restart_and_a_new_offer()
+    {
+        await VerifyCargoCleanupAsync(expires: false);
+        await VerifyCargoCleanupAsync(expires: true);
+    }
+
+    private static async Task VerifyCargoCleanupAsync(bool expires)
     {
         await using var fixture = await Fixture.CreateAsync();
         var changes = new List<ItemChanged>();
@@ -469,15 +475,18 @@ public class MissionCompletionTransactionTests
         await fixture.Events.PumpAsync();
         var store = new AgentMissionStore(fixture.Source, fixture.Store.Schema, events: fixture.Events);
         var agent = Agent + 1;
-        var content = new AgentMissionContent(9401, 0, "Courier", "courier", false);
+        var content = new AgentMissionContent(9401, 0, "Courier", "courier", false, ExpirationMinutes: 30);
         await store.OfferAsync(Pilot, agent, content, Start, "cleanup:offer");
         await store.AcceptAsync(Pilot, agent, Start, "cleanup:accept");
         var record = (await store.ReadAsync(Pilot, agent))!;
         var tag = MissionCourierRules.CargoTag(record);
         await fixture.GrantAsync(Datacore, 3, tag);
         await fixture.GrantAsync(Datacore, 7, "unrelated");
-        await store.QuitAsync(Pilot, agent, Start.AddMinutes(1), "cleanup:quit");
-        await store.OfferAsync(Pilot, agent, content with { MissionId = 9402 }, Start.AddMinutes(2), "cleanup:next");
+        if (expires)
+            await store.ExpireDueAsync(Start.AddMinutes(30));
+        else
+            await store.QuitAsync(Pilot, agent, Start.AddMinutes(1), "cleanup:quit");
+        await store.OfferAsync(Pilot, agent, content with { MissionId = 9402 }, Start.AddMinutes(31), "cleanup:next");
 
         await using var scheduler = new DurableScheduler(fixture.Source, () => Start.ToUnixTimeMilliseconds(), schema: fixture.SchedulerSchema);
         var restarted = new EventBus(fixture.Source, scheduler, schema: fixture.EventsSchema);
@@ -584,10 +593,17 @@ public class MissionCompletionTransactionTests
         await fixture.GrantAsync(Datacore, 3);
         var original = Assert.Single(await fixture.Items.OwnedByAsync(Pilot));
         var notices = new List<ItemChanged>();
+        var order = new List<string>();
+        fixture.Store.Committed += change => order.Add(change.Action);
         Task<long?> TurnIn(long destination) => CharacterServicesComposition.CompleteInTransactionAsync(
             fixture.Source, fixture.Store, fixture.Relations, fixture.Items, Pilot, Agent, Start, "claim", [],
             [(Datacore, 2, null)], CancellationToken.None, deliveryStationId: destination,
-            itemRewards: [new MissionItemReward(34, 3, station)], afterItemCommit: notices.Add);
+            afterWalletCommit: () => order.Add("wallet"),
+            itemRewards: [new MissionItemReward(34, 3, station)], afterItemCommit: change =>
+            {
+                order.Add("inventory");
+                notices.Add(change);
+            });
 
         Assert.Null(await TurnIn(station + 1));
         Assert.Empty(notices);
@@ -599,6 +615,7 @@ public class MissionCompletionTransactionTests
         Assert.Equal((34, 3L, station, ItemFlags.Hangar), (reward.TypeId, reward.Quantity, reward.LocationId, reward.Flag));
         Assert.Equal([new ItemChanged(original with { Quantity = 1 }, station, ItemFlags.Hangar, 3),
             new ItemChanged(reward, 0, 0, 0)], notices);
+        Assert.Equal(["wallet", "completed", "inventory", "inventory"], order);
     }
 
     [PgFact]

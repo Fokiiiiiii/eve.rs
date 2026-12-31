@@ -83,20 +83,84 @@ public sealed class PgProbeStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task SaveManyAsync(IReadOnlyList<ScanProbeRecord> records, CancellationToken cancellationToken = default)
+    /// <summary>Claims the still-idle participants and lets the caller schedule the scan in the same transaction.</summary>
+    public async Task<HashSet<long>> StartScanAsync(IReadOnlyList<ScanProbeRecord> records, long nowMs, int idleState,
+        int warpingState, int scanningState, CancellationToken cancellationToken = default,
+        Func<NpgsqlConnection, NpgsqlTransaction, IReadOnlySet<long>, CancellationToken, Task>? schedule = null)
     {
-        if (records.Count == 0) return;
+        if (records.Count == 0)
+            return [];
+
+        var scan = records[0];
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        await using var batch = new NpgsqlBatch(connection);
-        var sql = SaveSql;
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var owned = new NpgsqlCommand($"""
+            SELECT probe_id, state FROM {_schema}.scan_probes
+            WHERE character_id = $1 AND solar_system_id = $2 AND expires_at_ms > $3
+            ORDER BY probe_id FOR UPDATE
+            """, connection, transaction);
+        owned.Parameters.Add(new NpgsqlParameter { Value = scan.CharacterId });
+        owned.Parameters.Add(new NpgsqlParameter { Value = scan.SolarSystemId });
+        owned.Parameters.Add(new NpgsqlParameter { Value = nowMs });
+        var idle = new HashSet<long>();
+        await using (var reader = await owned.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var state = reader.GetInt32(1);
+                if (state == warpingState || state == scanningState)
+                    return [];
+                if (state == idleState)
+                    idle.Add(reader.GetInt64(0));
+            }
+        }
+
+        var claimed = new HashSet<long>();
+        await using var batch = new NpgsqlBatch(connection, transaction);
         foreach (var record in records)
         {
-            var command = new NpgsqlBatchCommand(sql);
-            foreach (var value in SaveValues(record))
+            if (!idle.Contains(record.ProbeId) || !claimed.Add(record.ProbeId))
+                continue;
+
+            var command = new NpgsqlBatchCommand($"""
+                UPDATE {_schema}.scan_probes SET x = $2, y = $3, z = $4, dest_x = $5, dest_y = $6, dest_z = $7,
+                    scan_range = $8, range_step = $9, state = $10
+                WHERE probe_id = $1
+                """);
+            object[] values = [record.ProbeId, .. record.Position.Cast<object>(), .. record.Destination.Cast<object>(),
+                record.ScanRange, record.RangeStep, record.State];
+            foreach (var value in values)
                 command.Parameters.Add(new NpgsqlParameter { Value = value });
             batch.BatchCommands.Add(command);
         }
-        await batch.ExecuteNonQueryAsync(cancellationToken);
+        if (claimed.Count > 0)
+        {
+            await batch.ExecuteNonQueryAsync(cancellationToken);
+            if (schedule is not null)
+                await schedule(connection, transaction, claimed, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        return claimed;
+    }
+
+    /// <summary>Places the live participants at their destinations as the warp ends.</summary>
+    public async Task<IReadOnlyList<ScanProbeRecord>> ArriveForScanAsync(long[] probeIds, long characterId, int solarSystemId,
+        long nowMs, int warpingState, int scanningState, CancellationToken cancellationToken)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand($"""
+            UPDATE {_schema}.scan_probes SET x = dest_x, y = dest_y, z = dest_z, state = $6
+            WHERE probe_id = ANY($1) AND character_id = $2 AND solar_system_id = $3 AND expires_at_ms > $4 AND state IN ($5, $6)
+            RETURNING {Columns}
+            """, connection);
+        foreach (var value in new object[] { probeIds, characterId, solarSystemId, nowMs, warpingState, scanningState })
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+
+        var probes = new List<ScanProbeRecord>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            probes.Add(Read(reader));
+        return probes;
     }
 
     public async Task<ScanProbeRecord?> GetAsync(long probeId, CancellationToken cancellationToken = default)
@@ -178,20 +242,26 @@ public sealed class PgProbeStore
     }
 
     /// <summary>Changes only live probes in the expected state, without rewriting their geometry or recreating removed probes.</summary>
-    public async Task ChangeActivityAsync(IReadOnlyList<long> probeIds, long characterId, int solarSystemId,
+    public async Task<HashSet<long>> ChangeActivityAsync(IReadOnlyList<long> probeIds, long characterId, int solarSystemId,
         long nowMs, int fromState, int toState, CancellationToken cancellationToken)
     {
         if (probeIds.Count == 0)
-            return;
+            return [];
 
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand($"""
             UPDATE {_schema}.scan_probes SET state = $6
             WHERE probe_id = ANY($1) AND character_id = $2 AND solar_system_id = $3 AND expires_at_ms > $4 AND state = $5
+            RETURNING probe_id
             """, connection);
         foreach (var value in new object[] { probeIds.ToArray(), characterId, solarSystemId, nowMs, fromState, toState })
             command.Parameters.Add(new NpgsqlParameter { Value = value });
-        await command.ExecuteNonQueryAsync(cancellationToken);
+
+        var changed = new HashSet<long>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            changed.Add(reader.GetInt64(0));
+        return changed;
     }
 
     /// <summary>The probes in a system that are still in their life at <paramref name="nowMs"/> (the balls to put back in space after a restart).</summary>

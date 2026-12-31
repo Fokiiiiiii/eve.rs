@@ -909,7 +909,7 @@ public sealed partial class CharacterShips(
         }
         else
         {
-            if (contents.Count != 0)
+            if (contents.Count != 0 && (!personalHangar || type.GroupId is not (12 or 649)))
                 return (null, false, false);
             var conditions = await modules.ModuleConditionsAsync([item.Id], cancellationToken);
             if (conditions.TryGetValue(item.Id, out var condition)
@@ -919,10 +919,19 @@ public sealed partial class CharacterShips(
 
         if (!isShip)
         {
+            var unloaded = new List<ItemMoved>(contents.Count);
+            foreach (var content in contents)
+            {
+                await items.MoveAsync(connection, transaction, content.Id,
+                    dockedLocationId, ItemFlags.Hangar, cancellationToken);
+                unloaded.Add(new ItemMoved(content with { LocationId = dockedLocationId, Flag = ItemFlags.Hangar },
+                    content.LocationId, content.Flag));
+            }
+
             var packaged = await items.RepackageAsync(connection, transaction, item.Id, ship: false, cancellationToken);
             if (packaged is null) return (null, false, false);
             await transaction.CommitAsync(cancellationToken);
-            return (new ShipChanged(item.Id, active.Ship.Id, [], [],
+            return (new ShipChanged(item.Id, active.Ship.Id, unloaded, [],
                 [new ItemChanged(packaged, item.LocationId, item.Flag, item.Quantity)]), false, false);
         }
 

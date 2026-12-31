@@ -96,11 +96,24 @@ public sealed class SpaceProbes : ISpaceProbes
             record.CharacterId, 0, 0, record.ShipId);
     }
 
-    /// <summary>Moves a probe's ball to where its record now says it is (a probe scan moves its probes before it scans).</summary>
-    internal void MoveBall(ScanProbeRecord record)
+    internal async Task CompleteScanWarpAsync(long[] probeIds, long characterId, int system, int warpingState, int scanningState,
+        CancellationToken cancellationToken)
     {
-        _sim.RemoveProbe(record.ProbeId);
-        PlaceBall(record);
+        var gate = Gate(system);
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var arrived = await _store.ArriveForScanAsync(probeIds, characterId, system, _nowUnixMs(), warpingState, scanningState, cancellationToken);
+            foreach (var record in arrived)
+            {
+                _sim.RemoveProbe(record.ProbeId);
+                PlaceBall(record);
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>The offset of the <paramref name="index"/>th probe on the ring of <paramref name="count"/> (EVE.js <c>buildLaunchOffset</c>).</summary>
@@ -205,8 +218,12 @@ public sealed class SpaceProbes : ISpaceProbes
         try
         {
             if (await _store.GetAsync(probeId, cancellationToken) is { } record && record.CharacterId == character &&
-                record.SolarSystemId == system && session.CharacterId == character && _space.ProbeControlSystemOf(session) == system)
-                await Forget(record, cancellationToken);
+                record.SolarSystemId == system && session.CharacterId == character && _space.ProbeControlSystemOf(session) == system &&
+                await _store.RemoveAsync(probeId, cancellationToken))
+            {
+                // DestroyProbe removes the local entry when the RPC returns.
+                await _sim.QueueOneWayAsync(new SimRemoveProbe(probeId), CancellationToken.None);
+            }
         }
         finally
         {

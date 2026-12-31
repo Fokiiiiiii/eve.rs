@@ -276,10 +276,10 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
-    public async Task A_probe_the_pilot_recalls_leaves_space_and_the_pilot_is_told()
+    public async Task The_destroyed_probe_leaves_space_without_a_recovery_notification_or_charge()
     {
         await using var rig = await Rig.CreateAsync();
-        var (session, _, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
         await rig.Space.LaunchAsync(session, launcher, 2, CancellationToken.None);
         var probe = Placed(rig)[0].ProbeId;
         Events.Of(session);
@@ -288,8 +288,9 @@ public class ScanProbeHostTests
         await rig.Space.RecallAsync(session, probe, CancellationToken.None);
 
         Assert.Contains(rig.Sim.Heard, m => m is SimRemoveProbe removed && removed.ProbeId == probe);
-        Assert.Equal(probe, Events.Number(Events.Of(session).Single(e => e.Name == "OnRemoveProbe").Args[0]));
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnRemoveProbe");
         Assert.Null(await rig.Probes.GetAsync(probe));
+        Assert.Equal(6, await LoadedAsync(rig, character, launcher));
     }
 
     [PgFact]
@@ -514,7 +515,8 @@ public class ScanProbeHostTests
         var (session, character, launchers) = await LaunchersOfAsync(rig, 18_639, 30_028, 8);
         var launcher = launchers[0];
         await rig.Space.LaunchAsync(session, launcher, 4, CancellationToken.None);
-        var probes = Placed(rig).Select(p => p.ProbeId).ToArray();
+        var launched = Placed(rig).ToArray();
+        var probes = launched.Select(p => p.ProbeId).ToArray();
         rig.Sim.ScanTargetsAnswer = [ProbeFrigate(ShipInSystem, [0, 0, 0])];
         // the four probes are sent apart, a tenth of an astronomical unit each way: they spread across the scan range
         double[][] spread = [[1e10, 0, 1e10], [-1e10, 0, 1e10], [-1e10, 0, -1e10], [1e10, 0, -1e10]];
@@ -542,11 +544,18 @@ public class ScanProbeHostTests
             var warp = Assert.Single(moving, e => e.Name == "OnProbeWarpStart" && Events.Number(e.Args[0]) == probeId);
             Assert.Equal(spread[i], Vector(warp.Args[2]));
             var saved = (await rig.Probes.GetAsync(probeId))!;
-            Assert.Equal(4, saved.State);
-            Assert.Equal(spread[i], saved.Position);
+            Assert.Equal(3, saved.State);
+            Assert.Equal(launched[i].Position.ToArray(), saved.Position);
+            Assert.Equal(spread[i], saved.Destination);
         }
+        Assert.Empty(Placed(rig));
 
-        rig.Now += 1_250;
+        rig.Now += 1_249;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Empty(Placed(rig));
+        Assert.DoesNotContain(Events.Of(session), e => e.Name is "OnProbeWarpEnd" or "OnSystemScanStarted");
+
+        rig.Now++;
         await rig.Scheduler.RunDueAsync();
         var started = Events.Of(session);
         var begun = Assert.Single(started, e => e.Name == "OnSystemScanStarted");
@@ -560,6 +569,10 @@ public class ScanProbeHostTests
             Assert.Single(started, e => e.Name == "OnProbeWarpEnd" && Events.Number(e.Args[0]) == probes[i]);
             var probe = Assert.Single(scanningProbes.Entries, e => Events.Number(e.Key) == probes[i]);
             Assert.Equal(spread[i], Vector(Field(probe.Value, "pos")));
+            var saved = (await rig.Probes.GetAsync(probes[i]))!;
+            Assert.Equal(4, saved.State);
+            Assert.Equal(spread[i], saved.Position);
+            Assert.Equal(spread[i], Assert.Single(Placed(rig), p => p.ProbeId == probes[i]).Position.ToArray());
         }
         // the launcher's ten seconds, times each scanning skill's duration bonus (SDE attribute 66: -5 a level on Astrometrics and on Acquisition)
         var levels = await rig.Skills.ForCharacterAsync(character.CharacterId);
@@ -607,6 +620,56 @@ public class ScanProbeHostTests
         Assert.Equal(expired.State, (await rig.Probes.GetAsync(expired.ProbeId))!.State);
         Assert.Equal(unselected.State, (await rig.Probes.GetAsync(unselected.ProbeId))!.State);
         Assert.Equal(foreign.State, (await rig.Probes.GetAsync(foreign.ProbeId))!.State);
+    }
+
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_scan_job_insert_leaves_the_probe_idle_and_allows_a_retry(bool moves)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 1);
+        await rig.Space.LaunchAsync(session, launcher, 1, CancellationToken.None);
+        var probe = Assert.Single(Placed(rig));
+        var before = (await rig.Probes.GetAsync(probe.ProbeId))!;
+        var jobKind = moves ? Eve.Services.Space.SpaceProbeScans.StartJob : Eve.Services.Space.SpaceProbeScans.StopJob;
+        var destination = moves ? new double[] { 1e10, 0, 0 } : before.Position;
+        var request = ScanRequest((probe.ProbeId, destination, 1));
+        Events.Of(session);
+
+        await using (var fail = rig.Source.CreateCommand($"""
+            CREATE FUNCTION "{rig.SchedulerSchema}".fail_scan_job_insert() RETURNS trigger
+            LANGUAGE plpgsql AS $trigger$
+            BEGIN
+                IF NEW.kind = '{jobKind}' THEN RAISE EXCEPTION 'injected scan job insert failure'; END IF;
+                RETURN NEW;
+            END
+            $trigger$;
+            CREATE TRIGGER fail_scan_job_insert BEFORE INSERT ON "{rig.SchedulerSchema}".jobs
+            FOR EACH ROW EXECUTE FUNCTION "{rig.SchedulerSchema}".fail_scan_job_insert();
+            """))
+            await fail.ExecuteNonQueryAsync();
+
+        await Assert.ThrowsAsync<Npgsql.PostgresException>(() => rig.ProbeScans.RequestScansAsync(session, request, CancellationToken.None).AsTask());
+
+        var after = (await rig.Probes.GetAsync(probe.ProbeId))!;
+        Assert.Equal(before.State, after.State);
+        Assert.Equal(before.Position, after.Position);
+        Assert.Equal(before.Destination, after.Destination);
+        Assert.Equal(before.RangeStep, after.RangeStep);
+        Assert.Null(await rig.Scheduler.FindAsync(jobKind, character.CharacterId.ToString()));
+        session.RunAfterResponse();
+        Assert.DoesNotContain(Events.Of(session), e => e.Name is "OnProbeWarpStart" or "OnSystemScanStarted");
+
+        await using (var retry = rig.Source.CreateCommand($"""
+            DROP TRIGGER fail_scan_job_insert ON "{rig.SchedulerSchema}".jobs
+            """))
+            await retry.ExecuteNonQueryAsync();
+
+        await rig.ProbeScans.RequestScansAsync(session, request, CancellationToken.None);
+        Assert.NotNull(await rig.Scheduler.FindAsync(jobKind, character.CharacterId.ToString()));
+        session.RunAfterResponse();
+        Assert.Single(Events.Of(session), e => e.Name == (moves ? "OnProbeWarpStart" : "OnSystemScanStarted"));
     }
 
     [PgFact]
@@ -708,7 +771,8 @@ public class ScanProbeHostTests
         var expired = (await rig.Probes.GetAsync(placed[2].ProbeId))! with { ExpiresAtMs = rig.Now };
         var scanning = (await rig.Probes.GetAsync(placed[3].ProbeId))! with { State = 4 };
         var foreign = scanning with { ProbeId = ProbeBase + 100, CharacterId = selected.CharacterId + 1, State = 1 };
-        await rig.Probes.SaveManyAsync([expired, scanning, foreign]);
+        foreach (var record in new[] { expired, scanning, foreign })
+            await rig.Probes.SaveAsync(record);
 
         var ids = new PyList([new PyLong(selected.ProbeId), new PyLong(expired.ProbeId),
             new PyLong(scanning.ProbeId), new PyLong(foreign.ProbeId)]);
@@ -799,6 +863,106 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
+    public async Task Starting_scans_uses_live_probes_and_can_claim_only_one_scan_at_a_time()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        await rig.Space.LaunchAsync(session, launcher, 3, CancellationToken.None);
+        var records = new List<ScanProbeRecord>();
+        foreach (var probe in Placed(rig))
+            records.Add((await rig.Probes.GetAsync(probe.ProbeId))! with { State = 4 });
+
+        Assert.Single((await RecoverThroughScanMgrAsync(rig.ProbeScans, session, [records[0].ProbeId])).Items);
+
+        var claimed = await Task.WhenAll(
+            rig.Probes.StartScanAsync([records[0], records[1]], rig.Now, idleState: 1, warpingState: 3, scanningState: 4),
+            rig.Probes.StartScanAsync([records[2]], rig.Now, idleState: 1, warpingState: 3, scanningState: 4));
+
+        Assert.Single(claimed, ids => ids.Count == 0);
+        var active = Assert.Single(claimed.SelectMany(ids => ids));
+        Assert.NotEqual(records[0].ProbeId, active);
+        Assert.Null(await rig.Probes.GetAsync(records[0].ProbeId));
+        Assert.Equal(6, await LoadedAsync(rig, character, launcher));
+        var scanning = Assert.Single(
+            await rig.Probes.CharacterInSystemAsync(character.CharacterId, records[0].SolarSystemId), record => record.State == 4);
+        Assert.Equal(active, scanning.ProbeId);
+    }
+
+    [PgFact]
+    public async Task A_probe_recovered_during_warp_does_not_arrive_or_join_the_scan()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, _, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        await rig.Space.LaunchAsync(session, launcher, 2, CancellationToken.None);
+        var probes = Placed(rig).ToArray();
+        var recalledId = probes[0].ProbeId;
+        var arrivingId = probes[1].ProbeId;
+        Events.Of(session);
+        rig.Sim.Heard.Clear();
+
+        await rig.ProbeScans.RequestScansAsync(session,
+            ScanRequest((recalledId, [1e10, 0, 0], 1), (arrivingId, [-1e10, 0, 0], 1)), CancellationToken.None);
+        session.RunAfterResponse();
+        Assert.Single((await RecoverThroughScanMgrAsync(rig.ProbeScans, session, [recalledId])).Items);
+
+        rig.Now += Eve.Services.Space.SpaceProbeScans.MoveDurationMs;
+        await rig.Scheduler.RunDueAsync();
+
+        var notifications = Events.Of(session);
+        var arrival = Assert.Single(notifications, e => e.Name == "OnProbeWarpEnd");
+        Assert.Equal(arrivingId, Events.Number(arrival.Args[0]));
+        var started = Assert.Single(notifications, e => e.Name == "OnSystemScanStarted");
+        Assert.Equal(arrivingId, Events.Number(Assert.Single(Assert.IsType<PyDict>(started.Args[2]).Entries).Key));
+        Assert.Equal(arrivingId, Assert.Single(Placed(rig)).ProbeId);
+        Assert.Null(await rig.Probes.GetAsync(recalledId));
+    }
+
+    [PgFact]
+    public async Task Finishing_a_scan_does_not_use_a_probe_recovered_while_targets_are_read()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        await rig.Space.LaunchAsync(session, launcher, 2, CancellationToken.None);
+        var probes = Placed(rig);
+        var recalledId = probes[0].ProbeId;
+        var scanningId = probes[1].ProbeId;
+        var targetsRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishReading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.ProbeScans.PrivateMissionSites = async (_, _, token) =>
+        {
+            targetsRequested.TrySetResult();
+            await finishReading.Task.WaitAsync(token);
+            return [];
+        };
+
+        var request = ScanRequest(probes.Select(probe => (probe.ProbeId, probe.Position.ToArray(), 1)).ToArray());
+        await rig.ProbeScans.RequestScansAsync(session, request, CancellationToken.None);
+        session.RunAfterResponse();
+        var started = Assert.Single(Events.Of(session), notification => notification.Name == "OnSystemScanStarted");
+        rig.Now += Events.Number(started.Args[1]);
+        var completion = rig.Scheduler.RunDueAsync();
+        try
+        {
+            await targetsRequested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var recovered = await RecoverThroughScanMgrAsync(rig.ProbeScans, session, [recalledId]);
+            Assert.Equal(recalledId, Events.Number(Assert.Single(recovered.Items)));
+        }
+        finally
+        {
+            finishReading.SetResult();
+            await completion;
+        }
+
+        var stopped = Assert.Single(Events.Of(session), notification => notification.Name == "OnSystemScanStopped");
+        Assert.Equal(scanningId, Events.Number(Assert.Single(Assert.IsType<PyList>(stopped.Args[0]).Items)));
+        Assert.Null(await rig.Probes.GetAsync(recalledId));
+        Assert.Equal(1, (await rig.Probes.GetAsync(scanningId))!.State);
+        Assert.Equal(7, await LoadedAsync(rig, character, launcher));
+        Assert.Empty((await RecoverThroughScanMgrAsync(rig.ProbeScans, session, [recalledId])).Items);
+        Assert.Equal(7, await LoadedAsync(rig, character, launcher));
+    }
+
+    [PgFact]
     public async Task A_probe_scan_ignores_non_finite_client_destinations_instead_of_persisting_them()
     {
         await using var rig = await Rig.CreateAsync();
@@ -835,11 +999,13 @@ public class ScanProbeHostTests
         var warp = Assert.Single(Events.Of(session), e => e.Name == "OnProbeWarpStart");
         var position = Vector(warp.Args[2]);
         Assert.Equal(250, position[0] / au, 8);
-        Assert.Equal(position, (await rig.Probes.GetAsync(probe.ProbeId))!.Position);
-        Assert.Equal(position, Placed(rig).Last().Position.ToArray());
+        Assert.Equal(position, (await rig.Probes.GetAsync(probe.ProbeId))!.Destination);
+        Assert.Equal(probe.Position.ToArray(), Assert.Single(Placed(rig)).Position.ToArray());
 
         rig.Now += Eve.Services.Space.SpaceProbeScans.MoveDurationMs;
         await rig.Scheduler.RunDueAsync();
+        Assert.Equal(position, (await rig.Probes.GetAsync(probe.ProbeId))!.Position);
+        Assert.Equal(position, Placed(rig).Last().Position.ToArray());
         var started = Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStarted");
         Assert.Equal(position, Vector(Field(Assert.Single(Assert.IsType<PyDict>(started.Args[2]).Entries).Value, "pos")));
     }

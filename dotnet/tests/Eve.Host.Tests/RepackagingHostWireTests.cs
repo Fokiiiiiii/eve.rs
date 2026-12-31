@@ -26,6 +26,8 @@ public sealed class RepackagingHostWireTests
         const int shipTypeId = 587;
         const int stackTypeId = 34;
         const int moduleTypeId = 1447;
+        const int cargoContainerTypeId = CharacterShips.CargoContainerTypeId;
+        const int freightContainerTypeId = 24445;
         const int hpAttributeId = 9;
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL is required.");
@@ -50,6 +52,8 @@ public sealed class RepackagingHostWireTests
                     new TypeDef(shipTypeId, 25, 6, new Dictionary<int, double>(), [], "Rifter"),
                     new TypeDef(stackTypeId, 18, 18, new Dictionary<int, double>(), [], "Mineral"),
                     new TypeDef(moduleTypeId, 40, 7, new Dictionary<int, double> { [hpAttributeId] = 40 }, [], "Module"),
+                    new TypeDef(cargoContainerTypeId, 12, 2, new Dictionary<int, double>(), [], "Cargo Container"),
+                    new TypeDef(freightContainerTypeId, 649, 2, new Dictionary<int, double>(), [], "Freight Container"),
                 ],
                 categoryOfGroup: new Dictionary<int, int> { [25] = 6, [18] = 18, [40] = 7 },
                 categoryNames: new Dictionary<int, string> { [6] = "Ship", [18] = "Material", [7] = "Module" });
@@ -158,6 +162,29 @@ public sealed class RepackagingHostWireTests
             var packagedModule = (await items.GetAsync(cleanModule))!;
             Assert.False(packagedModule.Singleton);
             Assert.Equal(1, packagedModule.Quantity);
+
+            foreach (var containerTypeId in new[] { cargoContainerTypeId, freightContainerTypeId })
+            {
+                long container;
+                long containerContents;
+                await using (var connection = await source.OpenConnectionAsync())
+                await using (var transaction = await connection.BeginTransactionAsync())
+                {
+                    container = await items.CreateAsync(connection, transaction,
+                        new NewItem(containerTypeId, characterId, stationId, ItemFlags.Hangar, 1, Singleton: true));
+                    containerContents = await items.CreateAsync(connection, transaction,
+                        new NewItem(stackTypeId, characterId, container, CharacterShips.ContainerFlag, 2));
+                    await transaction.CommitAsync();
+                }
+
+                await Repackage(container, false, "itemsByStation", unloadsContents: true);
+                var unloadedContents = (await items.GetAsync(containerContents))!;
+                Assert.Equal(stationId, unloadedContents.LocationId);
+                Assert.Equal(ItemFlags.Hangar, unloadedContents.Flag);
+                Assert.Equal(characterId, unloadedContents.OwnerId);
+                Assert.Equal(2, unloadedContents.Quantity);
+                Assert.Empty(await items.InContainerAsync(container));
+            }
 
             const long structureId = 1_990_400_001;
             long structureModule;

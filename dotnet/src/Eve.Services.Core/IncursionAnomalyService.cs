@@ -19,7 +19,7 @@ public sealed class IncursionAnomalyService : IService
 
     private readonly Func<ServiceCall, Func<long, CancellationToken, ValueTask<PyValue>>, ValueTask<PyValue>>? _signalTrackerRegister;
 
-    /// <summary>The recall of a probe (scanMgr <c>DestroyProbe</c>): the probe leaves space and its pilot is told.</summary>
+    /// <summary>Destroys a probe in space without recovering its charge (scanMgr <c>DestroyProbe</c>).</summary>
     private readonly Func<ClientSession, long, CancellationToken, ValueTask>? _recallProbe;
 
     /// <summary>The probe scan's answers on the scan manager (<c>RequestScans</c>, <c>SetActivityState</c>): given the method's name and the call.</summary>
@@ -248,7 +248,7 @@ public sealed class IncursionAnomalyService : IService
             new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs())))));
     }
 
-    /// <summary><c>DestroyProbe(probeID)</c> on the scan manager: the probe is recalled (see <see cref="_recallProbe"/>); a call with no probe does nothing.</summary>
+    /// <summary><c>DestroyProbe(probeID)</c> removes the probe from space. The client removes its own scanner entry.</summary>
     private async ValueTask<PyValue> DestroyProbeAsync(ServiceCall call)
     {
         if (_recallProbe is null || call.Session.CharacterId is null || call.Arg(0) is not (PyInt or PyLong))

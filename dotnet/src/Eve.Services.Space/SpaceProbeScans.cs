@@ -275,7 +275,7 @@ public sealed class SpaceProbeScans
         }
         var now = _nowUnixMs();
         var own = (await _store.LiveOwnedInSystemAsync(character, system, now, cancellationToken)).ToDictionary(record => record.ProbeId);
-        if (own.Values.Any(record => record.State == ScanningState))
+        if (own.Values.Any(record => record.State is WarpingState or ScanningState))
         {
             return PyNone.Instance;
         }
@@ -297,7 +297,6 @@ public sealed class SpaceProbeScans
         var profiles = await _probes.ReadScanProfilesAsync(session, shipId, chosen.Select(id => own[id].TypeId), cancellationToken);
         var probes = new List<ScanProbe>();
         var updates = new List<ScanProbeRecord>(chosen.Count);
-        var moved = new List<long>();
         var warps = new List<(long ProbeId, double[] From, double[] To)>();
         foreach (var id in chosen)
         {
@@ -314,38 +313,47 @@ public sealed class SpaceProbeScans
             var deviation = ProbeScanMath.MaxDeviationMeters(profile.DeviationAu, baseRange, scanRange, 1);
             var combat = type.Attributes.GetValueOrDefault(AttrProbeCanScanShips) > 0;
 
-            var updated = record with { Position = destination, Destination = destination, ScanRange = scanRange, RangeStep = step, State = ScanningState };
-            if (!SamePlace(record.Position, destination))
+            var moving = !SamePlace(record.Position, destination);
+            var updated = record with
             {
-                moved.Add(id);
+                Destination = destination,
+                ScanRange = scanRange,
+                RangeStep = step,
+                State = moving ? WarpingState : ScanningState,
+            };
+            if (moving)
                 warps.Add((id, record.Position, destination));
-            }
             updates.Add(updated);
             probes.Add(new ScanProbe(id, destination, scanRange, strength, deviation, combat));
         }
-        await _store.SaveManyAsync(updates, cancellationToken);
-        foreach (var update in updates)
-            if (!SamePlace(own[update.ProbeId].Position, update.Position))
-                _probes.MoveBall(update);
+        ScanRequest? request = null;
+        long startedAt = 0;
+        await _store.StartScanAsync(updates, _nowUnixMs(), IdleState, WarpingState, ScanningState, cancellationToken,
+            async (connection, transaction, claimed, token) =>
+            {
+                probes.RemoveAll(probe => !claimed.Contains(probe.ProbeId));
+                warps.RemoveAll(warp => !claimed.Contains(warp.ProbeId));
+                request = new ScanRequest(character, system, shipId, [.. probes], [.. warps.Select(warp => warp.ProbeId)],
+                    profiles[own[probes[0].ProbeId].TypeId].DurationMs, profiles.ToDictionary(entry => entry.Key, entry => entry.Value.Bonuses));
+                startedAt = _nowUnixMs();
+                var job = warps.Count == 0 ? ScanJob(StopJob, startedAt + request.DurationMs, request)
+                    : ScanJob(StartJob, startedAt + MoveDurationMs, request);
+                await _scheduler.ScheduleAsync(connection, transaction, job, token);
+            });
+        if (request is null)
+            return PyNone.Instance;
 
-        var request = new ScanRequest(character, system, shipId, [.. probes], [.. moved],
-            profiles.Values.First().DurationMs, profiles.ToDictionary(entry => entry.Key, entry => entry.Value.Bonuses));
-        if (moved.Count == 0)
+        _scheduler.Wake();
+        if (warps.Count == 0)
         {
-            await BeginAsync(request, session, cancellationToken, afterResponse: true);
+            await TellStartedAsync(request, session, startedAt, cancellationToken, afterResponse: true);
             return PyNone.Instance;
         }
-        var moveStartedAt = _nowUnixMs();
-        await _scheduler.ScheduleAsync(new JobSpec(StartJob, moveStartedAt + MoveDurationMs)
-        {
-            Key = character.ToString(),
-            Payload = request,
-            OnDuplicate = OnDuplicate.Replace,
-        }, cancellationToken);
+
         session.AfterResponse(() =>
         {
             // RequestScans marks the probes moving on the client as it returns.
-            var startTime = Py.FileTimeFromUnixMs(moveStartedAt);
+            var startTime = Py.FileTimeFromUnixMs(startedAt);
             foreach (var (probeId, _, _) in warps)
                 session.SendNotification("OnProbeStateChanged", "charid", new PyLong(probeId), new PyInt(WarpingState));
             foreach (var (probeId, from, to) in warps)
@@ -377,55 +385,54 @@ public sealed class SpaceProbeScans
 
     private async Task BeginAsync(ScanRequest request, ClientSession? session, CancellationToken cancellationToken, bool afterResponse = false)
     {
+        if (request.Moved.Length > 0)
+            await _probes.CompleteScanWarpAsync(request.Moved, request.CharacterId, request.SolarSystemId, WarpingState, ScanningState, cancellationToken);
+
         var now = _nowUnixMs();
+        await _scheduler.ScheduleAsync(ScanJob(StopJob, now + request.DurationMs, request), cancellationToken);
         if (session is not null)
+            await TellStartedAsync(request, session, now, cancellationToken, afterResponse);
+    }
+
+    private static JobSpec ScanJob(string kind, long runAt, ScanRequest request) => new(kind, runAt)
+    {
+        Key = request.CharacterId.ToString(),
+        Payload = request,
+        OnDuplicate = OnDuplicate.Replace,
+    };
+
+    private async Task TellStartedAsync(ScanRequest request, ClientSession session, long now, CancellationToken cancellationToken,
+        bool afterResponse)
+    {
+        var probes = new List<KeyValuePair<PyValue, PyValue>>();
+        var present = new HashSet<long>();
+        foreach (var probe in request.Probes)
         {
-            foreach (var probeId in request.Moved)
-            {
-                session.SendNotification("OnProbeWarpEnd", "charid", new PyLong(probeId));
-            }
-            var probes = new List<KeyValuePair<PyValue, PyValue>>();
-            foreach (var probe in request.Probes)
-            {
-                if (await _store.GetAsync(probe.ProbeId, cancellationToken) is { } record)
-                {
-                    probes.Add(new(new PyLong(probe.ProbeId), SpaceProbes.ProbeKeyVal(record, request.Bonuses?.GetValueOrDefault(record.TypeId))));
-                }
-            }
-            void NotifyStarted()
-            {
-                if (ReferenceEquals(session, ScanSessionOf(request)))
-                    session.SendNotification("OnSystemScanStarted", "charid", new PyLong(Py.FileTimeFromUnixMs(now)), new PyLong(request.DurationMs), new PyDict(probes));
-            }
-            if (afterResponse)
-                session.AfterResponse(NotifyStarted);
-            else
-                NotifyStarted();
+            if (await _store.GetAsync(probe.ProbeId, cancellationToken) is not { State: ScanningState } record || record.ExpiresAtMs <= now)
+                continue;
+
+            present.Add(probe.ProbeId);
+            probes.Add(new(new PyLong(probe.ProbeId), SpaceProbes.ProbeKeyVal(record, request.Bonuses?.GetValueOrDefault(record.TypeId))));
         }
-        await _scheduler.ScheduleAsync(new JobSpec(StopJob, now + request.DurationMs)
+        void NotifyStarted()
         {
-            Key = request.CharacterId.ToString(),
-            Payload = request,
-            OnDuplicate = OnDuplicate.Replace,
-        }, cancellationToken);
+            if (!ReferenceEquals(session, ScanSessionOf(request)))
+                return;
+
+            foreach (var probeId in request.Moved.Where(present.Contains))
+                session.SendNotification("OnProbeWarpEnd", "charid", new PyLong(probeId));
+
+            session.SendNotification("OnSystemScanStarted", "charid", new PyLong(Py.FileTimeFromUnixMs(now)), new PyLong(request.DurationMs), new PyDict(probes));
+        }
+        if (afterResponse)
+            session.AfterResponse(NotifyStarted);
+        else
+            NotifyStarted();
     }
 
     /// <summary>The stop job: the targets are read from the simulation, the probes are worked out and set idle, and the results are told (<c>OnSystemScanStopped</c>).</summary>
     private async Task FinishAsync(ScanRequest request, CancellationToken cancellationToken)
     {
-        // the probes are idle first: when the reading below fails, the job is tried again and the probes are not left scanning for good
-        var scanned = new List<ScanProbe>();
-        var probeIds = new List<PyValue>();
-        foreach (var probe in request.Probes)
-        {
-            if (await _store.GetAsync(probe.ProbeId, cancellationToken) is not { } record)
-            {
-                continue;
-            }
-            scanned.Add(probe);
-            probeIds.Add(new PyLong(probe.ProbeId));
-            await _store.SaveAsync(record with { State = IdleState }, cancellationToken);
-        }
         var session = ScanSessionOf(request);
         var targets = new List<ScanTargetSite>();
         var hasProbes = request.Probes.Length > 0;
@@ -439,11 +446,15 @@ public sealed class SpaceProbeScans
         targets.AddRange(signatures);
         targets.AddRange(privateSignatures);
 
-        var outcome = ProbeScanEngine.Compute(scanned, targets, _random);
+        // Only probes still scanning after the target reads can contribute. The update cannot recreate a recalled probe.
+        var completed = await _store.ChangeActivityAsync(request.Probes.Select(probe => probe.ProbeId).ToArray(),
+            request.CharacterId, request.SolarSystemId, _nowUnixMs(), ScanningState, IdleState, cancellationToken);
         if (session is null || !ReferenceEquals(session, ScanSessionOf(request)))
         {
             return;
         }
+        var scanned = request.Probes.Where(probe => completed.Contains(probe.ProbeId)).ToArray();
+        var outcome = ProbeScanEngine.Compute(scanned, targets, _random);
         if (hasProbes)
         {
             _space.WarpAuthority.Record(session, request.SolarSystemId, outcome.Results,
@@ -457,7 +468,7 @@ public sealed class SpaceProbeScans
         }
         session.SendNotification(
             "OnSystemScanStopped", "charid",
-            new PyList(probeIds),
+            new PyList([.. scanned.Select(probe => (PyValue)new PyLong(probe.ProbeId))]),
             new PyList([.. outcome.Results.Select(ResultRow)]),
             new PyList([.. outcome.AbsentTargets.Select(id => (PyValue)new PyStr(ScanResultRow.ItemKey(id)))]));
     }

@@ -125,7 +125,8 @@ public sealed class ContractProxyServiceTests
                 ("securityClasses", PyValue.PythonSet([new PyInt(0), new PyInt(2)])),
                 ("sortBy", new PyInt(1)),
                 ("sortDir", new PyInt(1)),
-                ("startNum", new PyInt(100))),
+                ("startNum", new PyInt(100_100)),
+                ("searchHint", new PyInt(99))),
             Session = new ClientSession { CharacterId = 42 },
         }));
 
@@ -137,7 +138,8 @@ public sealed class ContractProxyServiceTests
         Assert.Equal("blueprint", query.Description);
         Assert.Equal(new[] { 34 }, query.ItemTypeIds);
         Assert.Equal(new[] { 0, 2 }, query.SecurityClasses);
-        Assert.Equal((1, 1, true, 100), (query.SortBy, query.SortDirection, query.HasExplicitSortBy, query.StartNum));
+        Assert.Equal((1, 1, true, 100_100), (query.SortBy, query.SortDirection, query.HasExplicitSortBy, query.StartNum));
+        Assert.Equal(0, query.SearchHint);
 
         Assert.Equal(new PyInt(1), Value(response, "numFound"));
         Assert.Equal(new PyInt(1000), Value(response, "maxResults"));
@@ -709,9 +711,11 @@ public sealed class ContractProxyServiceTests
     }
 
     [Fact]
-    public async Task Create_contract_refuses_corporation_issue_without_contract_manager_and_undocked_issue()
+    public async Task Create_contract_accepts_a_remote_endpoint_and_checks_its_existence_and_corporation_role()
     {
-        var service = new ContractProxyService(new RecordingReadModel(), new RecordingWriteModel(),
+        var locations = new RecordingReadModel { KnownContractLocation = 3001 };
+        var writer = new RecordingWriteModel();
+        var service = new ContractProxyService(locations, writer,
             (characterId, typeId, ct) => ValueTask.FromResult(0));
         var notDocked = new ClientSession { CharacterId = 42 };
         notDocked.Set("corpid", new PyInt(84));
@@ -720,14 +724,19 @@ public sealed class ContractProxyServiceTests
         notManager.Set("corpid", new PyInt(84));
         notManager.Set("corprole", new PyLong(0));
 
-        await Assert.ThrowsAsync<MachoWrappedException>(() => service.CreateContract(new ServiceCall
-        {
-            Method = "CreateContract", Args = [ContractInfo()], Session = notDocked,
-        }));
-        await Assert.ThrowsAsync<MachoWrappedException>(() => service.CreateContract(new ServiceCall
+        var remote = new ServiceCall { Method = "CreateContract", Args = [ContractInfo()], Session = notDocked };
+        Assert.IsType<PyList>(await service.CreateContract(remote));
+        Assert.Equal(3001, Assert.Single(writer.Requests).StartStationId);
+
+        locations.KnownContractLocation = 3002;
+        var invalidLocation = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CreateContract(remote));
+        Assert.Equal("CustomInfo", invalidLocation.Error.UserErrorMessage);
+        var badRole = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CreateContract(new ServiceCall
         {
             Method = "CreateContract", Args = [ContractInfo(forCorp: true)], Session = notManager,
         }));
+        Assert.Equal("ConNotContractManager", badRole.Error.UserErrorMessage);
+        Assert.Single(writer.Requests);
     }
 
     private static PyObject ContractInfo(
@@ -864,6 +873,10 @@ public sealed class ContractProxyServiceTests
         public IReadOnlyList<ContractReadItemSnapshot>? DetailItems { get; init; }
         public ContractReadSnapshot? DetailOverride { get; set; }
         public ContractSearchQuery? SearchQuery { get; private set; }
+        public long? KnownContractLocation { get; set; }
+
+        public ValueTask<bool?> IsContractLocationAsync(long locationId, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<bool?>(KnownContractLocation is { } known ? known == locationId : null);
 
         public ValueTask<ContractDetailRead?> GetContractAsync(long contractId, CancellationToken cancellationToken)
         {

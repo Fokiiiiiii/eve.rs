@@ -501,7 +501,10 @@ internal sealed partial class CharacterServicesComposition
                 IsFetchMission: id => missionDungeons?.IsFetchMission(id) == true,
                 DialogueBranches: agentMissionStatic.DialogueBranches,
                 AtConversationLocation: AtMissionConversationLocation,
-                ReadAccessSkillLevels: ReadAccessSkillLevelsAsync),
+                ReadAccessSkillLevels: ReadAccessSkillLevelsAsync,
+                CanAcceptRemotely: mission => !agentMissionStatic.IsTalkStep(mission.Content.MissionId) &&
+                    agentMissionStatic.Mission(mission.Content.MissionId) is not { InitialAgentGiftTypeId: > 0 } &&
+                    AgentMissionKindRules.MissionKindOf(mission.Content.MissionTypeLabel) != "courier"),
             nowUnixMs: () => foundations.Scheduler.Now);
         await AttachMissionDungeonsAsync();
     }

@@ -138,6 +138,10 @@ public class TrainingServiceTests
 
         var sizeError = await Assert.ThrowsAsync<MachoWrappedException>(async () => await Call(rig, session, "SaveNewQueue", [Queue((0, 3300, 5))]));
         Assert.Equal("SkillInQueueOverAlphaSpTrainingSize", sizeError.Error.UserErrorMessage);
+        var payload = Assert.IsType<PyObjectEx>(sizeError.Error.Payload);
+        var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(payload.Header).Items[1]);
+        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyStr("limit"), new PyInt(5_000_000)),
+            Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries));
 
         Assert.Equal(PyNone.Instance, await Call(rig, session, "SaveNewQueue", [Queue((0, 3300, 5))], Activate(false)));
         var omegaError = await Assert.ThrowsAsync<MachoWrappedException>(async () => await Call(rig, session, "SaveNewQueue", [Queue((0, 3301, 2))]));

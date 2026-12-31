@@ -428,8 +428,30 @@ public class AgentDialogueTests
         Assert.Null(await world.Store.ReadAsync(Pilot, Agent));
     }
 
+    [Fact]
+    public async Task Binding_an_unknown_agent_returns_an_unavailable_conversation()
+    {
+        var service = new AgentMissionService(
+            (_, _) => ValueTask.FromResult<JsonObject?>(null),
+            (_, _, _) => ValueTask.FromResult<IReadOnlyDictionary<long, JsonObject>>(new Dictionary<long, JsonObject>()),
+            (_, _) => ValueTask.FromResult<JsonArray?>(null));
+        var session = new ClientSession { CharacterId = Pilot };
+        session.Set("charid", new PyInt(Pilot));
+
+        var unknown = Assert.IsType<PyTuple>(await service.CallAsync(new ServiceCall
+        {
+            Method = "MachoBindObject",
+            Args = [new PyInt(3008999), new PyTuple([new PyStr("DoAction"), new PyTuple([]), PyNone.Instance])],
+            Session = session, CallId = new PyInt(2), Kwargs = PyNone.Instance,
+        }));
+        Assert.IsType<PySubStruct>(unknown.Items[0]);
+        var conversation = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(unknown.Items[1]).Items[0]);
+        Assert.Equal(new PyTuple([new PyStr("This agent is unavailable right now."), PyNone.Instance]), conversation.Items[0]);
+        Assert.Empty(Assert.IsType<PyList>(conversation.Items[1]).Items);
+    }
+
     [AgentsPgFact]
-    public async Task DoAction_on_a_bound_agent_answers_through_the_service_and_is_refused_on_an_unknown_agent()
+    public async Task DoAction_on_a_bound_agent_persists_the_offer()
     {
         await using var world = await World.CreateAsync();
         await world.MigrateAsync();
@@ -455,10 +477,5 @@ public class AgentDialogueTests
 
         Assert.Equal(2, reply.Items.Count);
         Assert.Equal(AgentMissionState.Offered, (await world.Store.ReadAsync(Pilot, Agent))!.State);
-        var unknown = await Assert.ThrowsAnyAsync<Exception>(() => service.CallAsync(new ServiceCall
-        {
-            Method = "MachoBindObject", Args = [new PyInt(3008999), PyNone.Instance], Session = session, CallId = new PyInt(2), Kwargs = PyNone.Instance,
-        }).AsTask());
-        Assert.Contains("That agent is not known", Info(unknown));
     }
 }

@@ -175,6 +175,9 @@ public sealed partial class CharacterHostTests
         var unapproved = new ServiceCall { Session = payer, Method = "SendMail", Args = args, CallId = new PyInt(1) };
         var confirmation = await Assert.ThrowsAsync<MachoWrappedException>(async () => await mail.CallAsync(unapproved));
         Assert.Equal("ContactCostNotApproved", confirmation.Error.UserErrorMessage);
+        var confirmationPayload = Assert.IsType<PyObjectEx>(confirmation.Error.Payload);
+        var confirmationArgs = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(confirmationPayload.Header).Items[1]);
+        Assert.Equal(Py.Dict(("totalCost", new PyLong(25)), ("totalCostISK", new PyStr("25.00 ISK"))), confirmationArgs.Items[1]);
         Assert.Equal(100m, (await wallets.GetAsync(sender))!.Isk);
         Assert.Equal(0, await UnreadAsync());
 
@@ -183,6 +186,20 @@ public sealed partial class CharacterHostTests
             Session = payer, Method = "SendMail", Args = args, CallId = new PyInt(2),
             Kwargs = Py.Dict(("approvedCost", new PyLong(25))),
         };
+        await account.CallAsync(new ServiceCall { Session = receiver, Method = "SetContactCost", Args = [new PyInt(125)] });
+        var tooExpensive = new ServiceCall
+        {
+            Session = payer, Method = "SendMail", Args = args, CallId = new PyInt(2),
+            Kwargs = Py.Dict(("approvedCost", new PyLong(125))),
+        };
+        var shortfall = await Assert.ThrowsAsync<MachoWrappedException>(async () => await mail.CallAsync(tooExpensive));
+        Assert.Equal("NotEnoughMoney", shortfall.Error.UserErrorMessage);
+        var shortfallPayload = Assert.IsType<PyObjectEx>(shortfall.Error.Payload);
+        var shortfallArgs = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(shortfallPayload.Header).Items[1]);
+        Assert.Equal(Py.Dict(("amount", Py.Number(125d)), ("balance", Py.Number(100d))), shortfallArgs.Items[1]);
+        Assert.Equal(0, await UnreadAsync());
+        await account.CallAsync(new ServiceCall { Session = receiver, Method = "SetContactCost", Args = [new PyInt(25)] });
+
         var messageId = Assert.IsType<PyLong>(await mail.CallAsync(approved));
         Assert.Equal(messageId, await mail.CallAsync(approved));
         Assert.Equal(75m, (await wallets.GetAsync(sender))!.Isk);

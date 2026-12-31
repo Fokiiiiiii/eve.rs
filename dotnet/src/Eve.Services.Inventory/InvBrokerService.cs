@@ -1863,9 +1863,11 @@ public sealed partial class InvBrokerService(
         }
         if (context.Kind == Kind.Container)
             await RequireSecureVisibilityAsync(call.Session, place, call.Cancellation);
+        var containerHangar = context is { Kind: Kind.Container, FlagId: CharacterShips.ContainerFlag };
         var flag = FlagOf(call) ?? context.Kind switch
         {
             Kind.Hangar or Kind.CustomsOffice => ItemFlags.Hangar,
+            Kind.Container when containerHangar => (int?)null,
             Kind.Container => await items.GetAsync(place, call.Cancellation) is { } stackContainer
                 && await types.GetAsync(stackContainer.TypeId, call.Cancellation) is { GroupId: AuditContainerGroup }
                 ? (int?)null : CharacterShips.ContainerFlag,
@@ -1883,7 +1885,7 @@ public sealed partial class InvBrokerService(
             ownerId = corporationId;
         }
         var changes = stackAll is null
-            ? await ships.StackAllAsync(character, place, flag, call.Cancellation, ownerId)
+            ? await ships.StackAllAsync(character, place, flag, call.Cancellation, ownerId, containerHangar: containerHangar)
             : await stackAll(character, place, flag, ownerId, call.Cancellation);
         foreach (var change in changes)
         {
@@ -2146,11 +2148,11 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             throw MachoErrors.ThrowUserError("CanOnlyDoInStations");
         if (IdOf(call.Arg(1)) is not { } itemId || IdOf(call.Arg(2)) is not { } quantity
             || IdOf(call.Arg(3)) is not { } ownerId || quantity <= 0)
-            throw MachoErrors.ThrowUserError("INVENTORY_OPERATION_INVALID");
+            return None;
         if (await items.GetAsync(itemId, call.Cancellation) is not { } item
             || item.OwnerId != ownerId || item.Singleton || quantity >= item.Quantity
             || (ownerId != character && ownerId != CorporationIdOf(call.Session)))
-            throw MachoErrors.ThrowUserError("FakeItemNotFound");
+            return None;
 
         var office = ownerId == character ? null : await OfficeAtAsync(call.Session, call.Cancellation);
         var inOffice = office is not null && office.StationId == station && MatchesOfficeSource(item, office);
@@ -2161,7 +2163,11 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 : await CanAccessCorporationItemAsync(call.Session, item, CorporationHangarOperation.Take, call.Cancellation)
                     && await CanAccessCorporationItemAsync(call.Session, item, CorporationHangarOperation.Deposit, call.Cancellation);
             if (!canSplit)
-                throw MachoErrors.ThrowUserError("FakeItemNotFound");
+            {
+                if (inOffice)
+                    throw OfficeAccessDenied();
+                return None;
+            }
         }
 
         var outcome = await ships.SplitStackAsync(character, itemId, station, ownerId, quantity, call.Cancellation,
@@ -2174,7 +2180,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, statics);
             default:
-                throw MachoErrors.ThrowUserError("FakeItemNotFound");
+                return None;
         }
     }
 

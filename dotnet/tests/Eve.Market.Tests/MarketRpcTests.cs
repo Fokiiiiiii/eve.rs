@@ -97,6 +97,23 @@ public class MarketRpcTests
         ("typeID", new PyInt(typeId)), ("quantity", new PyInt(quantity)), ("price", new PyReal(price)), ("minVolume", new PyInt(minVolume)));
 
     [PgFact]
+    public async Task Cancelling_or_modifying_an_expired_order_does_not_settle_it_again()
+    {
+        await using var rig = await TradeRig.Create();
+        var buyer = await rig.Actor(1_000m);
+        var seat = await SeatAsync(rig, buyer);
+        var placed = await rig.Trading.PlaceAsync(rig.Buy(buyer, 10, 5, days: 1), "expired-rpc");
+        var orderId = new PyLong(placed.OrderId!.Value);
+        var escrowed = (await rig.WalletStore.GetAsync(buyer))!.Isk;
+        rig.Now += 86_400_000 + MarketExpiry.GraceMs;
+
+        Assert.Same(PyNone.Instance, await seat.Proxy.CancelCharOrder(Call(seat.Session, "CancelCharOrder", 1, orderId)));
+        Assert.Same(PyNone.Instance, await seat.Proxy.ModifyCharOrder(Call(seat.Session, "ModifyCharOrder", 2, orderId, new PyInt(11))));
+        Assert.Equal(escrowed + 50m, (await rig.WalletStore.GetAsync(buyer))!.Isk);
+        Assert.Equal("Expiry", Assert.Single(rig.Announcements).ChangedOrderReason);
+    }
+
+    [PgFact]
     public async Task Timed_buy_order_in_safe_security_debits_the_quoted_tax_once()
     {
         await using var rig = await TradeRig.Create(stationId: 60015249);

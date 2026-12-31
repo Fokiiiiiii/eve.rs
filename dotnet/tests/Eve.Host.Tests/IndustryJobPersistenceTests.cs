@@ -678,7 +678,7 @@ public sealed class IndustryJobPersistenceTests
     }
 
     [Fact]
-    public async Task Completing_an_already_delivered_job_succeeds_without_error()
+    public async Task Completing_an_already_delivered_job_checks_access_before_returning_its_status()
     {
         await using var rig = await IndustryRig.CreateAsync();
         var owner = await rig.Owner();
@@ -688,7 +688,11 @@ public sealed class IndustryJobPersistenceTests
         rig.Now += (ManufacturingTimeSeconds + 1) * 1000L;
         await rig.Complete(owner, jobId);
 
-        await rig.Complete(owner, jobId);
+        var other = await rig.Owner();
+        var denied = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Complete(other, jobId));
+        Assert.Equal("IndustryJobAccessDenied", denied.MessageKey);
+        var completed = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Complete(owner, jobId));
+        Assert.Equal("IndustryJobAlreadyCompleted", completed.MessageKey);
     }
 
     [Fact]

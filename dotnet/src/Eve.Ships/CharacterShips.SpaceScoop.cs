@@ -29,7 +29,8 @@ public sealed partial class CharacterShips
         Func<Item, SpaceItem, CancellationToken, Task<bool>>? placeEjectedContainer = null,
         Func<long, CancellationToken, Task>? removeEjectedContainer = null,
         Func<CancellationToken, Task>? restoreToScene = null,
-        Func<Item, SpaceItem, long, bool>? authorizeContainerScoop = null)
+        Func<Item, SpaceItem, long, bool>? authorizeContainerScoop = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? settleLootTheft = null)
     {
         if (characterId <= 0 || expectedShipId <= 0 || solarSystemId <= 0 || itemId <= 0 || !IsShipHoldFlag(destinationFlag))
             return new NothingHappened();
@@ -129,6 +130,8 @@ public sealed partial class CharacterShips
             return new NothingHappened();
         if (expectedDeployedKind is not null && !await deployed!.RemoveAsync(connection, transaction, item.Id, cancellationToken))
             return new NothingHappened();
+        if (settleLootTheft is not null)
+            await settleLootTheft(connection, transaction, cancellationToken);
         var attemptedEjectedPlacement = false;
         var placedEjectedContainer = false;
         var attemptedSceneRemoval = false;

@@ -11,19 +11,32 @@ public static class ModuleRefusals
     /// <summary>The client's UserError kind for a type (eveexceptions/const.py: UE_TYPEID = 4).</summary>
     private const int TypeReference = 4;
 
+    private static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
+
+    internal static MachoWrappedException Overload(ModuleResult refusal)
+    {
+        var name = string.IsNullOrEmpty(refusal.ModuleName) ? "module" : refusal.ModuleName;
+        return refusal.Reason switch
+        {
+            "NOT_IN_SPACE" or "NO_SHIP_IN_SPACE" or "SHIP_NOT_FOUND" or "MODULE_NOT_FOUND" => MachoErrors.ThrowUserError("DeniedShipChanged"),
+            "MODULE_NOT_ONLINE" => Notify($"{name} is offline."),
+            "MODULE_INCAPACITATED" => Notify($"{name} is too damaged to overload."),
+            "MODULE_NOT_OVERLOADABLE" => Notify($"{name} cannot be overloaded."),
+            "THERMODYNAMICS_SKILL_REQUIRED" => MachoErrors.ThrowUserError("DontHaveThermoDynamicsSkill", ("skillLevel", new PyInt(1))),
+            "REPAIR_IN_PROGRESS" => Of(refusal, starting: true),
+            _ => Notify($"Failed to change overload state for {name}."),
+        };
+    }
+
     /// <summary>Uses the ordinary RPC failure path when an activation cannot run on this server.</summary>
     public static MachoWrappedException Of(ModuleResult refusal, bool starting)
     {
-        static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
         var name = string.IsNullOrEmpty(refusal.ModuleName) ? "module" : refusal.ModuleName;
         if (!starting)
         {
             return refusal.Reason switch
             {
                 "NOT_IN_SPACE" or "NO_SHIP_IN_SPACE" or "MODULE_NOT_FOUND" => MachoErrors.ThrowUserError("DeniedShipChanged"),
-                "MODULE_INCAPACITATED" => Notify($"{name} is too damaged to overload."),
-                "MODULE_NOT_OVERLOADABLE" => Notify($"{name} cannot be overloaded."),
-                "THERMODYNAMICS_SKILL_REQUIRED" => MachoErrors.ThrowUserError("DontHaveThermoDynamicsSkill", ("skillLevel", new PyInt(1))),
                 _ => Notify($"Failed to deactivate {name}."),
             };
         }
@@ -51,8 +64,6 @@ public static class ModuleRefusals
             "MODULE_NOT_ONLINE" => Notify($"{name} is offline."),
             // the reference's wording for a module that cannot start (moduleOperation.js MODULE_INCAPACITATED: "is too damaged to activate.")
             "MODULE_INCAPACITATED" => Notify($"{name} is too damaged to activate."),
-            "MODULE_NOT_OVERLOADABLE" => Notify($"{name} cannot be overloaded."),
-            "THERMODYNAMICS_SKILL_REQUIRED" => MachoErrors.ThrowUserError("DontHaveThermoDynamicsSkill", ("skillLevel", new PyInt(1))),
             "NOT_ENOUGH_CAPACITOR" => Notify("You do not have enough capacitor to activate that module."),
             // the reference's wording for a microwarpdrive held by a warp scrambler (moduleOperation.js MICROWARPDRIVE_BLOCKED)
             "MICROWARPDRIVE_BLOCKED" => Notify("That module cannot be activated while you are warp scrambled."),

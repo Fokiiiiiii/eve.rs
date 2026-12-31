@@ -251,6 +251,20 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         };
     }
 
+    public async ValueTask<bool?> IsContractLocationAsync(long locationId, CancellationToken cancellationToken)
+    {
+        if (locationId <= 0) return false;
+        var structure = _structureSchema is null ? "" : $"""
+            OR EXISTS (SELECT 1 FROM {_structureSchema}.structures WHERE structure_id = $1 AND destroyed_ms = 0)
+            """;
+        await using var command = _source.CreateCommand($"""
+            SELECT EXISTS (SELECT 1 FROM {_sdeSchema}."npcStations" WHERE key = $1::text)
+            {structure}
+            """);
+        command.Parameters.AddWithValue(locationId);
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     private string EndpointJoins(string end)
     {
         var structure = _structureSchema is null ? "" :
@@ -674,7 +688,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         if (query.CharacterId <= 0 || query.CorporationId < 0 || query.AllianceId < 0 || nowFileTime <= 0 ||
             query.Availability is < 0 or > 3 || query.ContractType is < 0 or > 11 ||
             query.LocationId < 0 || query.EndLocationId < 0 || query.IssuerId < 0 ||
-            query.StartNum is < 0 or > 100_000 || query.ItemTypeIds.Any(id => id <= 0) ||
+            query.StartNum < 0 || query.ItemTypeIds.Any(id => id <= 0) ||
             query.ItemCategoryId < 0 || query.ItemGroupId < 0 || query.SearchHint is < 0 or > 2)
             throw new ArgumentOutOfRangeException(nameof(query));
 

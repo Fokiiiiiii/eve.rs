@@ -307,21 +307,29 @@ public sealed class StructureDirectoryServiceTests
     }
 
     [Fact]
-    public async Task Docking_access_refuses_more_than_500_structure_ids_before_the_callback()
+    public async Task Docking_access_filters_the_entire_batch_when_more_than_500_structure_ids_are_requested()
     {
-        var callbacks = new TestReadCallbacks();
+        var callbacks = new TestReadCallbacks
+        {
+            DockingSnapshotsResult =
+            [
+                new(1, 1, 0, true, true, true, []),
+                new(501, 1, 0, true, true, true,
+                    [new StructureAccessListSnapshot(70001, true, [new(0, true)])]),
+            ],
+        };
         var service = new StructureDirectoryService(callbacks);
         var session = new ClientSession { CharacterId = 42 };
         var ids = new PyList([.. Enumerable.Range(1, 501).Select(id => (PyValue)new PyInt(id))]);
 
-        var error = await Assert.ThrowsAsync<Eve.Services.MachoWrappedException>(async () =>
-            await service.CallAsync(new ServiceCall
-            {
-                Method = "CheckMyDockingAccessToStructures", Args = [ids], Session = session,
-            }));
+        var result = Assert.IsType<PyList>(await service.CallAsync(new ServiceCall
+        {
+            Method = "CheckMyDockingAccessToStructures", Args = [ids], Session = session,
+        }));
 
-        Assert.NotNull(error);
-        Assert.Null(callbacks.DockingRequest);
+        Assert.Equal(new PyInt(501), Assert.Single(result.Items));
+        Assert.NotNull(callbacks.DockingRequest);
+        Assert.Equal(Enumerable.Range(1, 501).Select(id => (long)id), callbacks.DockingRequest.Value.StructureIds);
     }
 
     [Fact]

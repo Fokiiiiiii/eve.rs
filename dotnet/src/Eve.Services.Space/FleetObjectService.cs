@@ -42,6 +42,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     public Func<ClientSession, long, IReadOnlyList<FleetMemberSnapshot>, CancellationToken, Task>? ReplayTravelStateAsync { get; init; }
     public Func<ServiceCall, Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, IReadOnlyList<long>, bool,
         CancellationToken, Task<Action?>>? ApproveInviteCostsAsync { get; init; }
+    public Func<long, CancellationToken, Task<bool>>? IsKnownInviteeAsync { get; init; }
     public Action<ClientSession, long>? FleetChatReady { get; set; }
 
     public void OnBoundObjectReleased(string oid, ClientSession? session)
@@ -234,21 +235,23 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         if (placementRequested && !FleetStore.CanPlaceInCommand(inviter, null, before!.IsFreeMove,
                 inviterId, 0, wingId, squadId, role))
             throw MachoErrors.ThrowUserError("FleetNotCommanderOrBoss");
-        var onlineInvitees = new Dictionary<long, ClientSession>();
+        var candidates = new List<long>();
         foreach (var inviteeId in inviteeIds.Select(id => id!.Value).Distinct())
         {
             if (inviteeId == inviterId) continue;
             var inviteeSession = sessionForCharacter?.Invoke(inviteeId);
-            if (inviteeSession is null || CharacterId(inviteeSession) != inviteeId)
+            if ((inviteeSession is null || CharacterId(inviteeSession) != inviteeId) &&
+                (IsKnownInviteeAsync is not { } isKnown || !await isKnown(inviteeId, call.Cancellation)))
                 continue;
             if (await store.FleetIdForCharacterAsync(inviteeId, call.Cancellation) is not null)
                 throw MachoErrors.ThrowUserError("FleetError");
-            onlineInvitees.Add(inviteeId, inviteeSession);
+            candidates.Add(inviteeId);
         }
-        var invited = await InvitePlayersAsync(call, fleetId, inviterId, onlineInvitees.Keys.ToArray(), wingId,
+        var invited = await InvitePlayersAsync(call, fleetId, inviterId, candidates, wingId,
             squadId, role, placementRequested, many: true);
         foreach (var inviteeId in invited)
-            SendInviteNotification(onlineInvitees[inviteeId], fleetId, inviterId, autoAccept: false);
+            if (sessionForCharacter?.Invoke(inviteeId) is { } online && CharacterId(online) == inviteeId)
+                SendInviteNotification(online, fleetId, inviterId, autoAccept: false);
         var after = await store.SnapshotAsync(fleetId, call.Cancellation);
         if (before is not null) PublishJoinRequestChanges(before, after);
         return new PyList(invited.Select(id => (PyValue)new PyLong(id)).ToArray());

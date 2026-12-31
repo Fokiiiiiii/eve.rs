@@ -6,8 +6,9 @@ namespace Eve.Ships;
 
 public sealed partial class CharacterShips
 {
-    public async Task<(IReadOnlyList<ItemChanged> Changes, int Refused)> TrashDockedItemsAsync(
-        long characterId, long dockedLocation, long requestedLocation, IReadOnlyList<long> itemIds,
+    public async Task<(IReadOnlyList<ItemChanged> Changes, int Refused)> TrashItemsAsync(
+        long characterId, long? dockedLocation, long requestedLocation, IReadOnlyList<long> itemIds,
+        Func<long, CancellationToken, ValueTask<bool>> isDockableLocation,
         Func<Item, CancellationToken, ValueTask<bool>> canTrashCorporationItem,
         Func<int, CancellationToken, ValueTask<bool>>? canTrashType, CancellationToken token)
     {
@@ -28,8 +29,8 @@ public sealed partial class CharacterShips
             if (item is null) continue;
 
             var allowed = item.OwnerId == characterId
-                ? await IsLocalTrashSourceAsync(connection, transaction, item, dockedLocation, requestedLocation,
-                    character.StructureId == dockedLocation, token)
+                ? await IsPersonalTrashSourceAsync(connection, transaction, item, dockedLocation, requestedLocation,
+                    character.StructureId is not null, isDockableLocation, token)
                 : item.OwnerId == character.CorporationId && await canTrashCorporationItem(item, token);
             if (!allowed || item.Id == character.ShipId)
             {
@@ -68,20 +69,27 @@ public sealed partial class CharacterShips
         return (changes, 0);
     }
 
-    private async Task<bool> IsLocalTrashSourceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        Item item, long dockedLocation, long requestedLocation, bool atStructure, CancellationToken token)
+    private async Task<bool> IsPersonalTrashSourceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Item item, long? dockedLocation, long requestedLocation, bool atStructure,
+        Func<long, CancellationToken, ValueTask<bool>> isDockableLocation, CancellationToken token)
     {
-        if (requestedLocation != item.LocationId && requestedLocation != dockedLocation ||
-            Slots.IsSlotFlag(item.Flag) || ItemCustody.Holds(item.LocationId))
+        if (Slots.IsSlotFlag(item.Flag))
             return false;
 
         var current = item;
         var visited = new HashSet<long> { item.Id };
-        while (current.LocationId != dockedLocation)
+        while (true)
         {
-            if (current.Flag == ItemFlags.RaffleEscrow || ItemCustody.Holds(current.LocationId)
-                || !visited.Add(current.LocationId)
-                || await items.LockAndGetAsync(connection, transaction, current.LocationId, token) is not
+            var location = current.LocationId;
+            if (current.Flag == ItemFlags.RaffleEscrow || ItemCustody.Holds(location) || !visited.Add(location))
+                return false;
+
+            if ((requestedLocation == item.LocationId || requestedLocation == location) &&
+                (location == dockedLocation || await isDockableLocation(location, token)))
+                return current.Flag is ItemFlags.Hangar or ItemFlags.Locked ||
+                    atStructure && location == dockedLocation && current.Flag == ItemFlags.StructureDeliveries;
+
+            if (await items.LockAndGetAsync(connection, transaction, location, token) is not
                     { Singleton: true, Quantity: 1 } parent || parent.OwnerId != item.OwnerId)
                 return false;
 
@@ -90,8 +98,5 @@ public sealed partial class CharacterShips
                 return false;
             current = parent;
         }
-
-        return current.Flag is ItemFlags.Hangar or ItemFlags.Locked ||
-            atStructure && current.Flag == ItemFlags.StructureDeliveries;
     }
 }

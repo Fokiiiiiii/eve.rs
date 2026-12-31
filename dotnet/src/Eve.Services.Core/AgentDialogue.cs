@@ -12,6 +12,7 @@ public static class AgentDialogueButton
     public const int ViewMission = 1;
     public const int RequestMission = 2;
     public const int Accept = 3;
+    public const int AcceptRemotely = 5;
     public const int Complete = 6;
     public const int Continue = 8;
     public const int Decline = 9;
@@ -98,7 +99,8 @@ public sealed record AgentDialogueSources(
     Func<long, bool>? IsFetchMission = null,
     Func<long, long, IReadOnlyList<MissionStatic>>? DialogueBranches = null,
     Func<long, AgentMissionAgentData, bool, bool>? AtConversationLocation = null,
-    Func<long, int[], CancellationToken, ValueTask<IReadOnlyDictionary<int, int>>>? ReadAccessSkillLevels = null);
+    Func<long, int[], CancellationToken, ValueTask<IReadOnlyDictionary<int, int>>>? ReadAccessSkillLevels = null,
+    Func<AgentMissionRecord, bool>? CanAcceptRemotely = null);
 
 
 public sealed record AgentDialogueReply(PyValue AgentSays, IReadOnlyList<(long ActionId, int ButtonType)> Actions, PyDict LastActionInfo)
@@ -189,7 +191,8 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
 
         switch (button)
         {
-            case AgentDialogueButton.RequestMission when mission?.State is not (AgentMissionState.Offered or AgentMissionState.Accepted) && standing.CanUse:
+            case AgentDialogueButton.RequestMission or AgentDialogueButton.ViewMission
+                when mission?.State is not (AgentMissionState.Offered or AgentMissionState.Accepted) && standing.CanUse:
                 if (await sources.PickOffer(agent, characterId, cancellationToken) is { } content)
                 {
                     try
@@ -204,7 +207,12 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                 }
                 break;
 
-            case AgentDialogueButton.Accept when mission?.State == AgentMissionState.Offered:
+            case AgentDialogueButton.Accept or AgentDialogueButton.AcceptRemotely when mission?.State == AgentMissionState.Offered:
+                var atConversationLocation = sources.AtConversationLocation?.Invoke(characterId, agent, atAgentLocation) ?? atAgentLocation;
+                if ((!atConversationLocation || button == AgentDialogueButton.AcceptRemotely) &&
+                    !(sources.CanAcceptRemotely?.Invoke(mission) ??
+                      AgentMissionKindRules.MissionKindOf(mission.Content.MissionTypeLabel) != "courier"))
+                    break;
                 try
                 {
                     var accepted = await sources.Store.AcceptAsync(characterId, agent.AgentId, now,
@@ -805,6 +813,9 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
         false => PyBool.False,
         null => PyNone.Instance,
     };
+
+    internal static AgentDialogueReply Unavailable() =>
+        new(Py.Tuple(new PyStr("This agent is unavailable right now."), PyNone.Instance), [], LastInfo());
 
     private static PyDict ActiveLastInfo() => LastInfo(quit: false, declined: false, completed: false);
 

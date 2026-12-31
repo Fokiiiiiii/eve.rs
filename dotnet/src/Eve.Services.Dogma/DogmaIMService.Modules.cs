@@ -15,7 +15,11 @@ public sealed partial class DogmaIMService
         {
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         }
-        return result.Ok ? result : throw ModuleRefusals.Of(result, starting);
+        if (result.Ok)
+            return result;
+        throw call.Method is "Overload" or "StopOverload" or "OverloadRack" or "StopOverloadRack"
+            ? ModuleRefusals.Overload(result)
+            : ModuleRefusals.Of(result, starting);
     }
 
     /// <summary>The effect a call names: a module's by its name, a starbase structure's by its number (the client's <c>const.effectOnlineForStructures</c>).</summary>
@@ -115,7 +119,7 @@ public sealed partial class DogmaIMService
         var module = IdOf(call.Arg(0)) ?? 0;
         var effect = (int)Math.Clamp(IdOf(call.Arg(1)) ?? 0, int.MinValue, int.MaxValue);
         await ModuleOrderAsync(call, modules => modules.OverloadAsync(call.Session, module, effect, true, call.Cancellation), starting: true);
-        return new PyInt(1);
+        return InventoryWire.Id(module);
     }
 
     /// <summary><c>StopOverload(itemID, effectID)</c>: stops a fitted module's overload effect at its cycle boundary.</summary>
@@ -125,7 +129,7 @@ public sealed partial class DogmaIMService
         var module = IdOf(call.Arg(0)) ?? 0;
         var effect = (int)Math.Clamp(IdOf(call.Arg(1)) ?? 0, int.MinValue, int.MaxValue);
         await ModuleOrderAsync(call, modules => modules.OverloadAsync(call.Session, module, effect, false, call.Cancellation), starting: false);
-        return new PyInt(1);
+        return InventoryWire.Id(module);
     }
 
     /// <summary><c>OverloadRack(itemID)</c>: overloads overloadable online modules in the fitted module's rack.</summary>

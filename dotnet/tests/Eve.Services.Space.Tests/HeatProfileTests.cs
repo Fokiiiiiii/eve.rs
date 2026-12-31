@@ -88,6 +88,10 @@ public sealed class HeatProfileTests
         Assert.Equal(type.Attributes[HeatDamage] * 0.75, module.HeatDamageHp, 9);
         Assert.Equal(5, profile.ThermodynamicsLevel);
         Assert.Equal(1.0, profile.DamageMultiplier);
+
+        await rig.Modules.SetModuleConditionsAsync(new Dictionary<long, ModuleCondition> { [gun] = new(1, 0, 1, false) });
+        Assert.Equal(ModuleResult.Done, await rig.Space.OverloadAsync(session, gun, overload, false, CancellationToken.None));
+        Assert.Contains(rig.Sim.Heard.OfType<SimSetModuleOverheat>(), order => order.ModuleId == gun && !order.Active);
     }
 
     [PgFact]

@@ -681,7 +681,6 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
             var current=await GetOrder(c,tx,orderId,true,token) ?? throw new MarketError("MARKET_ORDER_NOT_FOUND");
             var order=current.Order;
             if (order.Row.IsNpc) throw new MarketError("MARKET_ORDER_ACCESS_DENIED");
-            var station=await ResolveVenueAsync(actor.Id,order.Row.Location.StationId,true,token);
             var time=now();
             async Task<MarketReceipt> Save(MarketReceipt receipt)
             {
@@ -695,7 +694,8 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                 (await characters.GetLiveManyAsync(c,tx,[order.Actor],token,forShare:false)).Count == 0)
                 return await Save(new(operationKey,orderId,0,0m,[],[]));
             if ((decimal)order.Row.IssuedMs+order.Row.Duration*86400000L<=time)
-                throw new MarketError("MARKET_ORDER_NOT_ACTIVE");
+                return await Save(new(operationKey,orderId,0,0m,[],[]));
+            var station=await ResolveVenueAsync(actor.Id,order.Row.Location.StationId,true,token);
             // Check the quoted terms under the order lock before changing escrow or charging fees.
             if (expectedPrice is { } shownPrice && shownPrice != order.Row.Price ||
                 expectedIssuedMs is { } shownIssued && shownIssued != order.Row.IssuedMs ||
@@ -972,13 +972,14 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
             await bookLock.ExecuteNonQueryAsync(token);
         var current=await GetOrder(c,tx,orderId,true,token) ?? throw new MarketError("MARKET_ORDER_NOT_FOUND");
         var order=current.Order;
+        if (!expired && (order.Row.IsNpc || order.Wallet.OwnerId == order.Actor && actor!.Id != order.Actor))
+            throw new MarketError("MARKET_ORDER_ACCESS_DENIED");
         if (order.Row.IsNpc || current.State != 0) throw new MarketError("MARKET_ORDER_NOT_ACTIVE");
         var venue=await FindVenueAsync(expired ? 0 : actorId,order.Row.Location.StationId,!expired,token);
         var venueId=order.Row.Location.StationId;
-        if (!expired && order.Wallet.OwnerId == order.Actor && actor!.Id != order.Actor)
-            throw new MarketError("MARKET_ORDER_ACCESS_DENIED");
         var nowMs=now();
-        if (cause == CloseCause.Expired && (decimal)order.Row.IssuedMs + (decimal)order.Row.Duration*86400000 > nowMs)
+        if (cause == CloseCause.Expired && (operationKey != ExpiryKey(orderId,order.Row.IssuedMs) ||
+            (decimal)order.Row.IssuedMs + (decimal)order.Row.Duration*86400000 + MarketExpiry.GraceMs > nowMs))
             throw new MarketError("MARKET_ORDER_NOT_EXPIRED");
         await wallets.LockBalancesAsync(c,tx,[order.Wallet],token);
         var inventoryChanges=new List<MarketInventoryChange>();
@@ -1174,9 +1175,9 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
 
     public async Task<MarketReceipt?> ExpireOrderAsync(long orderId,CancellationToken token = default)
     {
-        var state=await ExpiryStateAsync(orderId,token) ?? throw new MarketError("MARKET_ORDER_NOT_FOUND");
+        if (await ExpiryStateAsync(orderId,token) is not { State: 0 } state) return null;
         try { return await CloseAsync(0,orderId,ExpiryKey(orderId,state.IssuedMs),CloseCause.Expired,token); }
-        catch (MarketError error) when (error.Code is "MARKET_ORDER_NOT_ACTIVE" or "MARKET_ORDER_NOT_EXPIRED") { return null; }
+        catch (MarketError error) when (error.Code is "MARKET_ORDER_NOT_FOUND" or "MARKET_ORDER_NOT_ACTIVE" or "MARKET_ORDER_NOT_EXPIRED") { return null; }
     }
 
     /// <summary>Resting orders whose expiry jobs must be restored after restart.</summary>

@@ -132,6 +132,9 @@ public sealed record ContractSearchResult(IReadOnlyList<ContractSearchEntry> Con
 
 public interface IContractReadModel
 {
+    ValueTask<bool?> IsContractLocationAsync(long locationId, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<bool?>(null);
+
     ValueTask<ContractDetailRead?> GetContractAsync(long contractId, CancellationToken cancellationToken);
 
     ValueTask<ContractReadSnapshot?> GetCourierContractFromItemIdAsync(long itemId, CancellationToken cancellationToken);

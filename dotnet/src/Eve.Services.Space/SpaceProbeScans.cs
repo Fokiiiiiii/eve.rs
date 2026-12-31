@@ -279,19 +279,14 @@ public sealed class SpaceProbeScans
         {
             return PyNone.Instance;
         }
-        if (asking is PyNone)
+        var asked = ReadProbeRequests(asking);
+        var chosen = asked.Keys.Where(id => own.TryGetValue(id, out var record) && record.State == IdleState).OrderBy(id => id).ToList();
+        if (chosen.Count == 0)
         {
             var snapshot = await _space.ScanFittingAsync(session, shipId, cancellationToken);
             var duration = ProbeScanProfile.Read(_statics, null, snapshot).DurationMs;
             await BeginAsync(new ScanRequest(character, system, shipId, [], [], duration), session, cancellationToken, afterResponse: true);
             return PyNone.Instance;
-        }
-
-        var asked = ReadProbeRequests(asking);
-        var chosen = asked.Keys.Where(id => own.TryGetValue(id, out var record) && record.State == IdleState).OrderBy(id => id).ToList();
-        if (chosen.Count == 0)
-        {
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Activate a probe before starting a scan.")));
         }
 
         var profiles = await _probes.ReadScanProfilesAsync(session, shipId, chosen.Select(id => own[id].TypeId), cancellationToken);

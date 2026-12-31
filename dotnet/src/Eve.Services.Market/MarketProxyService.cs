@@ -542,10 +542,12 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
     {
         try
         {
+            await expiry.SweepAsync(call.Cancellation, readTriggered: true);
             var receipt=await trading.CancelAsync(Actor(call),Integer(call.Arg(0)),Key(call,"cancel"),call.Cancellation);
             await Publish(receipt,actorSession:call.Session);
             return PyNone.Instance;
         }
+        catch (MarketError error) when (error.Code == "MARKET_ORDER_NOT_ACTIVE") { return PyNone.Instance; }
         catch (Exception e) when (e is MarketError or MoneyLimitException or InsufficientFundsException or Eve.Corporations.CorporationError) { throw Error(e); }
     }
 

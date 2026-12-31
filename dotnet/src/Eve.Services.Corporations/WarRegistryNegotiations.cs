@@ -285,10 +285,8 @@ public sealed partial class WarRegistryService
                 ? null
                 : await resolveWalletOwnerAsync(receiverOwnerId, call.Cancellation);
             var amount = currentNegotiation.IskValue;
-            if (typeId == AllyOfferType && (payerWalletOwner is null || receiverWalletOwner is null))
-                throw new InvalidOperationException("The ally offer references an unavailable wallet owner.");
-            if (typeId == SurrenderOfferType && amount > 0 && (payerWalletOwner is null || receiverWalletOwner is null))
-                throw new InvalidOperationException("The surrender offer references an unavailable wallet owner.");
+            if ((typeId == AllyOfferType || amount > 0) && (payerWalletOwner is null || receiverWalletOwner is null))
+                return PyNone.Instance;
 
             var accountKey = typeId == AllyOfferType
                 ? SessionAccountKey(call.Session)
@@ -313,6 +311,22 @@ public sealed partial class WarRegistryService
             WalletSettlement? registration = null;
             try
             {
+                if (typeId == AllyOfferType && amount + concordFee > 0)
+                {
+                    var balances = await wallets.LockBalancesAsync(connection, transaction,
+                        amount > 0 ? [payerAccount, receiverAccount] : [payerAccount], call.Cancellation);
+                    var balance = balances[payerAccount];
+                    if (balance < amount + concordFee)
+                    {
+                        var (owner, division) = DescribePaymentAsync is { } describe
+                            ? await describe(payerOwnerId, payerAccount.OwnerId, accountKey, call.Cancellation)
+                            : (payerOwnerId.ToString(CultureInfo.InvariantCulture), "Master Wallet");
+                        throw MachoErrors.ThrowUserError("NotEnoughMoneyCorp",
+                            ("owner", new PyStr(owner)), ("division", new PyStr(division)),
+                            ("amount", Py.Number((double)(amount + concordFee))), ("balance", Py.Number((double)balance)));
+                    }
+                }
+
                 if (amount > 0)
                 {
                     transfer = await wallets.TransferAsync(connection, transaction, payerAccount, receiverAccount, amount,
@@ -331,13 +345,7 @@ public sealed partial class WarRegistryService
             }
             catch (Exception error) when (error is InsufficientFundsException or WalletNotFoundException or MoneyLimitException)
             {
-                if (typeId == SurrenderOfferType)
-                    throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(error is InsufficientFundsException
-                        ? "The offering party has insufficient funds to pay for this surrender."
-                        : "The surrender payment could not be completed.")));
-                throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(error is InsufficientFundsException
-                    ? "There are insufficient funds to pay for this ally contract."
-                    : "The ally contract payment could not be completed.")));
+                return PyNone.Instance;
             }
 
             if (typeId == AllyOfferType)

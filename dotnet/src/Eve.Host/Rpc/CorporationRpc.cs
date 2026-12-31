@@ -94,7 +94,19 @@ internal sealed partial class CharacterServicesComposition
                 ResolveWarWalletOwnerAsync, ReadCharacterAllyBaseCostAsync,
                 (owners, sender, type, data, key, token) => NotifyWarOwnersAsync(owners, sender, type, data, key, token, null),
                 async (ownerId, token) => await corporations.AllianceAsync(ownerId, token) is { Deleted: false },
-                staffAudit: new Eve.Host.Persistence.StaffAuditStore(source, accounts.Schema).RunAsync),
+                staffAudit: new Eve.Host.Persistence.StaffAuditStore(source, accounts.Schema).RunAsync)
+            {
+                DescribePaymentAsync = async (ownerId, corporationId, accountKey, token) =>
+                {
+                    var corporation = await corporations.GetAsync(corporationId, token);
+                    var name = ownerId == corporationId ? corporation?.Name : (await corporations.AllianceAsync(ownerId, token))?.Name;
+                    var division = corporation?.Settings.TryGetProperty("divisionNames", out var names) == true &&
+                        names.TryGetProperty((accountKey - 992).ToString(System.Globalization.CultureInfo.InvariantCulture), out var label)
+                        ? label.GetString() : null;
+                    return (name ?? ownerId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        string.IsNullOrEmpty(division) ? "Master Wallet" : division);
+                },
+            },
         ];
     }
 

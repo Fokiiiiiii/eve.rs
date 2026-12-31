@@ -856,7 +856,8 @@ public sealed partial class CharacterShips
     /// </summary>
     public async Task<IReadOnlyList<ItemChanged>> StackAllAsync(long characterId, long containerId, int? flag,
         CancellationToken cancellationToken = default, long? ownerId = null, IReadOnlyList<long>? officeRoots = null,
-        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorize = null)
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorize = null,
+        bool containerHangar = false)
     {
         var stackOwnerId = ownerId ?? characterId;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -878,7 +879,8 @@ public sealed partial class CharacterShips
             return [];
 
         var changes = new List<ItemChanged>();
-        foreach (var group in stacks.GroupBy(item => (item.TypeId, item.Flag)))
+        foreach (var group in stacks.GroupBy(item => (item.TypeId,
+                     containerHangar && item.Flag == ContainerFlag ? ItemFlags.Hangar : item.Flag)))
         {
             var survivor = group.First();
             foreach (var other in group.Skip(1))
@@ -891,7 +893,8 @@ public sealed partial class CharacterShips
 
         bool Eligible(Item item) => item.OwnerId == stackOwnerId && roots.Contains(item.LocationId) &&
             !item.Singleton && item.Flag != ItemFlags.Locked && !Slots.IsSlotFlag(item.Flag) &&
-            item.Quantity > 0 && (flag is null || item.Flag == flag);
+            item.Quantity > 0 && (flag is null || item.Flag == flag ||
+                (containerHangar && flag == ItemFlags.Hangar && item.Flag == ContainerFlag));
         await transaction.CommitAsync(cancellationToken);
         return changes;
     }

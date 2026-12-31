@@ -401,6 +401,10 @@ public class InvBrokerTests
         Assert.Null(await rig.Items.GetAsync(corporation));
         Assert.Equal(3, actorSink.Packets.Count);
         Assert.Single(observerSink.Packets);
+
+        Assert.Same(PyNone.Instance, await Trash(Rig.OtherStation, remote));
+        Assert.Null(await rig.Items.GetAsync(remote));
+        Assert.Equal(4, actorSink.Packets.Count);
     }
 
     [PgFact]
@@ -815,10 +819,11 @@ public class InvBrokerTests
             }).AsTask();
 
             canTake = false;
-            await Assert.ThrowsAsync<MachoWrappedException>(() => SplitAsync(stack));
+            var denied = await Assert.ThrowsAsync<MachoWrappedException>(() => SplitAsync(stack));
+            Assert.Equal("CrpAccessDenied", denied.Error.UserErrorMessage);
             Assert.Equal(12, (await rig.Items.GetAsync(stack))!.Quantity);
             canTake = true;
-            await Assert.ThrowsAsync<MachoWrappedException>(() => SplitAsync(foreignStack));
+            Assert.Same(PyNone.Instance, await SplitAsync(foreignStack));
             Assert.Equal(12, (await rig.Items.GetAsync(foreignStack))!.Quantity);
             Assert.Equal(PyNone.Instance, await SplitAsync(stack));
             var stacks = await rig.Items.InLocationAsync(office.ItemId, Rig.Corporation);
@@ -843,38 +848,25 @@ public class InvBrokerTests
     }
 
     [PgFact]
-    public async Task SplitStack_serializes_concurrent_requests_and_rejects_a_full_stack_split()
+    public async Task SplitStack_serializes_concurrent_requests_and_ignores_a_full_stack_split()
     {
         await using var rig = await Rig.CreateAsync();
         var stack = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Station, quantity: 12);
 
-        async Task<bool> Split()
-        {
-            try
-            {
-                await rig.CallAsync(Rig.Session(), "SplitStack", null,
-                    new PyLong(Rig.Station), new PyLong(stack), new PyLong(8), new PyLong(Rig.Character));
-                return true;
-            }
-            catch (MachoWrappedException error) when (error.Error.UserErrorMessage == "FakeItemNotFound")
-            {
-                return false;
-            }
-        }
+        Task<PyValue> Split() => rig.CallAsync(Rig.Session(), "SplitStack", null,
+            new PyLong(Rig.Station), new PyLong(stack), new PyLong(8), new PyLong(Rig.Character));
 
         var outcomes = await Task.WhenAll(Split(), Split());
-        Assert.Single(outcomes, succeeded => succeeded);
-        Assert.Single(outcomes, succeeded => !succeeded);
+        Assert.All(outcomes, outcome => Assert.Same(PyNone.Instance, outcome));
 
         var items = await rig.Items.InLocationAsync(Rig.Station, Rig.Character);
         Assert.Equal(12, items.Where(item => item.TypeId == Rig.Tritanium).Sum(item => item.Quantity));
         Assert.Equal(4, (await rig.Items.GetAsync(stack))!.Quantity);
         Assert.Single(items, item => item.TypeId == Rig.Tritanium && item.Quantity == 8);
 
-        var fullSplit = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.CallAsync(
-            Rig.Session(), "SplitStack", null,
-            new PyLong(Rig.Station), new PyLong(stack), new PyLong(4), new PyLong(Rig.Character)));
-        Assert.Equal("FakeItemNotFound", fullSplit.Error.UserErrorMessage);
+        var fullSplit = await rig.CallAsync(Rig.Session(), "SplitStack", null,
+            new PyLong(Rig.Station), new PyLong(stack), new PyLong(4), new PyLong(Rig.Character));
+        Assert.Same(PyNone.Instance, fullSplit);
         Assert.Equal(4, (await rig.Items.GetAsync(stack))!.Quantity);
     }
 
@@ -1253,6 +1245,22 @@ public class InvBrokerTests
         Assert.Equal(new PyInt(115), only.Values[5]);
         Assert.Equal(first, only.Values[0] is PyLong l ? l.Value : ((PyInt)only.Values[0]).Value);
         Assert.NotEqual(first, second);
+    }
+
+    [PgFact]
+    public async Task StackAll_combines_both_flags_for_a_containers_hangar_compartment()
+    {
+        await using var rig = await Rig.CreateAsync();
+        const int cargoContainer = 3293;
+        var container = await rig.AddAsync(cargoContainer, Rig.Character, Rig.Station, singleton: true);
+        var first = await rig.AddAsync(Rig.Tritanium, Rig.Character, container, flag: CharacterShips.ContainerFlag, quantity: 10);
+        var second = await rig.AddAsync(Rig.Tritanium, Rig.Character, container, flag: ItemFlags.Hangar, quantity: 20);
+        var session = Rig.Session();
+        var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(container)));
+
+        Assert.Same(PyBool.True, await rig.CallAsync(session, "StackAll", inventory));
+        Assert.Equal(30, (await rig.Items.GetAsync(first))!.Quantity);
+        Assert.Null(await rig.Items.GetAsync(second));
     }
 
     [PgFact]

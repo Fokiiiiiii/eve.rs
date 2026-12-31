@@ -33,27 +33,30 @@ public sealed partial class InvBrokerService
         }
 
         var session = call.Session;
-        if (session.CharacterId is not { } character || DockedLocationOf(session) is not { } docked || docked <= 0
-            || IdOf(call.Arg(1)) is not { } requested || requested <= 0)
+        if (session.CharacterId is not { } character || IdOf(call.Arg(1)) is not { } requested || requested <= 0)
             return Refusals(ids.Count);
 
         space?.RequirePublicMoveSettled(session);
+        var docked = DockedLocationOf(session);
         var corporation = CorporationIdOf(session);
         NpcCorporationOffice? office = null;
         async ValueTask<bool> CanTrashCorporationItem(Item item, CancellationToken token)
         {
-            if (item.OwnerId != corporation || item.Flag is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7)
+            if (docked is not { } at || item.OwnerId != corporation || item.Flag is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7)
                 return false;
             office ??= await OfficeAtAsync(session, token);
             if (office is null || office.StationId != docked || !MatchesOfficeSource(item, office)
                 || requested != docked && !office.Matches(requested))
                 return false;
-            return await CorporationAccessAsync(character, corporation, docked, item.Flag,
+            return await CorporationAccessAsync(character, corporation, at, item.Flag,
                 CorporationHangarOperation.Trash, token);
         }
 
-        var (changes, refused) = await ships.TrashDockedItemsAsync(character, docked, requested, [.. ids],
-            CanTrashCorporationItem, CanTrashTypeAsync, call.Cancellation);
+        async ValueTask<bool> IsDockableLocation(long location, CancellationToken token) =>
+            stations.Get(location) is not null || await GlobalAssetStructureAsync(location, token) is not null;
+
+        var (changes, refused) = await ships.TrashItemsAsync(character, docked, requested, [.. ids],
+            IsDockableLocation, CanTrashCorporationItem, CanTrashTypeAsync, call.Cancellation);
         if (refused != 0) return Refusals(refused);
 
         foreach (var change in changes)

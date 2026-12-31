@@ -85,6 +85,7 @@ internal sealed class PersistenceMailContactCosts(
         await using var connection = await source.OpenConnectionAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(token);
         var balance = 0m;
+        var debited = 0m;
         try
         {
             foreach (var (recipient, cost) in charges)
@@ -95,11 +96,15 @@ internal sealed class PersistenceMailContactCosts(
                 if (receipt.Replayed)
                     throw new InvalidOperationException("The mail contact-cost operation has already settled.");
                 balance = receipt.Balance;
+                debited += cost;
             }
         }
         catch (Exception error) when (error is InsufficientFundsException or WalletNotFoundException)
         {
-            throw MachoErrors.ThrowUserError("NotEnoughMoney");
+            var originalBalance = debited + ((error as InsufficientFundsException)?.AvailableBalance ?? 0m);
+            throw MachoErrors.ThrowUserError("NotEnoughMoney",
+                ("amount", Py.Number(charges.Sum(charge => (double)charge.Cost))),
+                ("balance", Py.Number((double)originalBalance)));
         }
 
         await store.ApplyChangesAsync(connection, transaction, "mail", upserts, [], owner.Fence, token);

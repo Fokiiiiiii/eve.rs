@@ -64,6 +64,7 @@ internal sealed partial class CharacterServicesComposition
                 memberSkillsForMembers: FleetCommandSkillLevelsForMembersAsync,
                 broadcastRateLimiter: broadcastRateLimiter)
             {
+                IsKnownInviteeAsync = async (id, token) => await characters.GetAsync(id, token) is not null,
                 ApproveInviteCostsAsync = async (call, connection, transaction, invited, many, token) =>
                 {
                     var costs = await ApprovePlayerContactCostsAsync(call, invited, many, token);

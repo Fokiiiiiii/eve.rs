@@ -848,8 +848,9 @@ public sealed class XmppOrganizationRoomTests
             Assert.Contains(ownerOutput, item => item.Contains("id='bad-jid'", StringComparison.Ordinal)
                 && item.Contains("not-allowed", StringComparison.Ordinal));
             await member.OnStanzaAsync(Parse($"<iq type='set' id='denied' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='77@chat.example' affiliation='owner'/></query></iq>"), default);
-            Assert.Contains(memberOutput, item => item.Contains("id='denied'", StringComparison.Ordinal)
-                && item.Contains("not-allowed", StringComparison.Ordinal));
+            var denied = Parse(Assert.Single(memberOutput, item => item.Contains("id='denied'", StringComparison.Ordinal)));
+            Assert.Equal("cancel", denied.Child("error")?.Attribute("type"));
+            Assert.NotNull(denied.Child("error")?.Child("not-authorized"));
             Assert.Equal(42, store.Get(channel.RoomName)?.OwnerCharacterId);
 
             await owner.OnStanzaAsync(Parse($"<iq type='set' id='transfer' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='77@chat.example' affiliation='owner'><reason>character</reason></item></query></iq>"), default);

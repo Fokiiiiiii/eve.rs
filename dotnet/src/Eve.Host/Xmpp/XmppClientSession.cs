@@ -419,7 +419,7 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
                 send($"<iq type='result' id='{XmppXml.Escape(id)}' from='{XmppXml.Escape(to)}' to='{XmppXml.Escape(adminSetLink.Jid)}'/>");
                 return;
             }
-            Error(iq, "auth", "not-allowed", refusal);
+            Error(iq, "cancel", "not-authorized", refusal);
             return;
         }
         var unsupportedReason = "unsupported IQ type or payload";

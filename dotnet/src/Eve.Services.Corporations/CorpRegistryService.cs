@@ -109,11 +109,23 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         }
         return PyNone.Instance;
     }
+    private async Task<Corporation> RequireRosterAccessAsync(ServiceCall call)
+    {
+        if (call.Session.CharacterId is not { } actor || await Current(call) is not { Deleted: false } corporation ||
+            !corporation.IsNpc && (await store.MemberAsync(actor, call.Cancellation))?.CorporationId != corporation.Id)
+            throw CorporationAccessDenied();
+        return corporation;
+    }
+
     [Method("GetMember")]
-    public async ValueTask<PyValue> GetMember(ServiceCall call) => PositiveId(call.Arg(0)) is { } id &&
-        await Current(call) is { } c && await store.MemberAsync(id,call.Cancellation) is { } m && m.CorporationId == c.Id &&
-        await characters.GetAsync(m.CharacterId,call.Cancellation) is { } member
-            ? CorporationWire.Member(m,member.Name) : PyNone.Instance;
+    public async ValueTask<PyValue> GetMember(ServiceCall call)
+    {
+        var corporation = await RequireRosterAccessAsync(call);
+        return PositiveId(call.Arg(0)) is { } id &&
+            await store.MemberAsync(id, call.Cancellation) is { } member && member.CorporationId == corporation.Id &&
+            await characters.GetAsync(id, call.Cancellation) is { } character
+                ? CorporationWire.Member(member, character.Name) : PyNone.Instance;
+    }
 
     [Method("MoveCompanyShares")]
     public ValueTask<PyValue> MoveCompanyShares(ServiceCall call) => MoveShareholding(call,true);
@@ -375,16 +387,15 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     [Method("GetMembersByIds")]
     public async ValueTask<PyValue> GetMembersByIds(ServiceCall call)
     {
-        var memberIds = RequiredBatchItems(call.Arg(0));
-        if (await Current(call) is not { } corporation)
-            return new PyList([]);
+        var corporation = await RequireRosterAccessAsync(call);
+        var memberIds = Items(call.Arg(0));
         var requestedIds = memberIds.Select(Number).Where(id => id > 0).ToArray();
         var members = (await store.MembersByIdsAsync(corporation.Id, requestedIds, call.Cancellation))
             .ToDictionary(member => member.CharacterId);
         var charactersById = (await characters.ForCorporationByIdsAsync(corporation.Id, requestedIds, call.Cancellation))
             .ToDictionary(character => character.Id);
         var rows = new List<PyValue>();
-        foreach (var id in requestedIds.Distinct())
+        foreach (var id in requestedIds)
         {
             if (members.TryGetValue(id, out var member) && charactersById.TryGetValue(id, out var character))
                 rows.Add(CorporationWire.Member(member, character.Name));
@@ -404,9 +415,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         const int perPage = 50;
         var pageOffset = page - 1;
         var skip = pageOffset > long.MaxValue / perPage ? long.MaxValue : pageOffset * perPage;
-        var (members,total) = await Current(call) is { } c
-            ? await store.MemberPageAsync(c,skip,perPage,call.Cancellation)
-            : (Array.Empty<(Member Member,string Name)>(),0L);
+        var corporation = await RequireRosterAccessAsync(call);
+        var (members,total) = await store.MemberPageAsync(corporation,skip,perPage,call.Cancellation);
         var rows = members.Select(m => CorporationWire.Member(m.Member,m.Name)).ToArray();
         return new PyObjectEx(ObjectExKind.Ex1,Py.Tuple(new PyToken("eve.common.script.util.pagedCollection.PagedResultSet"),
             Py.Tuple(new PyList(rows),new PyInt(total),new PyInt(page-1),new PyInt(perPage))),[],[]);

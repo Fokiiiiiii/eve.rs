@@ -103,8 +103,25 @@ public sealed partial class SpaceContainers
         // The client opens scoopable cans and wrecks at the same 2,500 m range. The common opener also proves the item is in the active scene.
         if (await OpenAsync(session, itemId, cancellationToken) is null)
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
-        if (isCargoContainer && !await MayTakeFromAsync(characterId, item, cancellationToken, spaceItem))
-            throw MachoErrors.ThrowUserError("SafetyActivated");
+        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task>? theft = null;
+        if (isCargoContainer)
+        {
+            try
+            {
+                theft = await SpaceLootTheftAsync(session, characterId, item, cancellationToken);
+            }
+            catch (MachoWrappedException error) when (error.Error.UserErrorMessage == "LootTheftDeniedSafetyPreventsSuspect")
+            {
+                throw MachoErrors.ThrowUserError("SafetyActivated");
+            }
+        }
+
+        bool AuthorizeScoop(Item current, SpaceItem position, long corporationId) =>
+            current.OwnerId == item.OwnerId && current.TypeId == item.TypeId && current.CustomInfo == item.CustomInfo &&
+            position.CharacterId == spaceItem.CharacterId && position.CorporationId == spaceItem.CorporationId &&
+            position.AllianceId == spaceItem.AllianceId && position.WarFactionId == spaceItem.WarFactionId &&
+            position.LootFleetId == spaceItem.LootFleetId &&
+            (!secure || MayScoopSecureContainer(current, position, corporationId));
 
         var result = await _ships.ScoopSpaceItemToShipHoldAsync(
             characterId, shipId, systemId, itemId, destinationFlag, _spaceItems,
@@ -113,7 +130,9 @@ public sealed partial class SpaceContainers
                 _sim.RemoveWreck(itemId, 0);
                 return Task.FromResult(true);
             }, cancellationToken: cancellationToken,
-            authorizeContainerScoop: secure ? MayScoopSecureContainer : null);
+            authorizeContainerScoop: AuthorizeScoop, settleLootTheft: theft);
+        if (result is ShipChanged && theft is not null && SyncCrimewatchAsync is { } syncCrimewatch)
+            await syncCrimewatch(characterId, cancellationToken);
         if (!secure || result is not NothingHappened)
             await CompleteScoopAsync(session, characterId, result, itemId);
     }

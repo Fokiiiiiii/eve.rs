@@ -912,6 +912,11 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var row = await ReadJobAsync(connection, transaction, request.JobId, cancellationToken);
         if (row is null)
             throw new IndustryJobUserErrorException("IndustryJobNotFound");
+        var ownerId = Long(row["ownerID"]);
+        var installerId = Long(row["installerID"]);
+        if (!await CanManageExistingJobAsync(request.Context.Actor, ownerId, installerId,
+                Int(row["stationID"]), cancellationToken))
+            throw new IndustryJobUserErrorException("IndustryJobAccessDenied");
         var status = Int(row["status"]);
         if (status == 102)
         {
@@ -922,11 +927,6 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             throw new IndustryJobUserErrorException("IndustryJobAlreadyCompleted");
         if (Long(row["solarSystemID"]) != request.SolarSystemId)
             throw InvalidJob();
-        var ownerId = Long(row["ownerID"]);
-        var installerId = Long(row["installerID"]);
-        if (!await CanManageExistingJobAsync(request.Context.Actor, ownerId, installerId,
-                Int(row["stationID"]), cancellationToken))
-            throw new IndustryJobUserErrorException("IndustryJobAccessDenied");
 
         var blueprintId = Long(row["blueprintID"]);
         var blueprint = await _items.LockAndGetAsync(connection, transaction, blueprintId, cancellationToken);
@@ -960,19 +960,17 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var row = await ReadJobAsync(connection, transaction, request.JobId, cancellationToken);
         if (row is null)
             throw new IndustryJobUserErrorException("IndustryJobNotFound");
-        var status = Int(row["status"]);
-        if (status == IndustryReadyJobs.StatusDelivered)
-            return;
-        if (status >= 100)
-            throw new IndustryJobUserErrorException("IndustryJobAlreadyCompleted");
-        if (Long(row["solarSystemID"]) != request.SolarSystemId)
-            throw InvalidJob();
         var ownerId = Long(row["ownerID"]);
         var installerId = Long(row["installerID"]);
         var stationId = Int(row["stationID"]);
         if (!await CanManageExistingJobAsync(request.Context.Actor, ownerId, installerId,
                 stationId, cancellationToken))
             throw new IndustryJobUserErrorException("IndustryJobAccessDenied");
+        var status = Int(row["status"]);
+        if (status >= 100)
+            throw new IndustryJobUserErrorException("IndustryJobAlreadyCompleted");
+        if (Long(row["solarSystemID"]) != request.SolarSystemId)
+            throw InvalidJob();
         if (status != IndustryReadyJobs.StatusPaused && Long(row["endDate"]) > FileTime(_nowUnixMs()))
             throw new IndustryJobUserErrorException("IndustryJobNotReady");
         if (status == IndustryReadyJobs.StatusPaused)

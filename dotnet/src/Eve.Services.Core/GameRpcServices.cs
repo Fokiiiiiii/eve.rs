@@ -239,13 +239,25 @@ public sealed partial class ContractProxyService(
             if (selectedWalletAccountKey is < CorporationWalletBase or > CorporationWalletBase + 6 ||
                 canTakeCorporateWalletDivision is null ||
                 !await canTakeCorporateWalletDivision(issuerId, corporationId, (int)selectedWalletAccountKey, call.Cancellation))
-                throw MachoErrors.ThrowUserError("ConNotContractManager");
+                throw MachoErrors.ThrowUserError("CustomInfo",
+                    ("info", new PyStr("Taking contract funds requires access to this corporation wallet division.")));
             walletAccountKey = (int)selectedWalletAccountKey;
         }
-        if (call.Session.DockedLocationId != info.StartStationId &&
-            (Inventory is null || !await Inventory.CanCreateRemoteContractAsync(info.StartStationId, issuerId,
-                corporationId, takeDivision: null, call.Cancellation)))
-            throw MachoErrors.ThrowUserError("ConNotInStation");
+        if (call.Session.DockedLocationId != info.StartStationId)
+        {
+            var startExists = readModel is null ? null
+                : await readModel.IsContractLocationAsync(info.StartStationId, call.Cancellation);
+            if (startExists == false)
+                throw MachoErrors.ThrowUserError("CustomInfo",
+                    ("info", new PyStr("Contract start location is not a station or structure.")));
+            if (startExists is null && (Inventory is null || !await Inventory.CanCreateRemoteContractAsync(
+                    info.StartStationId, issuerId, corporationId, takeDivision: null, call.Cancellation)))
+                throw MachoErrors.ThrowUserError("ConNotInStation");
+        }
+        if (info.ContractType == 3 && readModel is not null &&
+            await readModel.IsContractLocationAsync(info.DestinationId, call.Cancellation) == false)
+            throw MachoErrors.ThrowUserError("CustomInfo",
+                ("info", new PyStr("Contract destination is not a station or structure.")));
 
         var availability = AvailabilityOf(info, corporationId, allianceId);
         var assignedCharacterIsInIssuerCorporation = info.AssignedToId > 0 && isCharacterInCurrentCorporation is not null &&
@@ -574,8 +586,7 @@ public sealed partial class ContractProxyService(
         var sortByValue = call.Kwarg("sortBy");
         var sortDirection = ContractSearchOptionalInt(call.Kwarg("sortDir"));
         var searchHint = ContractInt(call.Kwarg("searchHint") ?? PyNone.Instance);
-        if (searchHint is < 0 or > 2)
-            throw MachoErrors.ThrowUserError("ConContractNotAvailable");
+        if (searchHint is < 0 or > 2) searchHint = 0;
 
         var query = new ContractSearchQuery(
             characterId,
@@ -607,7 +618,7 @@ public sealed partial class ContractProxyService(
             ContractSearchInt(sortByValue, 0),
             sortDirection,
             sortByValue is not null and not PyNone,
-            ContractSearchInt(call.Kwarg("startNum"), 0));
+            Math.Max(0, ContractSearchInt(call.Kwarg("startNum"), 0)));
 
         var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var result = await store.SearchContractsAsync(query, nowFileTime, call.Cancellation);

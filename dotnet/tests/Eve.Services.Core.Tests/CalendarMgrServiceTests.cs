@@ -468,6 +468,32 @@ public class CalendarMgrServiceTests
     }
 
     [Fact]
+    public async Task Responses_use_the_stored_owner_and_closed_events_reject_replies()
+    {
+        var store = new FakeCalendarStore();
+        var owner = OtherCharacterId;
+        var open = Event(101, owner, CalendarTags.Personal, FutureFileTime(), "Open");
+        var past = Event(102, owner, CalendarTags.Personal, DateTime.UtcNow.AddHours(-1).ToFileTimeUtc(), "Past");
+        store.Events.AddRange([open, past]);
+        store.Responses.Add(new CalendarResponse(open.EventId, CharacterId, CalendarResponseStates.Undecided));
+        store.Responses.Add(new CalendarResponse(past.EventId, CharacterId, CalendarResponseStates.Undecided));
+        var service = new CalendarMgrService(store);
+        ServiceCall Response(CalendarEvent meeting, ClientSession responder) => Request("SendEventResponse", responder,
+            new PyLong(meeting.EventId), PyNone.Instance, new PyInt(CalendarResponseStates.Accepted));
+
+        await service.SendEventResponse(Response(open, Session()));
+        Assert.Equal(CalendarResponseStates.Accepted, ResponseStatus(store, open.EventId, CharacterId));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => service.SendEventResponse(Response(past, Session())));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => service.SendEventResponse(Response(open, Session(owner))));
+        var invalid = Request("SendEventResponse", Session(), new PyLong(open.EventId), new PyLong(owner),
+            new PyInt(CalendarResponseStates.Undecided));
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.SendEventResponse(invalid));
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        Assert.Equal(CalendarResponseStates.Accepted, ResponseStatus(store, open.EventId, CharacterId));
+        Assert.Equal(CalendarResponseStates.Undecided, ResponseStatus(store, past.EventId, CharacterId));
+    }
+
+    [Fact]
     public async Task Alliance_response_filters_online_viewers_by_current_membership_without_loading_the_roster()
     {
         var sessions = new CharacterSessions();

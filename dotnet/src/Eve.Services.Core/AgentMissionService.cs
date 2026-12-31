@@ -479,14 +479,6 @@ public sealed class AgentMissionService(
             var scalar => scalar,
         };
         var agentId = Positive(parameter);
-        var agents = rpcCallbacks?.ReadAgents is { } readAgents
-            ? await readAgents(call.Cancellation)
-            : Array.Empty<AgentMissionAgentData>();
-        if (agentId == 0 || agents.All(agent => agent.AgentId != agentId))
-        {
-            throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("That agent is not known.")));
-        }
-
         var nestedMethod = call.Arg(1) is PyTuple { Items.Count: > 0 } pending ? JsSemantics.StringValue(pending.Items[0]) : null;
         if (nestedMethod is not null && (nestedMethod == "MachoBindObject" || !HasMethod(nestedMethod)))
         {
@@ -526,17 +518,18 @@ public sealed class AgentMissionService(
     private async ValueTask<PyValue> DoActionAsync(ServiceCall call)
     {
         call.Cancellation.ThrowIfCancellationRequested();
-        var agentId = BoundAgentId(call);
         var characterId = Positive(call.Session.Get("charid"));
-        if (_dialogue is null || agentId == 0 || characterId == 0)
+        if (call.BoundObjectId is not { } oid ||
+            !_agentByBoundObject.TryGetValue(oid, out var agentId) || characterId == 0)
         {
             throw new InvalidOperationException("DoAction needs a bound agent, a character and the dialogue sources");
         }
         var agents = rpcCallbacks?.ReadAgents is { } readAgents
             ? await readAgents(call.Cancellation)
             : Array.Empty<AgentMissionAgentData>();
-        var agent = agents.FirstOrDefault(candidate => candidate.AgentId == agentId)
-            ?? throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("That agent is not known.")));
+        var agent = agents.FirstOrDefault(candidate => candidate.AgentId == agentId);
+        if (agent is null) return AgentDialogueMachine.Unavailable().ToWire();
+        if (_dialogue is null) throw new InvalidOperationException("the agent dialogue sources are not wired");
         var atLocation = isAtAgentLocation?.Invoke(characterId, agentId, call.Session) == true;
         var step = await _dialogue.StepAsync(
             characterId, agent, call.Args.Count > 0 ? call.Args[0] : PyNone.Instance, atLocation, call.Cancellation,

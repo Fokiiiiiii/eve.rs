@@ -3005,9 +3005,11 @@ public class SpaceServiceTests
         await Rig.UntilAsync(() => !timers.IsSet($"space.transition.session-change:{session.SessionId}"));
         rig.Sim.DockAnswer = new CommandReply(false, 0, "DOCKING_DISALLOWED_BY_MODULE");
         var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Space.DockAsync(session, Rig.Station, CancellationToken.None));
-        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        Assert.Equal("DockingRequestDenied", error.Error.UserErrorMessage);
         var values = (PyDict)((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items[1];
-        Assert.Equal("You cannot dock while a module that prevents docking is active.", JsSemantics.StringValue(values.Entries.Single().Value));
+        var reason = Assert.Single(values.Entries);
+        Assert.Equal("reason", JsSemantics.StringValue(reason.Key));
+        Assert.Equal("You cannot dock while a module that prevents docking is active.", JsSemantics.StringValue(reason.Value));
     }
 
     [PgFact]
@@ -6302,7 +6304,10 @@ public class SpaceServiceTests
         var fleet = new Eve.Services.Space.FleetObjectService(
             store, () => Rig.ClockMs,
             sessionForCharacter: id => id == leaderId ? leaderSession : id == memberId ? memberSession : null,
-            memberSkillsForCharacter: (_, _) => Task.FromResult<IReadOnlyList<int>>([0, 0, 0]));
+            memberSkillsForCharacter: (_, _) => Task.FromResult<IReadOnlyList<int>>([0, 0, 0]))
+        {
+            IsKnownInviteeAsync = (id, _) => Task.FromResult(id == memberId + 1),
+        };
         try
         {
             var tooManyMembers = Enumerable.Range(1, Eve.Services.Space.FleetStore.MaxMembers + 1)
@@ -6332,9 +6337,9 @@ public class SpaceServiceTests
             Assert.Empty(Events.Of(memberSession));
 
             var inviteResult = await FleetObjectCallAsync(fleet, fleetId, leaderSession, "MassInvite",
-                [new PyList([.. tooManyMembers, new PyLong(memberId), new PyLong(memberId), new PyLong(leaderId)]),
+                [new PyList([.. tooManyMembers, new PyLong(memberId), new PyLong(memberId + 1), new PyLong(memberId), new PyLong(leaderId)]),
                  new PyLong(firstWing), new PyLong(firstSquad), new PyInt(Eve.Services.Space.FleetStore.Member)]);
-            Assert.Equal(new PyList([new PyLong(memberId)]), inviteResult);
+            Assert.Equal(new PyList([new PyLong(memberId), new PyLong(memberId + 1)]), inviteResult);
             var inviteEvent = Assert.Single(Events.Of(memberSession));
             Assert.Equal("OnFleetInvite", inviteEvent.Name);
             Assert.Equal(new PyLong(leaderId), inviteEvent.Args[1]);
@@ -6375,6 +6380,9 @@ public class SpaceServiceTests
             Assert.Equal(fleetId, memberSession.GetInt("fleetid"));
             Assert.Equal(nextWing, memberSession.GetInt("wingid"));
             Assert.Equal(nextSquad, memberSession.GetInt("squadid"));
+
+            var offlineInvitee = Assert.IsType<FleetMemberSnapshot>(await store.JoinAsync(fleetId, memberId + 1));
+            Assert.Equal(firstSquad, offlineInvitee.SquadId);
         }
         finally
         {

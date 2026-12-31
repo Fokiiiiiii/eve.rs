@@ -63,7 +63,13 @@ public class ExpiryTests
         var request = r.Buy(actor, 10, 5, days: 1);
         var placed = await r.Trading.PlaceAsync(request, "keep-placement");
         var id = placed.OrderId!.Value;
-        r.Now += Day + Grace;
+        r.Now += Day + Grace - 1;
+        var escrowed = (await r.WalletStore.GetAsync(actor))!.Isk;
+        Assert.Null(await r.Trading.ExpireOrderAsync(long.MaxValue));
+        Assert.Null(await r.Trading.ExpireOrderAsync(id));
+        Assert.Equal(escrowed, (await r.WalletStore.GetAsync(actor))!.Isk);
+
+        r.Now++;
         var expired = Assert.IsType<MarketReceipt>(await r.Trading.ExpireOrderAsync(id));
         var refunded = (await r.WalletStore.GetAsync(actor))!.Isk;
 

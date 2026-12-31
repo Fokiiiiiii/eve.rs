@@ -31,6 +31,36 @@ public sealed class ShipScoopingHostTests
         Assert.Equal("OnItemChange", Assert.Single(Events.Of(session)).Name);
     }
 
+    [PgFact]
+    public async Task Scoop_of_a_foreign_cargo_container_obeys_safety_and_flags_a_successful_theft()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.UseShipInventoryService();
+        var (_, _, can, cargo, system, _, _) = await MakeSpaceCanAsync(rig, withCargo: true);
+        var (session, bound, pilotSystem, pilot, ship) = await MakeSpacePilotAsync(rig, shipTypeId: 28606, account: 2);
+        Assert.Equal(system, pilotSystem);
+        Assert.True(rig.Space.SecurityOfSystem(system) is > 0);
+        var schema = $"cws_{Guid.NewGuid():N}"[..16];
+        rig.KeepSchemas(schema);
+        await Eve.Crimewatch.PgCrimewatchStore.MigrateAsync(rig.Source, schema);
+        var crimewatch = new Eve.Crimewatch.PgCrimewatchStore(rig.Source, schema);
+        rig.Containers.CrimewatchStore = crimewatch;
+
+        var denied = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+            await rig.RegisteredCallAsync(session, bound, "Scoop", new PyLong(can)));
+        Assert.Equal("SafetyActivated", denied.Error.UserErrorMessage);
+        Assert.False((await crimewatch.StateOfAsync(pilot)).IsSuspect(rig.Now));
+        Assert.NotNull(await rig.SpaceItems.GetAsync(can));
+
+        await crimewatch.SetSafetyAsync(pilot, Eve.Crimewatch.SafetyLevel.Partial, rig.Now);
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, bound, "Scoop", new PyLong(can)));
+        Assert.True((await crimewatch.StateOfAsync(pilot)).IsSuspect(rig.Now));
+        Assert.Null(await rig.SpaceItems.GetAsync(can));
+        Assert.Equal(ship, (await rig.Items.GetAsync(can))!.LocationId);
+        var contents = (await rig.Items.GetAsync(cargo))!;
+        Assert.Equal((pilot, can), (contents.OwnerId, contents.LocationId));
+    }
+
     [PgTheory]
     [InlineData(false)]
     [InlineData(true)]

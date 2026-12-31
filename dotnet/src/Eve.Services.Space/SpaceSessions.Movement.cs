@@ -40,7 +40,7 @@ public sealed partial class SpaceSessions
         // a ship that its buffs keep from docking (disallowDocking 2354 on the ship, a fleet grant of the invulnerability core); the wording is the module's (see below)
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDocking, cancellationToken))
         {
-            throw Notify("You cannot dock while a module that prevents docking is active.");
+            throw DockingRequestDenied("You cannot dock while a module that prevents docking is active.");
         }
         var policy = await MovementPolicyAsync(pilot, PolicyAction.Dock, cancellationToken);
         if (!policy.Allowed)
@@ -74,7 +74,7 @@ public sealed partial class SpaceSessions
 
             if (reply.Reason == "DOCKING_DISALLOWED_BY_MODULE")
             {
-                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You cannot dock while a module that prevents docking is active.")));
+                throw DockingRequestDenied("You cannot dock while a module that prevents docking is active.");
             }
             _log?.Invoke($"docking of session {sessionId} at {stationId} refused: {reply.Reason}");
             throw DockingRequestDenied(reply.Reason switch

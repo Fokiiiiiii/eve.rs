@@ -300,25 +300,30 @@ public sealed partial class CalendarMgrService
     {
         var eventId = CalendarWire.LongArg(call, 0);
         using var mutation = await _eventMutationGates.EnterAsync(eventId, call.Cancellation);
-        var ownerId = CalendarWire.LongArg(call, 1);
-        var response = checked((short)CalendarWire.IntArg(call, 2));
+        var ownerId = call.Arg(1) is PyNone ? (long?)null : CalendarWire.LongArg(call, 1);
+        var response = CalendarWire.LongArg(call, 2);
         var characterId = CalendarWire.CharacterId(call);
         var calendarEvent = await Store.GetEventByIdAsync(eventId, call.Cancellation);
         if (calendarEvent is null) throw EventNotFound();
-        if (calendarEvent.OwnerId != ownerId) throw ClientNotify("Calendar event owner mismatch.");
+        if (ownerId is { } requestedOwner && calendarEvent.OwnerId != requestedOwner)
+            throw ClientNotify("Calendar event owner mismatch.");
         if (!await CanViewEventAsync(calendarEvent, call))
             throw ClientNotify("You do not have access to that calendar event.");
+        if (calendarEvent.OwnerId == characterId || calendarEvent.Tag == CalendarTags.Ccp)
+            throw ClientNotify("You cannot respond to that calendar event.");
+        if (calendarEvent.IsDeleted || calendarEvent.EventDateTime < Py.FileTimeFromUnixMs(_nowUnixMs()))
+            throw ClientNotify("That calendar event is no longer open for responses.");
         if (calendarEvent.Tag == CalendarTags.Personal &&
             !await CalendarWire.CanRespondAsync(Store, calendarEvent, call, characterId))
             throw ClientNotify("You are not invited to that calendar event.");
-        if (response is < CalendarResponseStates.Declined or > CalendarResponseStates.Maybe)
+        if (response is not (CalendarResponseStates.Accepted or CalendarResponseStates.Declined or CalendarResponseStates.Maybe))
             throw ClientNotify("Invalid calendar response.");
-        var update = await Store.SendResponseAsync(eventId, ownerId, characterId, response, call.Cancellation);
+        var update = await Store.SendResponseAsync(eventId, calendarEvent.OwnerId, characterId, (short)response, call.Cancellation);
         if (!update.Updated || update.Event is null)
             throw ClientNotify(calendarEvent.Tag == CalendarTags.Personal
                 ? "You are not invited to that calendar event."
                 : "You do not have access to that calendar event.");
-        await NotifyResponseAsync(update.Event, characterId, response, call);
+        await NotifyResponseAsync(update.Event, characterId, (short)response, call);
         return PyNone.Instance;
     }
 

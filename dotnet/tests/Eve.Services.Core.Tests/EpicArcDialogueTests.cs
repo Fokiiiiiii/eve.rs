@@ -69,7 +69,7 @@ public class EpicArcDialogueTests
 
         now = Start + TimeSpan.FromHours(1);
         await store.CompleteAsync(Pilot, Agent, now, "complete:9101");
-        await machine.DoActionAsync(Pilot, agentData, new PyInt(AgentDialogueToken.Request), true, default);
+        await machine.DoActionAsync(Pilot, agentData, new PyInt(AgentDialogueButton.ViewMission), true, default);
         Assert.Equal(9102, (await store.ReadAsync(Pilot, Agent))!.Content.MissionId);
         var history = AgentMissionStoreRecords.EpicHistory(catalog,
             await store.ReadTransitionsAsync(Pilot, [9101, 9102], default));

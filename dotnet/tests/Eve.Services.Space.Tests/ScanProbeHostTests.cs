@@ -798,7 +798,7 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
-    public async Task Analyze_without_probes_completes_the_client_scan_and_allows_a_probe_scan_afterward()
+    public async Task Analyze_with_a_stale_probe_selection_completes_and_allows_a_probe_scan_afterward()
     {
         await using var rig = await Rig.CreateAsync();
         var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
@@ -807,7 +807,7 @@ public class ScanProbeHostTests
         Assert.Equal(PyNone.Instance, await rig.ProbeScans.HandleAsync("RequestScans", new Eve.Services.ServiceCall
         {
             Method = "RequestScans",
-            Args = [PyNone.Instance],
+            Args = [ScanRequest((9_000_000_001L, new[] { 0.0, 0.0, 0.0 }, 1))],
             Session = session,
             Cancellation = CancellationToken.None,
         }));

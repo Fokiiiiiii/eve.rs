@@ -29,6 +29,8 @@ public sealed partial class WarRegistryService(
 {
     private const string WarKind = "war";
 
+    public Func<long, long, int, CancellationToken, ValueTask<(string Owner, string Division)>>? DescribePaymentAsync { get; init; }
+
     public static async Task ValidateDeclarationAsync(RelationStore relations, WarNegotiationStore negotiations,
         Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, long ownerId, long otherOwnerId,
         long declaredAt, CancellationToken token)

@@ -45,6 +45,41 @@ public class ModuleOrderTests
         Assert.Equal(3, modules.Asked.Count);
     }
 
+    [Fact]
+    public async Task Overload_orders_return_the_module_id_and_use_the_overload_refusals()
+    {
+        var session = new ClientSession { CharacterId = 20 };
+        session.Set("solarsystemid", new PyInt(System));
+        var modules = new FakeModules();
+        var service = new DogmaIMService(new Eve.Dogma.DogmaStatic([], [], []), null!, () => 0,
+            (_, _, _, _, _, _) => ValueTask.FromResult<bool?>(null), space: new FakeTargeting(), modules: modules);
+        var bind = Assert.IsType<PyTuple>(await service.MachoBindObject(new ServiceCall
+        {
+            Method = "MachoBindObject",
+            Args = [Py.Tuple(new PyLong(System), new PyInt(5)), PyNone.Instance],
+            Session = session,
+        }));
+        var oid = Assert.IsType<string>(BoundObjects.ExtractName(bind.Items[0]));
+
+        Task<PyValue> Order(string method) => ((IService)service).CallAsync(new ServiceCall
+        {
+            Method = method, Args = [new PyLong(Module), new PyInt(1)], Session = session, BoundObjectId = oid,
+        }).AsTask();
+
+        Assert.Equal(new PyLong(Module), await Order("Overload"));
+        Assert.Equal(new PyLong(Module), await Order("StopOverload"));
+
+        modules.Answer = ModuleResult.Refusal("MODULE_INCAPACITATED", moduleName: "Test Module");
+        var (overloadError, overloadValues) = UserError(await Assert.ThrowsAsync<MachoWrappedException>(() => Order("Overload")));
+        Assert.Equal("CustomNotify", overloadError);
+        Assert.Equal(new PyStr("Test Module is too damaged to overload."), overloadValues["notify"]);
+
+        modules.Answer = ModuleResult.Refusal("MODULE_NOT_ONLINE", moduleName: "Test Module");
+        var (stopError, stopValues) = UserError(await Assert.ThrowsAsync<MachoWrappedException>(() => Order("StopOverload")));
+        Assert.Equal("CustomNotify", stopError);
+        Assert.Equal(new PyStr("Test Module is offline."), stopValues["notify"]);
+    }
+
     private sealed class UncontrolledBattery : ISpaceTargeting
     {
         public List<string> Effects { get; } = [];

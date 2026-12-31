@@ -1870,9 +1870,7 @@ public class CorporationProtocolTests
         var bulkMemberRow = Assert.IsType<PyPackedRow>(MarshalCodec.Decode(MarshalCodec.Encode(
             Assert.Single(bulkMemberRows.Items))));
         Assert.Equal((await MemberRow()).Values, bulkMemberRow.Values);
-        var malformedMemberIds = await Assert.ThrowsAsync<CorporationError>(async () =>
-            await CorpRpc("GetMembersByIds",new PyStr("not-a-list")));
-        Assert.Equal("CORPORATION_BULK_ARGUMENT_INVALID",malformedMemberIds.Code);
+        Assert.Empty(Assert.IsType<PyList>(await CorpRpc("GetMembersByIds",new PyStr("not-a-list"))).Items);
         var malformedActions = await Assert.ThrowsAsync<CorporationError>(async () =>
             await CorpRpc("ExecuteActions",new PyList([new PyInt(member)]),new PyStr("not-a-list")));
         Assert.Equal("CORPORATION_BULK_ARGUMENT_INVALID",malformedActions.Code);

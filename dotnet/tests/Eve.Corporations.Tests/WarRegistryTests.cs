@@ -199,7 +199,7 @@ public sealed class WarRegistryTests
     }
 
     [PgFact]
-    public async Task Unfunded_surrender_returns_a_user_error_without_acceptance_or_peace()
+    public async Task Unfunded_surrender_leaves_the_offer_pending_without_acceptance_or_peace()
     {
         await using var rig = await WarRig.CreateAsync();
         var war = await rig.DeclareAsync(Declarer, Defender, mutual: false);
@@ -215,12 +215,10 @@ public sealed class WarRegistryTests
         });
         var list = new ServiceCall { Method = "GetNegotiations", Session = Session(Defender), Args = [] };
         var offer = Assert.Single(Assert.IsType<PyList>(await service.CallAsync(list)).Items);
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(new ServiceCall
+        Assert.Same(PyNone.Instance, await service.CallAsync(new ServiceCall
         {
             Method = "AcceptSurrender", Session = Session(Defender), Args = [Field(offer, "warNegotiationID")],
         }));
-
-        Assert.Equal("CustomInfo", error.Error.UserErrorMessage);
         Assert.Equal(offer, Assert.Single(Assert.IsType<PyList>(await rig.Service().CallAsync(list)).Items));
         Assert.Equal(PyNone.Instance, Field(await Payload(service, Defender, war), "timeFinished"));
         Assert.Empty(await rig.PeaceTreatiesAsync(Declarer, Py.FileTimeFromUnixMs(rig.NowMs)));
@@ -251,7 +249,12 @@ public sealed class WarRegistryTests
         {
             Method = "AcceptAllyNegotiation", Args = [Field(offer, "warNegotiationID")], Session = Session(Defender, 1001),
         }));
-        Assert.Equal("CustomInfo", error.Error.UserErrorMessage);
+        Assert.Equal("NotEnoughMoneyCorp", error.Error.UserErrorMessage);
+        var wire = Assert.IsType<PyObjectEx>(error.Error.Payload);
+        var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(wire.Header).Items[1]);
+        var values = Assert.IsType<PyDict>(args.Items[1]).Entries;
+        Assert.Contains(values, field => Equals(new PyStr("amount"), field.Key) && Equals(new PyInt(5_000), field.Value));
+        Assert.Contains(values, field => Equals(new PyStr("balance"), field.Key) && Equals(new PyInt(1_000), field.Value));
 
         var unchanged = await service.CallAsync(new ServiceCall
         {

@@ -296,9 +296,10 @@ public sealed partial class SpaceContainers
         var measure = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.Measure, [destinationId], token);
         if (shipBay)
         {
-            if (!measure.Accepted || measure.Distance is not { } distance || !double.IsFinite(distance) ||
-                distance > MaintenanceBayUseRange)
+            if (!measure.Accepted || measure.Distance is not { } distance || !double.IsFinite(distance))
                 return PyNone.Instance;
+            if (distance > MaintenanceBayUseRange)
+                throw MachoErrors.Notice("You are too far away from the ship maintenance bay.");
         }
         else
         {

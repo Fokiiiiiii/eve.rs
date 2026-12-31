@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 137,
-   "hex": "03000000018900"
+   "version": 138,
+   "hex": "03000000018a00"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 137,
+   "version": 138,
    "pollHz": 4,
-   "hex": "0700000002890004000000"
+   "hex": "07000000028a0004000000"
   },
   {
    "name": "module reactivation refusal",
@@ -32,6 +32,26 @@
    "reason": "CLOAK_MODULE_ACTIVE",
    "blockingModuleType": 21857,
    "hex": "230000000b0700000000000000111300434c4f414b5f4d4f44554c455f41435449564561550000"
+  },
+  {
+   "name": "jump drive capacitor refusal",
+   "kind": "Refused",
+   "sessionId": "7",
+   "command": 26,
+   "reason": "NOT_ENOUGH_CAPACITOR",
+   "need": 9500,
+   "got": 8000.5,
+   "hex": "300000000b07000000000000001a14004e4f545f454e4f5547485f434150414349544f5200000000008ec240000000008040bf40"
+  },
+  {
+   "name": "conduit anchor capacitor refusal",
+   "kind": "Refused",
+   "sessionId": "7",
+   "command": 32,
+   "reason": "NOT_ENOUGH_CAPACITOR",
+   "need": 6500,
+   "got": 4200.5,
+   "hex": "300000000b07000000000000002014004e4f545f454e4f5547485f434150414349544f52000000000064b940000000008068b040"
   },
   {
    "name": "partial incursion control",

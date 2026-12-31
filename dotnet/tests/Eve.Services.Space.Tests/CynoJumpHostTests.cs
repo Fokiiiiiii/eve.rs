@@ -147,6 +147,30 @@ public class CynoJumpHostTests
     }
 
     [PgFact]
+    public async Task A_drive_with_insufficient_capacitor_reports_the_need_and_charge_without_leaving()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000);
+        await FleetOfAsync(rig, character.CharacterId);
+        await LightAsync(rig, Field, character.CharacterId, ship);
+        rig.Sim.CynoJumpAnswer = new CommandReply(false, 0, "NOT_ENOUGH_CAPACITOR")
+        {
+            JumpCapacitor = (9_500, 8_032.1234564),
+        };
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            Drive(rig).JumpToFieldAsync(session, Field, character.CharacterId, Destination, oid, CancellationToken.None));
+        Assert.Equal("JumpNotEnoughCap", error.Error.UserErrorMessage);
+        var arguments = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(error.Error.Payload).Header).Items[1]).Items;
+        var values = Assert.IsType<PyDict>(arguments[1]).Entries.ToDictionary(entry => Assert.IsType<PyStr>(entry.Key).Value, entry => entry.Value);
+        Assert.Equal(new PyReal(9_500), values["need"]);
+        Assert.Equal(new PyReal(8_032.123456), values["got"]);
+        Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+        Assert.Equal(JumpFatigueState.None, await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(character.CharacterId));
+        Assert.DoesNotContain(Events.Of(session), entry => entry.Name is "OnJumpQueueUpdate" or "OnJumpTimersUpdated");
+    }
+
+    [PgFact]
     public async Task A_revelation_jumps_to_its_fleets_lit_field_pays_the_fuel_and_cools_down()
     {
         await using var rig = await Rig.CreateAsync();
@@ -889,7 +913,7 @@ public class CynoJumpHostTests
     }
 
     private static ulong[] ConduitSessions(Rig rig, SimCommand command) =>
-        command.Args.ToArray().Skip(3)
+        command.Args.ToArray().Skip(4)
             .Select(ship => (ulong)rig.Space.SessionOfShip((long)ship)!.SessionId)
             .Prepend(command.SessionId).ToArray();
 
@@ -938,7 +962,7 @@ public class CynoJumpHostTests
 
         // the field, its system, the conduit's 10 km, and the passenger's ship: the anchor and the passenger leave at once
         var passage = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.ConduitJump);
-        Assert.Equal(new double[] { Field, Destination, 10_000, passengerShip }, passage.Args.ToArray());
+        Assert.Equal(new double[] { Field, Destination, 10_000, 0.95, passengerShip }, passage.Args.ToArray());
         // one light year of the hull's 3131 (1 000 isotopes) comes from the anchor
         Assert.Equal(50_000 - 1_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
         // the fatigue of one light year at a Black Ops' 0.25 (SDE 1971), for the anchor and for the passenger
@@ -1000,7 +1024,7 @@ public class CynoJumpHostTests
         await Jump(pilot.CharacterId);
 
         var jump = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.ConduitJump);
-        Assert.Equal(new double[] { Field, Destination, 10_000, passengerShip }, jump.Args.ToArray());
+        Assert.Equal(new double[] { Field, Destination, 10_000, 0.95, passengerShip }, jump.Args.ToArray());
         Assert.Equal(45_000, await rig.Ships.FuelHeldAsync(pilot.CharacterId, ship, Oxygen));
         Assert.Contains(Events.Of(miner), e => e.Name == "OnGroupJumpedPassenger");
         Assert.DoesNotContain(Events.Of(other), e => e.Name == "OnGroupJumpedPassenger");
@@ -1480,7 +1504,7 @@ public class CynoJumpHostTests
         await winner.WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.ThrowsAnyAsync<MachoWrappedException>(async () => await loser.WaitAsync(TimeSpan.FromSeconds(10)));
         var command = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), item => item.Code == SimCommands.ConduitJump);
-        Assert.Equal(new double[] { Field, Destination, 10_000, passengerShip }, command.Args.ToArray());
+        Assert.Equal(new double[] { Field, Destination, 10_000, 0.95, passengerShip }, command.Args.ToArray());
         Assert.Equal(45_000, await rig.Ships.FuelHeldAsync(firstPilot.CharacterId, firstShip, Oxygen));
         Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(secondPilot.CharacterId, secondShip, Oxygen));
         Assert.Equal(JumpFatigueState.None, await fatigue.GetAsync(secondPilot.CharacterId));
@@ -1492,8 +1516,10 @@ public class CynoJumpHostTests
         Assert.Single(Events.Of(rider), e => e.Name == "OnGroupJumpedPassenger");
     }
 
-    [PgFact]
-    public async Task A_simulation_refusal_of_a_conduit_jump_preserves_fuel_and_prior_fatigue()
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_simulation_refusal_of_a_conduit_jump_preserves_fuel_and_prior_fatigue(bool lowCapacitor)
     {
         await using var rig = await Rig.CreateAsync();
         var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000, hull: Redeemer, fuelType: Helium, generator: CovertGenerator);
@@ -1505,9 +1531,21 @@ public class CynoJumpHostTests
         var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(character.CharacterId))!.Value;
         var (passengerSession, passengerCharacter, _, _) = await JumperAsync(rig, fuel: 0, hull: Redeemer, account: 2, name: "Fleetmate", sessionId: 2);
         await JoinFleetAsync(rig, fleet, character.CharacterId, passengerCharacter.CharacterId);
-        rig.Sim.CynoJumpAnswer = new CommandReply(false, 0, "WARP_DISRUPTED_BY_BUBBLE");
+        rig.Sim.CynoJumpAnswer = lowCapacitor
+            ? new CommandReply(false, 0, "NOT_ENOUGH_CAPACITOR") { JumpCapacitor = (6500, 4200.5) }
+            : new CommandReply(false, 0, "WARP_DISRUPTED_BY_BUBBLE");
 
-        await Assert.ThrowsAnyAsync<MachoWrappedException>(() => Conduits(rig, passengerCharacter.CharacterId, passengerSession).GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None));
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            Conduits(rig, passengerCharacter.CharacterId, passengerSession).GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None));
+        if (lowCapacitor)
+        {
+            Assert.Equal("JumpNotEnoughCap", refusal.Error.UserErrorMessage);
+            var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(refusal.Error.Payload).Header);
+            var args = Assert.IsType<PyTuple>(header.Items[1]);
+            var values = Assert.IsType<PyDict>(args.Items[1]).Entries.ToDictionary(entry => Assert.IsType<PyStr>(entry.Key).Value, entry => entry.Value);
+            Assert.Equal(new PyReal(6500), values["need"]);
+            Assert.Equal(new PyReal(4200.5), values["got"]);
+        }
 
         Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
         Assert.Equal(prior, await fatigue.GetAsync(character.CharacterId));
@@ -1554,7 +1592,7 @@ public class CynoJumpHostTests
         await Conduits(rig, passenger.CharacterId, passengerSession).GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None);
 
         var command = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), candidate => candidate.Code == SimCommands.ConduitJump);
-        Assert.Equal(included ? new double[] { Field, Destination, 10_000, passengerShip } : [Field, Destination, 10_000], command.Args.ToArray());
+        Assert.Equal(included ? new double[] { Field, Destination, 10_000, 0.95, passengerShip } : [Field, Destination, 10_000, 0.95], command.Args.ToArray());
         Assert.Equal(0, await rig.Ships.FuelHeldAsync(anchor.CharacterId, ship, Oxygen));
         var fatigue = new PgJumpFatigueStore(rig.Source, rig.SpaceSchema);
         var timers = JumpDriveRules.AfterJump(0, 0.1);
@@ -1607,7 +1645,7 @@ public class CynoJumpHostTests
         await Conduits(rig, id => passengers.GetValueOrDefault(id)).GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None);
 
         var command = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), candidate => candidate.Code == SimCommands.ConduitJump);
-        Assert.Equal(5, command.Args.Skip(3).Distinct().Count());
+        Assert.Equal(5, command.Args.Skip(4).Distinct().Count());
         Assert.Equal(5, passengers.Values.Count(member => Events.Of(member).Any(e => e.Name == "OnGroupJumpedPassenger")));
         Assert.Equal(0, await rig.Ships.FuelHeldAsync(anchor.CharacterId, ship, Helium));
     }
@@ -1645,7 +1683,7 @@ public class CynoJumpHostTests
         await jump;
 
         var command = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), candidate => candidate.Code == SimCommands.ConduitJump);
-        Assert.Equal(new double[] { Field, Destination, 10_000 }, command.Args.ToArray());
+        Assert.Equal(new double[] { Field, Destination, 10_000, 0.95 }, command.Args.ToArray());
         Assert.DoesNotContain(Events.Of(passengerSession), e => e.Name == "OnGroupJumpedPassenger");
         Assert.Equal(JumpFatigueState.None, await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(passenger.CharacterId));
     }

@@ -103,25 +103,48 @@ public sealed class BoardStoredShipHostTests
         Assert.Single(rig.Sim.Heard.OfType<SimRespawn>(), spawn => spawn.Ship.ShipId == capsuleId);
     }
 
-    [PgFact]
-    public async Task StoreVessel_keeps_the_pilot_and_inventory_in_space_when_the_hold_has_disallowed_cargo()
+    [PgTheory]
+    [InlineData("cargo", "That ship contains cargo which is not permitted in a ship maintenance bay.")]
+    [InlineData("range", "You are too far away from the ship maintenance bay.")]
+    [InlineData("capacity", "There is not enough room in the ship maintenance bay.")]
+    public async Task StoreVessel_explains_why_storage_failed_and_keeps_the_pilot_in_the_hull(string cause, string notice)
     {
         await using var rig = await Rig.CreateAsync();
         rig.UseShipInventoryService();
         var scenario = await PrepareAsync(rig, 587);
         rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
-        await using (var connection = await rig.Source.OpenConnectionAsync())
-        await using (var transaction = await connection.BeginTransactionAsync())
+        if (cause == "range")
         {
-            await rig.Items.CreateAsync(connection, transaction,
-                new NewItem(34, scenario.CharacterId, scenario.PreviousShipId, CharacterShips.CargoFlag, 1, false));
+            rig.Sim.MeasureAnswer = 10_000;
+        }
+        else
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            if (cause == "cargo")
+            {
+                await rig.Items.CreateAsync(connection, transaction,
+                    new NewItem(34, scenario.CharacterId, scenario.PreviousShipId, CharacterShips.CargoFlag, 1, false));
+            }
+            else
+            {
+                // Two assembled Drakes exceed the Orca's ship maintenance bay capacity.
+                for (var i = 0; i < 2; i++)
+                    await rig.Items.CreateAsync(connection, transaction,
+                        new NewItem(24_692, scenario.CharacterId, scenario.SourceId, CharacterShips.ShipMaintenanceBayFlag, 1, true));
+            }
             await transaction.CommitAsync();
         }
         Events.Of(scenario.Session);
         var before = rig.Sim.Heard.Count;
 
-        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.RegisteredCallAsync(
             scenario.Session, scenario.Bound, "StoreVessel", new PyLong(scenario.SourceId)));
+        Assert.Equal("CustomNotify", refusal.Error.UserErrorMessage);
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(refusal.Error.Payload).Header);
+        var args = Assert.IsType<PyTuple>(header.Items[1]);
+        Assert.Equal(new PyStr(notice),
+            Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries).Value);
 
         Assert.Equal(scenario.PreviousShipId, scenario.Session.GetInt("shipid"));
         var hull = (await rig.Items.GetAsync(scenario.PreviousShipId))!;

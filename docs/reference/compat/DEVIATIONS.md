@@ -5903,6 +5903,8 @@ registered Host path verifies active ship and current system, reciprocal Ansible
 and serializes duplicate calls. `StructureJumpBridgeTravelHostWireTests` passed against PostgreSQL `eve_p3`, covering successful movement and
 settlement, notification order, refusal cases, same-session retry, duplicate concurrency and persisted `SimJumped`. This is separate from
 ship-mounted Titan/Black Ops/Rorqual bridges. Deployment reads the selected system from the `Anchor` KeyVal (`structureDeployment.py:166-174`), validates the client picker restrictions, and saves the destination with the inventory and structure changes. The directory resolves reciprocal records on demand, and travel rechecks both destinations under the structure locks. Initial scene alignment and graphical/headless client travel remain unverified.
+With the V24.02 component export, the Host reads zone multipliers from `spacecomponentsbytype`, charges the bridge in GJ using ship dogma attribute 6364, and omits the retired ISK fee. The dedicated capacitor is stored with the structure and debited or refunded in the same transaction as Liquid Ozone. The client panel receives the current GJ and refreshes when its slim-item etag changes. The embedded component export predates the Ansiblex zones. Use a V24.02 export through `EVE_CLIENT_SDE_DIR` to enable this behavior. The SDE ship exclusion list (1000) is read independently. The charge, refusal values and restart refund have PostgreSQL test coverage and still need live verification.
+
 ## Contract RPC current-role checks (2026-10-20)
 
 Corporate contract creation, bidding, acceptance, completion, deletion, and corporate list reads check the authenticated session role bit and then resolve the actor’s current corporation membership and Contract Manager role through the persisted `CorporationStore`. A role removed while the character remains logged in therefore no longer authorizes a corporate contract call. `ContractProxyServiceTests.Accept_for_corporation_refuses_a_stale_session_role_without_persisted_authority` supplies a stale positive session role with a persisted-role callback returning false and verifies refusal.
@@ -5917,6 +5919,14 @@ Corporate contract creation, bidding, acceptance, completion, deletion, and corp
 
 `charMgr.GetPrivateInfo` still requires the session’s same-corporation Director or Personnel Manager role for the V24 call contract. The Host additionally checks current persisted membership and role before returning the target’s balance and security rating, so demotion during an active session removes access. `CharacterInfoTests.Private_member_info_requires_an_authorized_role_in_the_members_corporation` verifies access and refusal after the persisted-role callback is revoked.
 
+
+## Alliance eligibility for corporate faction-warfare enlistment
+
+`facWarSvc.py:228-240` calls `JoinFactionAsCorporation`. The Host checks persisted
+alliance membership, open applications, and the most recent recorded departure before
+changing the enlistment. EveJS `organizationEnlistment.js:204-230` uses
+`DeniedInAlliance` and `DeniedRecentlyInAlliance` for these cases. The restriction
+expires at 24 hours, matching the strict cutoff in `allianceViewState.js:107-115`.
 
 ## Faction-warfare corporation role revocation (2026-10-20)
 
@@ -6655,6 +6665,16 @@ EVE University documents the ship and capsule penalty modifiers and the formula 
 eve.rs now keys persisted memory by attacker character, victim character, and ship/capsule offense level and expires it at the latest active criminal/suspect timer or limited engagement (`dotnet/src/Eve.Crimewatch/PgCrimewatchStore.cs:213-223,335-401`; `dotnet/src/Eve.Services.Crimewatch/SecurityStatusPenalties.cs:54-119`). The reservation and the security-status history write share one PostgreSQL transaction, so a failed history write cannot consume the memory. This intentionally differs from EveJS to match the documented Crimewatch memory rule. The client still consumes a scalar status: `GetMySecurityStatus` caches it and `OnSecurityStatusUpdate` replaces the value (`eve/client/script/ui/services/crimewatchSvc.py:590-600`); the security office refreshes its display from the same notification (`securityOfficeWindow.py:146-148`).
 
 Regression evidence: `Eve.Services.Space.Tests.WeaponHostTests.Host_simulation_keeps_one_ship_penalty_after_the_weapon_timer_but_reapplies_after_crimewatch_expires` failed with the former 60-second window because the second shot applied another penalty, then passed with timer-bound memory. PostgreSQL tests also cover changing the target ship, another victim, ship versus capsule, an active limited engagement, runtime restart, concurrent attempts, and a failed persistence callback.
+
+## Wormhole jump during warp
+
+The client disables Enter Wormhole during warp and calls the RPC from its approach callback
+(`menusvc.py:1781-1786,3069-3070`, `movementFunctions.py:594-599`). Its
+`OnWormholeJumpCancel` handler shows a collapsed-hole dialog (`spaceMgr.py:94-99`).
+The simulation now checks the live flight phase. A request that arrives too early uses the
+synchronous `CustomNotify` failure shape of EveJS `wormholeMgrService.js:106-118`, allowing
+the client to retry after landing. The range refusal uses the client’s 5,000 m
+`appConst.maxWormholeEnterDistance` and the notice from `wormholeMgrService.js:78-80`.
 
 ## Session cooldown enforcement for travel (2026-11-01)
 

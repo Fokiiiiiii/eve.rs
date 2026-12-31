@@ -648,6 +648,7 @@ public class SimCodecTests
             {
                 Reactivation = c["elapsedMs"] is null ? null : (Wide(c, "elapsedMs"), Wide(c, "remainingMs")),
                 CloakBlockingModuleType = (int?)c["blockingModuleType"],
+                JumpCapacitor = c["need"] is null ? null : ((double)c["need"]!, (double)c["got"]!),
             },
             "Accepted" => new SimAccepted(Session(), (byte)(int)c["command"]!, Wide(c, "at")),
             "Approaching" => new SimApproaching(Session(), (byte)(int)c["command"]!, (double)c["distance"]!),

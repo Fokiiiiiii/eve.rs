@@ -264,6 +264,7 @@ internal sealed partial class CharacterServicesComposition
                 ReadWarFactionAsync: WarFactionOfAsync,
                 ReadControlBunkerIdAsync: ReadControlBunkerIdAsync,
                 PrepareEnlistmentNoticeAsync: PrepareOrganizationEnlistmentNoticeAsync,
+                ReadCorporationAllianceEligibilityAsync: ReadCorporationAllianceEligibilityAsync,
                 NowMs: now,
                 JoinMilitiaCorporationAsync: async (characterId, militiaCorporationId, cancellationToken) =>
                 {

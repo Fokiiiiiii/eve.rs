@@ -20,7 +20,8 @@ public sealed record FacWarMgrCallbacks(
     Func<long, CancellationToken, ValueTask<long>>? ReadWarFactionAsync = null,
     Func<long, long, CancellationToken, ValueTask<bool>>? JoinMilitiaCorporationAsync = null,
     Func<long, CancellationToken, ValueTask<long?>>? ReadControlBunkerIdAsync = null,
-    Func<int, long, CancellationToken, ValueTask<Action>>? PrepareEnlistmentNoticeAsync = null);
+    Func<int, long, CancellationToken, ValueTask<Action>>? PrepareEnlistmentNoticeAsync = null,
+    Func<long, CancellationToken, ValueTask<(bool InAllianceOrApplying, long? LastDepartureMs)>>? ReadCorporationAllianceEligibilityAsync = null);
 
 /// <summary>The members of a war faction: all of them, those of its militia corporation, and the largest enlisted corporation's members.</summary>
 public sealed record FwFactionMembers(long Total, long Militia, long Top);
@@ -98,6 +99,14 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
             }
             case "JoinFactionAsCorporation":
                 await RequireCorporationDirectorAsync(call, corporationId);
+                if (callbacks.ReadCorporationAllianceEligibilityAsync is { } readEligibility)
+                {
+                    var (inAllianceOrApplying, lastDepartureMs) = await readEligibility(corporationId, cancellation);
+                    if (inAllianceOrApplying)
+                        throw new FacWarMgrUserErrorException("DeniedInAlliance");
+                    if (lastDepartureMs > now - TimeSpan.MillisecondsPerDay)
+                        throw new FacWarMgrUserErrorException("DeniedRecentlyInAlliance");
+                }
                 return await JoinAsync(call, CorporationKind, corporationId, Id(call, 0), now, cancellation);
             case "JoinFactionAsAlliance":
                 await RequireAllianceExecutorDirectorAsync(call, session.GetInt("allianceid") ?? session.GetInt("allianceID") ?? 0);

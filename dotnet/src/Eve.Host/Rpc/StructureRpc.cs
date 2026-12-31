@@ -53,14 +53,36 @@ internal sealed partial class CharacterServicesComposition
         Eve.Events.EventBus events,
         Func<long> now,
         Eve.Scheduler.DurableScheduler scheduler,
-        Func<long, CancellationToken, Task<long?>>? fuelReturnStation = null)
+        Func<long, CancellationToken, Task<long?>>? fuelReturnStation = null,
+        Func<CancellationToken, Task<SdeTypeList?>>? readShipRestrictions = null,
+        Lazy<Task<double[]?>>? zoneMultipliers = null,
+        Func<long, CancellationToken, Task<int?>>? readCapitalSystem = null)
     {
         var travel = new StructureJumpBridgeTravel(database, structures, items, dogma, directory, space, systems,
-            wallets, events, scheduler, fuelReturnStation);
+            wallets, events, scheduler, fuelReturnStation, readShipRestrictions, zoneMultipliers, readCapitalSystem);
         travel.RegisterRecovery();
         return new("structureJumpBridgeMgr", travel.TravelAsync,
             jumpBridgeDestination: directory.GetJbStructureDestinationAsync,
             linkedStructure: directory.GetLinkedStructureAsync);
+    }
+
+    private async Task<SdeTypeList?> ReadAnsiblexShipRestrictionsAsync(CancellationToken token)
+    {
+        // The V24.02 Ansiblex component uses this exclusion list. The V24.01 SDE has no such list.
+        const int restrictionListId = 1000;
+        var rows = await sde.ReadAsync("typeLists", [restrictionListId], token);
+        return rows.SingleOrDefault() is { } list ? SdeTypeList.Of(list.Doc) : null;
+    }
+
+    private readonly Lazy<Task<double[]?>> ansiblexZoneMultipliers = new(() =>
+        ClientStaticData.JumpBridgeZoneMultipliersAsync(Environment.GetEnvironmentVariable(ClientStaticData.DirectoryVariable)));
+
+    private async Task<int?> ReadAnsiblexCapitalSystemAsync(long allianceId, CancellationToken token)
+    {
+        var sovereignSystems = await ReadAllianceSovSnapshotAsync(allianceId, token);
+        var ownership = Eve.Services.Corporations.AllianceRegistryService.CapitalOwnership(sovereignSystems, allianceId);
+        var capital = await corporations.AllianceCapitalSystemAsync(allianceId, ownership?.SoleSystemId, token, ownership);
+        return capital.CurrentSystemId is { } systemId ? checked((int)systemId) : null;
     }
 
     private async Task<long?> AnsiblexFuelReturnStationAsync(long corporationId, CancellationToken token) =>
@@ -102,7 +124,8 @@ internal sealed partial class CharacterServicesComposition
                 ReadAutoMoonMiningCycleOutputAsync),
             CreateStructureJumpBridgeTravelService(source, structureStore, items, dogma,
                 structureDirectoryReadModel, spaceSessions, solarSystems, economyWallets,
-                foundations.Events, now, foundations.Scheduler, AnsiblexFuelReturnStationAsync),
+                foundations.Events, now, foundations.Scheduler, AnsiblexFuelReturnStationAsync,
+                ReadAnsiblexShipRestrictionsAsync, ansiblexZoneMultipliers, ReadAnsiblexCapitalSystemAsync),
             new Eve.Services.Core.StructureRpcService("structureCargoDelivery", structureRpcCallbacks),
             new Eve.Services.Core.StructureRpcService("structureCompressionMgr", structureRpcCallbacks),
             new Eve.Services.Core.StructureRpcService("structureControl", structureRpcCallbacks),

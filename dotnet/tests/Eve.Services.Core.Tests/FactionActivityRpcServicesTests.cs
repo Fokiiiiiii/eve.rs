@@ -194,8 +194,13 @@ public sealed class FactionActivityRpcServicesTests
         Assert.Equal((42L, 99L), (savedActor, savedCorporation));
         Assert.Equal(new long[] { 500002, 500001 }, savedAllowedFactions);
 
-        Assert.Same(PyNone.Instance, await service.CallAsync(Call(service, "CreateMyDirectEnlistment", session, new PyInt(500002))));
-        Assert.Equal(new FwCharacterWarfareState(500002, 0), character);
+        var alreadyEnlisted = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            service.CallAsync(Call(service, "CreateMyDirectEnlistment", session, new PyInt(500002))).AsTask());
+        Assert.Equal("CustomInfo", alreadyEnlisted.Error.UserErrorMessage);
+        Assert.Equal(new FwCharacterWarfareState(null, 0), character);
+        character = new FwCharacterWarfareState(500002, 0);
+        Assert.Same(PyNone.Instance,
+            await service.CallAsync(Call(service, "CreateMyDirectEnlistment", session, new PyInt(500002))));
         Assert.Equal(new PyInt(500002), session.Get("warfactionid"));
 
         Assert.Same(PyNone.Instance, await service.CallAsync(Call(service, "RemoveMyDirectEnlistment", session)));
@@ -207,6 +212,33 @@ public sealed class FactionActivityRpcServicesTests
         Assert.Equal(new PyInt(500002), session.Get("warfactionid"));
         Assert.Equal(new PyLong(fileTime + TimeSpan.TicksPerDay),
             await service.CallAsync(Call(service, "GetMyDirectEnlistmentCooldownTimestamp", session)));
+    }
+
+    [Fact]
+    public async Task Retiring_from_direct_enlistment_twice_keeps_the_original_deadline()
+    {
+        const int faction = 500001;
+        var now = 133000000000000000L;
+        var state = new FwCharacterWarfareState(faction, 0);
+        var writes = 0;
+        var service = new FwCharacterEnlistmentMgrService(new(
+            ReadCharacterStateAsync: (_, _) => ValueTask.FromResult<FwCharacterWarfareState?>(state),
+            SaveCharacterStateAsync: (_, factionId, cooldown, _) =>
+            {
+                writes++;
+                state = new(factionId, cooldown);
+                return ValueTask.FromResult(true);
+            },
+            CurrentFileTime: () => now));
+        var session = new ClientSession { CharacterId = 42 };
+        var retire = Call(service, "RemoveMyDirectEnlistment", session);
+
+        Assert.Same(PyNone.Instance, await service.CallAsync(retire));
+        var deadline = now + TimeSpan.TicksPerDay;
+        now += TimeSpan.TicksPerHour;
+        Assert.Same(PyNone.Instance, await service.CallAsync(retire));
+        Assert.Equal(new FwCharacterWarfareState(null, deadline), state);
+        Assert.Equal(1, writes);
     }
 
     [Theory]

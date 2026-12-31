@@ -43,11 +43,12 @@ public partial class HostServerTests
         const long corporationFactionId = 500002;
         const long now = 133000000000000000L;
         FwCharacterWarfareState state = new(factionId, 0);
+        long? organizationFaction = corporationFactionId;
         IReadOnlyList<long> allowedFactions = [factionId];
         var saves = 0;
         var service = new FwCharacterEnlistmentMgrService(new FwCharacterEnlistmentRpcCallbacks(
             ReadCharacterStateAsync: (id, _) => ValueTask.FromResult<FwCharacterWarfareState?>(id == characterId ? state : null),
-            ReadCorporationFactionIdAsync: (id, _) => ValueTask.FromResult<long?>(id == corporationId ? corporationFactionId : null),
+            ReadCorporationFactionIdAsync: (id, _) => ValueTask.FromResult(id == corporationId ? organizationFaction : null),
             ReadAllowedFactionsAsync: (id, _) => ValueTask.FromResult<IReadOnlyList<long>>(id == corporationId ? allowedFactions : []),
             SetAllowedFactionsAsync: (actor, corporation, factions, _) =>
             {
@@ -117,6 +118,7 @@ public partial class HostServerTests
         Assert.Equal(
             new PyList([new PyInt(corporationFactionId), PyNone.Instance, new PyInt(corporationFactionId)]),
             await Call(6, "GetMyEnlistment"));
+        organizationFaction = null;
         await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
             Packets.CallWithKwargs(open, 7, "fwCharacterEnlistmentMgr", "CreateMyDirectEnlistment",
                 new PyTuple([new PyInt(factionId)]), kwargs))));

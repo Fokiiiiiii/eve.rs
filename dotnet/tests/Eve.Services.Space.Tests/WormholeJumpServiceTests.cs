@@ -19,6 +19,14 @@ public sealed class WormholeJumpServiceTests
 
     private static WormholeType Type(int typeId, double maxStableMassKg, double maxJumpMassKg) => new(typeId, 7, 60, maxStableMassKg, 0, maxJumpMassKg, 302);
 
+    private static void AssertWormholeNotice(MachoWrappedException error, string text)
+    {
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(error.Error.Payload).Header);
+        var args = Assert.IsType<PyTuple>(header.Items[1]);
+        Assert.Equal(new PyStr(text), Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries).Value);
+    }
+
     private sealed class PacketSink : Eve.Services.IPacketSink
     {
         public List<PyValue> Packets { get; } = [];
@@ -481,20 +489,24 @@ public sealed class WormholeJumpServiceTests
         Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.Jump);
     }
 
-    [PgFact]
-    public async Task An_unavailable_destination_refuses_the_rpc_without_debit_or_polarization()
+    [PgTheory]
+    [InlineData("DESTINATION_UNAVAILABLE", "The wormhole's destination is unavailable. Please try again.")]
+    [InlineData("IN_WARP", "The wormhole jump could not be completed. Please try again.")]
+    [InlineData("TOO_FAR_FROM_STARGATE", "You are too far from the wormhole. Move to within 5,000 m to jump.")]
+    public async Task A_simulation_refusal_does_not_debit_mass_or_polarize_the_pilot(string reason, string notice)
     {
         await using var rig = await Rig.CreateAsync();
         await using var world = await JWorld.CreateAsync(rig, Type(1001, 1e9, 1e8));
         var (session, character, oid) = await PilotInJSpaceAsync(rig);
         var end = Assert.Single(await world.World.EndsInSystemAsync(JSystem));
-        rig.Sim.JumpAnswer = new CommandReply(false, 0, "DESTINATION_UNAVAILABLE");
+        rig.Sim.JumpAnswer = new CommandReply(false, 0, reason);
         await using var connection = await rig.Source.OpenConnectionAsync();
         var before = await world.World.Store.GetAsync(connection, null, end.BodyId / 2, forUpdate: false);
         Assert.NotNull(before);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => rig.Space.WormholeJumpAsync(session, end.BodyId, oid, CancellationToken.None));
+        AssertWormholeNotice(await Assert.ThrowsAsync<MachoWrappedException>(
+            () => rig.Space.WormholeJumpAsync(session, end.BodyId, oid, CancellationToken.None)),
+            notice);
 
         Assert.Equal(JSystem, session.GetInt("solarsystemid"));
         Assert.Null(await rig.Space.PolarizationOfAsync(end.BodyId, character.CharacterId));
@@ -543,7 +555,7 @@ public sealed class WormholeJumpServiceTests
     }
 
     [PgFact]
-    public async Task An_expired_connection_is_collapsed_and_the_registered_rpc_sends_the_client_cancel_notification()
+    public async Task An_expired_connection_is_collapsed_and_the_registered_rpc_refuses_before_starting_the_jump()
     {
         await using var rig = await Rig.CreateAsync();
         await using var world = await JWorld.CreateAsync(rig, Type(1001, 1e9, 1e8));
@@ -558,22 +570,20 @@ public sealed class WormholeJumpServiceTests
             jump: async (call, endId, cancellationToken) =>
                 await rig.Space.WormholeJumpAsync(call.Session, endId, call.BoundObjectId, cancellationToken));
 
-        var result = await service.CallAsync(new ServiceCall
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(new ServiceCall
         {
             Method = "WormholeJump",
             Args = [new PyLong(end.BodyId)],
             Session = session,
             BoundObjectId = oid,
             Cancellation = CancellationToken.None,
-        });
+        }).AsTask());
 
-        Assert.IsType<PyNone>(result);
+        AssertWormholeNotice(refusal, "This wormhole has collapsed and can no longer be used.");
         Assert.DoesNotContain(rig.Sim.Heard.Skip(before).OfType<SimCommand>(), command => command.Code == SimCommands.Jump);
         Assert.Empty(await world.World.EndsInSystemAsync(JSystem));
         Assert.Equal(2, rig.Sim.Heard.Skip(before).OfType<SimRemoveWormhole>().Count());
-        var notification = Assert.IsType<PyObject>(Assert.Single(packets.Packets));
-        var notificationPacket = Assert.IsType<PyTuple>(notification.Args);
-        Assert.Equal("OnWormholeJumpCancel", MachoAddress.Decode(notificationPacket.Items[2]).BroadcastId);
+        Assert.Empty(packets.Packets);
     }
 
     [PgFact]
@@ -603,11 +613,11 @@ public sealed class WormholeJumpServiceTests
 
         releaseSimulation.TrySetResult();
         await firstJump;
-        Assert.IsType<PyNone>(await secondJump);
+        AssertWormholeNotice(await Assert.ThrowsAsync<MachoWrappedException>(() => secondJump),
+            "This wormhole has collapsed and can no longer be used.");
         Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.Jump);
         Assert.Empty(await world.World.EndsInSystemAsync(JSystem));
-        var notification = Assert.IsType<PyObject>(Assert.Single(secondPackets.Packets));
-        Assert.Equal("OnWormholeJumpCancel", MachoAddress.Decode(Assert.IsType<PyTuple>(notification.Args).Items[2]).BroadcastId);
+        Assert.Empty(secondPackets.Packets);
     }
 
     [PgFact]
@@ -657,10 +667,10 @@ public sealed class WormholeJumpServiceTests
 
         releaseFirst.TrySetResult();
         var firstResult = await firstJump;
-        var secondResult = await secondJump;
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => secondJump);
         Assert.False(secondWasAcceptedBySimulationBeforeRelease);
         Assert.IsType<PyTuple>(firstResult);
-        Assert.IsType<PyNone>(secondResult);
+        AssertWormholeNotice(refusal, "This wormhole has collapsed and can no longer be used.");
         Assert.Equal(1, rig.Sim.Heard.OfType<SimCommand>().Count(command => command.Code == SimCommands.Jump));
     }
 

@@ -167,12 +167,13 @@ public partial class HostServerTests
         public static async Task<JumpBridgeFixture> CreateAsync(
             long fuelQuantity = 1_000_000,
             decimal rate = 0.025m,
-            decimal characterBalance = 100_000m)
+            decimal characterBalance = 100_000m,
+            int? shipTypeId = null)
         {
             var simulationContract = DispatchProxy.Create<ISimulation, JumpBridgeSimulation>();
             var simulation = (JumpBridgeSimulation)(object)simulationContract;
             var rig = await AbyssalHostFlowTests.Rig.Create(simulationContract);
-            var run = await rig.CreateRun(enter: false);
+            var run = await rig.CreateRun(enter: false, shipTypeId: shipTypeId);
             var character = await rig.Characters.GetAsync(run.Data.CreatorCharacterId) ?? throw new InvalidOperationException("test character was not created");
             var shipId = character.ShipId ?? throw new InvalidOperationException("test ship was not created");
             var ship = await rig.Items.GetAsync(shipId) ?? throw new InvalidOperationException("test ship item was not created");
@@ -305,11 +306,14 @@ public partial class HostServerTests
             }
         }
 
-        public StructureTravelRpcService CreateProductionService() =>
+        public StructureTravelRpcService CreateProductionService(Eve.Sde.SdeTypeList? restrictions = null, double[]? zones = null,
+            int? capital = null) =>
             CharacterServicesComposition.CreateStructureJumpBridgeTravelService(
                 Rig.Source, Structures, Rig.Items, _dogma, Directory,
                 Rig.Space, _systems, Wallets, Rig.Foundations.Events, () => Rig.Now,
-                Rig.Foundations.Scheduler);
+                Rig.Foundations.Scheduler, readShipRestrictions: _ => Task.FromResult(restrictions),
+                zoneMultipliers: zones is null ? null : new(() => Task.FromResult<double[]?>(zones)),
+                readCapitalSystem: (_, _) => Task.FromResult(capital));
 
         public Eve.Scheduler.DurableScheduler RecoveryScheduler()
         {
@@ -447,6 +451,29 @@ public partial class HostServerTests
             Assert.Equal(PyBool.True, constructor.Items[0]);
             Assert.Equal(capacity, Assert.IsType<PyReal>(constructor.Items[1]).Value);
         }
+    }
+
+    [PgFact]
+    public async Task Ansiblex_refuses_a_carrier_named_by_the_restriction_list_before_reserving_fuel()
+    {
+        // V24.02 SDE typeLists row 1000 includes carrier group 547 and excludes Rorqual type 28352.
+        using var row = System.Text.Json.JsonDocument.Parse(
+            """{"includedGroupIDs":[30,485,883,659,547,1538,4594,5120],"excludedTypeIDs":[28352]}""");
+        var restrictions = Eve.Sde.SdeTypeList.Of(row.RootElement);
+        await using var fixture = await JumpBridgeFixture.CreateAsync(shipTypeId: 23_757);
+        Start(configure: registry => registry.Register(fixture.CreateProductionService(restrictions)),
+            sessionOpened: fixture.OpenSession);
+        var (front, open) = await OpenFrontAsync();
+
+        await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
+            open, 1, "structureJumpBridgeMgr", "CmdJumpThroughStructureStargate",
+            Py.Tuple(new PyLong(JumpBridgeSource)), TransportKwargs()))));
+
+        var refusal = Assert.IsType<Send>(await front.ReceiveAsync());
+        AssertWrappedError(refusal, "eveexceptions.UserError", "JumpBridgeRestrictedShip");
+        Assert.Contains("Archon", System.Text.Encoding.ASCII.GetString(refusal.Payload.Span));
+        Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
+        Assert.DoesNotContain(fixture.Simulation.Commands, command => command.Command == SimCommands.StructureJump);
     }
 
     [PgFact]
@@ -719,6 +746,66 @@ public partial class HostServerTests
             JumpBridgeSource, fixture.DestinationSystemId, JumpBridgeDestination));
         await fixture.Rig.Space.QuiesceAsync();
         Assert.Equal(fixture.OriginSystemId, (await fixture.Rig.Characters.GetAsync(fixture.CharacterId))!.SolarSystemId);
+    }
+
+    [PgFact]
+    public Task Ansiblex_without_a_capital_pays_the_last_zone_and_refunds_after_restart() =>
+        AssertAnsiblexCapacitorAsync(hasCapital: false, requiredGJ: 82_500);
+
+    [PgFact]
+    public Task Ansiblex_jumping_within_five_light_years_of_the_capital_pays_the_first_zone() =>
+        AssertAnsiblexCapacitorAsync(hasCapital: true, requiredGJ: 16_500);
+
+    private async Task AssertAnsiblexCapacitorAsync(bool hasCapital, int requiredGJ)
+    {
+        await using var fixture = await JumpBridgeFixture.CreateAsync(shipTypeId: 24_692);
+        // The Drake spends 16,500 GJ times the zone multiplier (SDE attribute 6364).
+        const double capacityGJ = 1_250_000;
+        var service = fixture.CreateProductionService(zones: [1, 2, 3, 4, 5], capital: hasCapital ? fixture.OriginSystemId : null);
+        var session = new ClientSession { SessionId = 1 };
+        fixture.OpenSession(session);
+        var call = new ServiceCall
+        {
+            Method = "CmdJumpThroughStructureStargate",
+            Args = [new PyLong(JumpBridgeSource)],
+            Session = session,
+        };
+
+        await SetChargeAsync(5_000);
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
+        Assert.Equal("JumpBridgeCapacitorLow", refusal.Error.UserErrorMessage);
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(refusal.Error.Payload).Header);
+        var arguments = Assert.IsType<PyTuple>(header.Items[1]);
+        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyStr("requiredCapacitor"), new PyInt(requiredGJ)),
+            Assert.Single(Assert.IsType<PyDict>(arguments.Items[1]).Entries));
+        Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
+        Assert.DoesNotContain(fixture.Simulation.Commands, command => command.Command == SimCommands.StructureJump);
+
+        await SetChargeAsync(capacityGJ);
+        Assert.IsType<PyTuple>(await service.CallAsync(call));
+        Assert.Equal(capacityGJ - requiredGJ, await ChargeAsync());
+        Assert.True(await fixture.FuelAfterAsync() < fixture.FuelQuantity);
+        Assert.Equal(100_000m, await fixture.CharacterBalanceAsync());
+        await fixture.Rig.Foundations.Scheduler.StopAsync();
+
+        fixture.Rig.Now += SpaceJumpDrive.SpoolGraceMs + 1;
+        await using var restarted = fixture.RecoveryScheduler();
+        Assert.Equal(1, await restarted.RunDueAsync(maxJobs: 1));
+        Assert.Equal(0, await restarted.RunDueAsync(maxJobs: 1));
+        Assert.Equal(capacityGJ, await ChargeAsync());
+        Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
+
+        async Task SetChargeAsync(double charge)
+        {
+            await using var connection = await fixture.Rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await fixture.Structures.SaveJumpBridgeCapacitorAsync(connection, transaction, JumpBridgeSource, charge, fixture.Rig.Now,
+                CancellationToken.None);
+            await transaction.CommitAsync();
+        }
+
+        async Task<double> ChargeAsync() => StoredJson.Number(
+            (await fixture.Structures.GetAsync(JumpBridgeSource))!.Doc["jumpBridgeCapacitor"]!["chargeGJ"]);
     }
 
     [PgFact]

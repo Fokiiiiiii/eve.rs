@@ -72,6 +72,8 @@ public sealed class FwCharacterAffiliationWriterTests
         var removed = (await restarted.Characters.GetAsync(minmatarPilot))!;
         Assert.Null(removed.DirectFactionId);
         Assert.Equal(cooldown, removed.DirectEnlistmentCooldownFileTime);
+        Assert.False(await restarted.Writer.SaveAsync(minmatarPilot, null, cooldown + TimeSpan.TicksPerHour, CancellationToken.None));
+        Assert.Equal(cooldown, (await restarted.Characters.GetAsync(minmatarPilot))!.DirectEnlistmentCooldownFileTime);
         Assert.Null(await restarted.Writer.ReadDirectEnlistmentDateAsync(minmatarPilot, Minmatar, CancellationToken.None));
         Assert.Equal(Amarr, (await restarted.Relations.AffiliationOfAsync(minmatarPilot)).Faction);
         Assert.False(await new RelationWars(restarted.Relations).AreAtWarAsync(amarrPilot, minmatarPilot, 1_700_000_000_000));

@@ -19,6 +19,7 @@ public sealed class FacWarMgrRpcTests
         public double Standing { get; set; } = 0.5;
         public FwCharacterWarfareState? State { get; set; } = new(null, 0);
         public bool CorporationDirector { get; set; } = true;
+        public long? LastAllianceDepartureMs { get; set; }
         public bool AllianceExecutorDirector { get; set; } = true;
 
         public static async Task<Fixture> CreateAsync()
@@ -35,7 +36,8 @@ public sealed class FacWarMgrRpcTests
                 ReadStandingAsync: (_, _, _) => ValueTask.FromResult(fixture.Standing),
                 NowMs: () => fixture.Rig.Now,
                 CanActAsCorporationDirectorAsync: (_, _, _) => ValueTask.FromResult(fixture.CorporationDirector),
-                CanActAsAllianceExecutorDirectorAsync: (_, _, _) => ValueTask.FromResult(fixture.AllianceExecutorDirector));
+                CanActAsAllianceExecutorDirectorAsync: (_, _, _) => ValueTask.FromResult(fixture.AllianceExecutorDirector),
+                ReadCorporationAllianceEligibilityAsync: (_, _) => ValueTask.FromResult((false, fixture.LastAllianceDepartureMs)));
             fixture.Service = new FacWarMgrService(fixture.Rig.Service, callbacks);
             return fixture;
         }
@@ -76,6 +78,32 @@ public sealed class FacWarMgrRpcTests
                 ("characterID", new PyInt(Character)), ("factionID", new PyInt(Amarr)),
                 ("warFactionID", new PyInt(Amarr)), ("currentRank", new PyInt(4))),
             await service.CallAsync(Call("GetMyCharacterRankInfo", Pilot(factionId: 0))));
+    }
+
+    [Theory]
+    [InlineData(true, 0, "DeniedInAlliance")]
+    [InlineData(false, 86_399_999, "DeniedRecentlyInAlliance")]
+    public async Task Corporation_enlistment_checks_persisted_alliance_eligibility(
+        bool inAllianceOrApplying, long elapsedSinceDepartureMs, string errorKey)
+    {
+        const long now = 1_900_000_000_000;
+        var service = new FacWarMgrService(null!, new FacWarMgrCallbacks(
+            ReadCharacterAsync: (_, _) => throw new NotSupportedException(),
+            SaveCharacterAsync: (_, _, _, _) => throw new NotSupportedException(),
+            ReadStandingAsync: (_, _, _) => throw new NotSupportedException(),
+            NowMs: () => now,
+            CanActAsCorporationDirectorAsync: (_, _, _) => ValueTask.FromResult(true),
+            ReadCorporationAllianceEligibilityAsync: (corporationId, _) =>
+            {
+                Assert.Equal(Corporation, corporationId);
+                return ValueTask.FromResult<(bool InAllianceOrApplying, long? LastDepartureMs)>(
+                    (inAllianceOrApplying, inAllianceOrApplying ? null : now - elapsedSinceDepartureMs));
+            }));
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            service.CallAsync(Call("JoinFactionAsCorporation", Pilot(), new PyInt(Amarr))).AsTask());
+
+        Assert.Equal(errorKey, error.Error.UserErrorMessage);
     }
 
     [PgFact]
@@ -129,6 +157,12 @@ public sealed class FacWarMgrRpcTests
         Assert.Equal(
             Py.KeyVal(("status", PyNone.Instance), ("factionID", PyNone.Instance), ("startDate", PyNone.Instance)),
             await service.CallAsync(Call("GetCorpFactionalWarStatus", director)));
+        fixture.LastAllianceDepartureMs = rig.Now - 86_400_000 + 1;
+        var cooldown = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            service.CallAsync(Call("JoinFactionAsCorporation", director, new PyInt(Amarr))).AsTask());
+        Assert.Equal("DeniedRecentlyInAlliance", cooldown.Error.UserErrorMessage);
+        Assert.Null(await rig.Service.StatusAsync(FwStore.CorporationKind, Corporation, rig.Now));
+        rig.Now++;
         Assert.Same(PyNone.Instance, await service.CallAsync(Call("JoinFactionAsCorporation", director, new PyInt(Amarr))));
         Assert.Equal(
             Py.KeyVal(("status", new PyInt(FwService.JoiningStatus)), ("factionID", new PyInt(Amarr)), ("startDate", new PyLong(FileTimeOf(rig.Now)))),

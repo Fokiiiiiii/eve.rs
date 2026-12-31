@@ -246,6 +246,7 @@ pub enum Command {
         field_id: i64,
         destination_system: i32,
         range_meters: f64,
+        capacitor: f64,
         passenger_count: u8,
         passengers: [i64; MAX_CONDUIT_PASSENGERS],
     },
@@ -521,6 +522,12 @@ pub enum Out {
         session: SessionId,
         detail: crate::link::ActivationRefusal,
     },
+    JumpCapacitorRefused {
+        session: SessionId,
+        command: u8,
+        need: f64,
+        got: f64,
+    },
     /// The answer to a targeting order: whether a lock is going, and the ships and bodies locked (or, to `GetTargeters`, the ships that lock this one).
     Targets {
         session: SessionId,
@@ -755,6 +762,7 @@ impl Out {
             | Out::ShipForceFieldHarmonic { session, .. }
             | Out::Refused { session, .. }
             | Out::ActivationRefused { session, .. }
+            | Out::JumpCapacitorRefused { session, .. }
             | Out::Targets { session, .. }
             | Out::ChargeSpent { session, .. }
             | Out::ChargeAdjusted { session, .. }

@@ -555,6 +555,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 {
                     Reactivation = refused.Reactivation,
                     CloakBlockingModuleType = refused.CloakBlockingModuleType,
+                    JumpCapacitor = refused.JumpCapacitor,
                 });
                 break;
             case SimAccepted { Command: SimCommands.DepartNpcIfNotTackled }:

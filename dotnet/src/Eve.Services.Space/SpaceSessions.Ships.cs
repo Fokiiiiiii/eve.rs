@@ -301,6 +301,17 @@ public sealed partial class SpaceSessions
         {
             return await EjectPhysicalShipAsync(session, shipId, false, token, storage);
         }
+        catch (MaintenanceBayStorageException denied)
+        {
+            // StoreVessel uses CustomNotify for these refusals (EveJS shipService._throwMaintenanceBayUserError).
+            throw denied.Refusal switch
+            {
+                MaintenanceBayStorageRefusal.DisallowedCargo =>
+                    MachoErrors.Notice("That ship contains cargo which is not permitted in a ship maintenance bay."),
+                MaintenanceBayStorageRefusal.Full => MachoErrors.Notice("There is not enough room in the ship maintenance bay."),
+                _ => throw new ArgumentOutOfRangeException(nameof(denied)),
+            };
+        }
         catch (MachoWrappedException denied) when (denied.Error.UserErrorMessage == "CustomNotify" &&
             denied.Error.Payload is PyObjectEx { Header: PyTuple { Items.Count: > 1 } header } &&
             header.Items[1] is PyTuple { Items.Count: > 1 } args &&

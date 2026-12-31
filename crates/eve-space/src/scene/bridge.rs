@@ -131,6 +131,7 @@ impl Scene {
         session: SessionId,
         field_id: i64,
         destination_system: i32,
+        capacitor_fraction: f64,
         passengers: &[i64],
         now: i64,
     ) -> Vec<Out> {
@@ -138,6 +139,7 @@ impl Scene {
             field_id,
             destination_system,
             range_meters: CONDUIT_RANGE_METERS,
+            capacitor: capacitor_fraction,
             passenger_count: passengers.len() as u8,
             passengers: conduit_passengers(passengers),
         }
@@ -185,13 +187,28 @@ impl Scene {
             }
             ships.push(passenger);
         }
-        // Validate the full roster before assigning the shared departure. An overlapping conduit
-        // will see the pending jump on any of these pilots during its own validation.
+        // Only the anchor pays, after the entire roster has passed validation.
+        let mut out = Vec::new();
+        if capacitor_fraction > 0.0 {
+            let anchor = self.pilots.get_mut(&session).expect("checked above");
+            let Some(capacitor) = anchor.modules.capacitor.as_mut() else { return refused("NO_CAPACITOR") };
+            let need = capacitor_fraction * capacitor.capacity();
+            let got = capacitor.charge_at(now);
+            if got < need {
+                return vec![Out::JumpCapacitorRefused { session, command: code, need, got }];
+            }
+            let (before, after) = capacitor.draw(now, need);
+            out.push(Self::charge_told(
+                session, anchor.ship.spec.character_id, anchor.ship.spec.ship_id, now, after, before,
+            ));
+        }
+
+        // An overlapping conduit will see the pending jump on any of these pilots.
         let stamp = self.next_stamp(now);
-        ships
-            .into_iter()
-            .flat_map(|pilot| self.leave_for_field(pilot, field_id, destination_system, code, stamp, now))
-            .collect()
+        out.extend(
+            ships.into_iter().flat_map(|pilot| self.leave_for_field(pilot, field_id, destination_system, code, stamp, now)),
+        );
+        out
     }
 
     /// The bridge of the ship `bridge_ship_id` to the field `field_id` in `destination_system`, open now: where it is and its range.

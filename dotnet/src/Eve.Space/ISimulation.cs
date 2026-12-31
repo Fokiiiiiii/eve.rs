@@ -14,6 +14,7 @@ public sealed record CommandReply(bool Accepted, long At, string? Reason, double
 
     public (long ElapsedMs, long RemainingMs)? Reactivation { get; init; }
     public int? CloakBlockingModuleType { get; init; }
+    public (double Need, double Got)? JumpCapacitor { get; init; }
 
     /// <summary>What the ship has taken (the answer to <see cref="SimCommands.GetCondition"/>).</summary>
     public SimCondition? Condition { get; init; }

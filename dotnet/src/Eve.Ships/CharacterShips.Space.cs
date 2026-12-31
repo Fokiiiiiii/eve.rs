@@ -12,6 +12,17 @@ using Eve.Dogma;
 public sealed record MaintenanceBayStorage(long DestinationId, int TypeId, bool IsShipBay,
     Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task<bool>> Authorize);
 
+public enum MaintenanceBayStorageRefusal
+{
+    DisallowedCargo,
+    Full,
+}
+
+public sealed class MaintenanceBayStorageException(MaintenanceBayStorageRefusal refusal) : Exception(refusal.ToString())
+{
+    public MaintenanceBayStorageRefusal Refusal { get; } = refusal;
+}
+
 public sealed record ShipEjection(
     Item Ship,
     Item? Capsule,
@@ -770,7 +781,7 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         foreach (var typeId in carriedTypes)
         {
             if (!await statics.TypeListNamesAsync(11, typeId, token))
-                return false;
+                throw new MaintenanceBayStorageException(MaintenanceBayStorageRefusal.DisallowedCargo);
         }
 
         var attribute = statics.AttributeId(storage.IsShipBay ? "shipMaintenanceBayCapacity" : "capacity");
@@ -787,7 +798,7 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
                 used += ItemVolumeOf(type) * (item.Singleton ? 1 : Math.Max(1, item.Quantity));
             }
             if (used + ItemVolumeOf(shipType) > capacity + 0.0001)
-                return false;
+                throw new MaintenanceBayStorageException(MaintenanceBayStorageRefusal.Full);
         }
 
         await items.MoveAsync(connection, transaction, ship.Id, destination.Id,

@@ -217,7 +217,10 @@ public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCall
                 if (characterId <= 0 || !FwFactions.IsWarfareFaction(factionId))
                     return PyNone.Instance;
                 var state = await ReadCharacterStateAsync(characterId, call.Cancellation);
-                if (state?.DirectFactionId is > 0)
+                if (state?.DirectFactionId == factionId)
+                    return PyNone.Instance;
+                if (state?.DirectFactionId is > 0 ||
+                    await ReadCorporationFactionIdAsync(CorporationId(call.Session), call.Cancellation) is > 0)
                     throw MachoErrors.ThrowUserError("CustomInfo", ("info", Py.Tuple(new PyInt(101), new PyStr("UI/FactionWarfare/AlreadyInMilitia"))));
                 var now = callbacks?.CurrentFileTime?.Invoke() ?? DateTimeOffset.UtcNow.ToFileTime();
                 if (state is not null && state.DirectEnlistmentCooldownFileTime > now)
@@ -243,7 +246,7 @@ public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCall
             case "RemoveMyDirectEnlistment":
             {
                 var characterId = CharacterId(call.Session).GetValueOrDefault();
-                if (characterId <= 0)
+                if (await ReadCharacterStateAsync(characterId, call.Cancellation) is not { DirectFactionId: > 0 })
                     return PyNone.Instance;
                 var corporationFactionId = await ReadCorporationFactionIdAsync(CorporationId(call.Session), call.Cancellation);
                 var cooldown = checked((callbacks?.CurrentFileTime?.Invoke() ?? DateTimeOffset.UtcNow.ToFileTime()) + TimeSpan.TicksPerDay);

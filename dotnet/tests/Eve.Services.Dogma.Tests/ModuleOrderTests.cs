@@ -10,6 +10,15 @@ public class ModuleOrderTests
     private const long Module = 9988400002220, Target = 9988400002215;
 
     [Fact]
+    public void Activating_a_warp_blocked_module_uses_the_client_dialog()
+    {
+        var (name, values) = UserError(ModuleRefusals.Of(ModuleResult.Refusal("MODULE_WARP_BLOCKED"), starting: true));
+
+        Assert.Equal("DeniedActivateInWarp", name);
+        Assert.Empty(values);
+    }
+
+    [Fact]
     public async Task Battery_lifecycle_effects_bypass_firing_dispatch()
     {
         var session = new ClientSession { CharacterId = 20 };

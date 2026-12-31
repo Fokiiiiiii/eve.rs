@@ -79,12 +79,13 @@ public sealed class SpaceConduits(
         var fuelType = flown.World.Get(shipId, JumpDriveRules.FuelTypeAttribute);
         var fuelPerLightYear = flown.World.Get(shipId, JumpDriveRules.ConduitFuelAttribute);
         var limit = (int)flown.World.Get(shipId, JumpDriveRules.ConduitPassengerCountAttribute);
+        var hullCapacitorShare = flown.World.Get(shipId, JumpDriveRules.CapacitorNeedAttribute);
         if (systems.Get(origin) is { } here && JumpDriveRules.IsWormholeRegion(here.RegionId))
             throw MachoErrors.Notice("Jump drives cannot be used in wormhole space.");
         if (HasActiveIndustrialCore(flown))
             throw MachoErrors.Notice("Your ship cannot perform a conduit jump while an Industrial Core is active.");
         if (flown.World.Get(shipId, JumpDriveRules.CanJumpAttribute) <= 0
-            || baseRange <= 0 || fuelType <= 0 || fuelPerLightYear <= 0 || limit <= 0)
+            || baseRange <= 0 || fuelType <= 0 || fuelPerLightYear <= 0 || limit <= 0 || hullCapacitorShare <= 0)
             throw MachoErrors.Notice("Your ship is not capable of performing a conduit jump.");
 
         var passengerAttribute = (int)hull.Attributes.GetValueOrDefault(JumpDriveRules.ConduitPassengerRequirementAttribute);
@@ -121,6 +122,11 @@ public sealed class SpaceConduits(
         var quantity = JumpDriveRules.FuelQuantity(lightYears, fuelPerLightYear);
         if (await ships.FuelHeldAsync(character, shipId, (int)fuelType, cancellationToken) < quantity)
             throw MachoErrors.Notice("Your ship does not have enough jump fuel.");
+
+        var capacitorShare = JumpDriveRules.CapacitorNeed(
+            hullCapacitorShare,
+            await skills.LevelAsync(source, JumpDriveRules.OperationSkill, character, cancellationToken),
+            await statics.PerLevelAsync(JumpDriveRules.OperationSkill, JumpDriveRules.CapacitorNeedPerLevelAttribute, cancellationToken));
 
         var passengers = new List<(long Character, long Ship, ClientSession Session, double Multiplier)>();
         var members = await fleets.MembersAsync(fleet.Value, cancellationToken);
@@ -176,7 +182,7 @@ public sealed class SpaceConduits(
             if (structureTypeId is not null)
                 await space.RestoreJumpDestinationAsync(destinationSystem, cancellationToken);
             (answer, states) = await space.SettleConduitJumpAsync(session, character, shipId, fieldId, origin, destinationSystem,
-                boundObjectId, fatigue, (int)fuelType, quantity, participants, AfterJump, cancellationToken);
+                boundObjectId, fatigue, (int)fuelType, quantity, capacitorShare, participants, AfterJump, cancellationToken);
         }
         catch (Exception error) when (error is not MachoWrappedException and not OperationCanceledException)
         {

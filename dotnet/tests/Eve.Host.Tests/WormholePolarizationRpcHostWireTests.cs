@@ -51,30 +51,15 @@ public partial class HostServerTests
             new PyTuple([new PyLong(654)]),
             new PyDict([new KeyValuePair<PyValue, PyValue>(new PyStr("machoVersion"), new PyInt(1))])))));
 
-        if (!warpLandingPending)
-        {
-            var error = Assert.IsType<Send>(await front.ReceiveAsync());
-            Assert.Equal(MachoMessage.ErrorResponse, Assert.IsType<MachoPacket>(
-                MachoPacket.Decode(MarshalCodec.Decode(error.Payload))).Type);
-            return;
-        }
-
-        var packets = new[]
-        {
-            Assert.IsType<Send>(await front.ReceiveAsync()),
-            Assert.IsType<Send>(await front.ReceiveAsync()),
-        }.Select(send => (Send: send, Packet: Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(send.Payload))))).ToArray();
-        var response = Assert.Single(packets, item => item.Packet.Type == MachoMessage.CallRsp).Send;
-        var notification = Assert.Single(packets, item => item.Packet.Type == MachoMessage.Notification).Packet;
-        Assert.Equal(PyNone.Instance, Result(MarshalCodec.Decode(response.Payload)));
-        Assert.Equal("OnWormholeJumpCancel", notification.Dest.BroadcastId);
-        Assert.Equal("clientID", notification.Dest.IdType);
+        var error = Assert.IsType<Send>(await front.ReceiveAsync());
+        AssertWrappedError(error, "eveexceptions.UserError", "CustomNotify");
     }
 
     [Fact]
-    public async Task Wormhole_jump_cancel_notification_and_none_result_cross_the_registered_host_route()
+    public async Task Wormhole_jump_refusal_is_an_error_response_over_the_registered_host_route()
     {
-        var service = new WormholeMgrService(spaceSessions: null, isPilotWarpLandingPending: _ => true);
+        var service = new WormholeMgrService(spaceSessions: null, jump: (_, _, _) =>
+            throw MachoErrors.Notice("The wormhole jump could not be completed. Please try again."));
         Start(
             configure: registry => registry.Register(service),
             sessionOpened: session => session.CharacterId = 9001);
@@ -91,17 +76,8 @@ public partial class HostServerTests
             new PyTuple([new PyLong(654)]),
             new PyDict([new KeyValuePair<PyValue, PyValue>(new PyStr("machoVersion"), new PyInt(1))])))));
 
-        var packets = new[]
-        {
-            Assert.IsType<Send>(await front.ReceiveAsync()),
-            Assert.IsType<Send>(await front.ReceiveAsync()),
-        }.Select(send => (Send: send, Packet: Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(send.Payload))))).ToArray();
-        var response = Assert.Single(packets, item => item.Packet.Type == MachoMessage.CallRsp).Send;
-        var notification = Assert.Single(packets, item => item.Packet.Type == MachoMessage.Notification).Packet;
-
-        Assert.Equal(PyNone.Instance, Result(MarshalCodec.Decode(response.Payload)));
-        Assert.Equal("OnWormholeJumpCancel", notification.Dest.BroadcastId);
-        Assert.Equal("clientID", notification.Dest.IdType);
+        var error = Assert.IsType<Send>(await front.ReceiveAsync());
+        AssertWrappedError(error, "eveexceptions.UserError", "CustomNotify");
     }
 
     [Fact]

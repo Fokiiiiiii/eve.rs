@@ -4306,10 +4306,11 @@ fn a_cyno_jump_is_refused_when_the_capacitor_cannot_pay_and_takes_nothing() {
     scene.pilots.get_mut(&SESSION).unwrap().modules.capacitor =
         Some(crate::modules::Capacitor::filled(capacity, 55.25, 0.9, NOON));
     let refused = scene.command(SESSION, cyno_jump(CYNO_FIELD, destination, 300_000.0), NOON);
-    assert!(
-        matches!(refused.as_slice(), [Out::Refused { command: 26, reason: "NOT_ENOUGH_CAPACITOR", .. }]),
-        "{refused:?}"
-    );
+    let [Out::JumpCapacitorRefused { need, got, .. }] = refused.as_slice() else {
+        panic!("{refused:?}");
+    };
+    assert!((*need - capacity * JUMP_CAPACITOR).abs() < 1e-6);
+    assert!((*got - capacity * 0.9).abs() < 1e-6);
     assert!(scene.due_jumps(NOON + seconds(400)).0.is_empty(), "a refused jump leaves nothing pending");
     let left = scene.pilots[&SESSION].modules.capacitor.as_ref().unwrap().charge_at(NOON);
     assert!((left - capacity * 0.9).abs() < 1e-6, "the charge is untouched: {left}");
@@ -4552,8 +4553,37 @@ fn conduit_jump(field_id: i64, destination_system: i32, passengers: &[i64]) -> C
         field_id,
         destination_system,
         range_meters: 10_000.0,
+        capacitor: 0.0,
         passenger_count: passengers.len() as u8,
         passengers: ships,
+    }
+}
+
+#[test]
+fn a_conduit_jump_checks_and_spends_only_the_anchors_capacitor() {
+    let mut scene = scene_by_a_gate();
+    let passenger = add_other_ship(&mut scene);
+    let destination = other_scene().solar_system_id();
+    let mut order = conduit_jump(CYNO_FIELD, destination, &[spec().ship_id + 1]);
+    let Command::ConduitJump { capacitor, .. } = &mut order else { unreachable!() };
+    *capacitor = 0.5;
+    scene.pilots.get_mut(&SESSION).unwrap().modules.capacitor =
+        Some(crate::modules::Capacitor::filled(100.0, 100.0, 0.25, NOON));
+    scene.pilots.get_mut(&passenger).unwrap().modules.capacitor =
+        Some(crate::modules::Capacitor::filled(100.0, 100.0, 0.25, NOON));
+
+    let refused = scene.command(SESSION, order, NOON);
+    assert!(matches!(refused.as_slice(), [Out::JumpCapacitorRefused { command: 32, need, got, .. }]
+        if (*need - 50.0).abs() < 1e-6 && (*got - 25.0).abs() < 1e-6), "{refused:?}");
+    assert!(scene.pilots[&SESSION].jump.is_none() && scene.pilots[&passenger].jump.is_none());
+
+    scene.pilots.get_mut(&SESSION).unwrap().modules.capacitor =
+        Some(crate::modules::Capacitor::filled(100.0, 100.0, 0.75, NOON));
+    let accepted = scene.command(SESSION, order, NOON);
+    assert_eq!(accepted.iter().filter(|out| matches!(out, Out::Jumping { command: 32, .. })).count(), 2);
+    for pilot in [SESSION, passenger] {
+        let charge = scene.pilots[&pilot].modules.capacitor.as_ref().unwrap().charge_at(NOON);
+        assert!((charge - 25.0).abs() < 1e-6);
     }
 }
 
@@ -7188,6 +7218,8 @@ fn a_warp_to_a_wormhole_end_under_the_minimum_warp_distance_is_refused_and_one_b
     let told =
         scene.command(SESSION, Command::WarpTo { target_id: WORMHOLE_END, range: 0.0 }, NOON + seconds(1));
     assert_eq!(action_names(&told[0]), ["OnSpecialFX", "SetSpeedFraction", "WarpTo"], "{told:?}");
+    let refused = scene.command(SESSION, jump(WORMHOLE_END, FAR_END), NOON + seconds(1));
+    assert!(matches!(refused.as_slice(), [Out::Refused { reason: "IN_WARP", .. }]), "{refused:?}");
     let mut t = NOON + seconds(1);
     while t < NOON + seconds(300) {
         t += 2_500_000;

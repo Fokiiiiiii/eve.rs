@@ -234,6 +234,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             throw MachoErrors.ThrowUserError(StillOutText);
         }
         var move = await _ships.LoadFighterToTubeAsync(characterId, shipId, WireRead.IntegerOrZero(call.Arg(0)), tubeFlag, call.Cancellation, _structureHostOf?.Invoke(session));
+        if (move.Refusal == FighterMoveRefusal.TubeOccupied)
+            throw MachoErrors.ThrowUserError("FighterTubeIsBusy", ("tubeNumber", new PyInt(FighterTubes.Ordinal(tubeFlag))));
         if (!move.Accepted)
         {
             throw MachoErrors.ThrowUserError(MessageOf(move));
@@ -288,7 +290,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             var refusal = await LaunchFromTubeAsync(session, characterId, shipId, structure, tubeFlag, call.Cancellation);
             if (refusal is not null)
             {
-                entries.Add(new(new PyInt(tubeFlag), MachoErrors.UserErrorPayload(refusal)));
+                entries.Add(new(new PyInt(tubeFlag), refusal));
             }
         }
         return new PyDict(entries);
@@ -924,22 +926,22 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     /// Takes a squadron out of its tube and sends it out into space: the database moves it first, then the simulation launches it; a launch the simulation
     /// refuses is put back in its tube. Null when the squadron went out, else the reason it did not.
     /// </summary>
-    private async Task<string?> LaunchFromTubeAsync(ClientSession session, long characterId, long shipId, FighterHost? structure, int tubeFlag, CancellationToken cancellationToken)
+    private async Task<PyValue?> LaunchFromTubeAsync(ClientSession session, long characterId, long shipId, FighterHost? structure, int tubeFlag, CancellationToken cancellationToken)
     {
         var ownerId = structure?.OwnerId ?? characterId;
         if (structure is { CanLaunch: false })
-            return NoShipText;
+            return MachoErrors.UserErrorPayload(NoShipText);
         if (_sim is null)
         {
-            return NoSimulationText;
+            return MachoErrors.UserErrorPayload(NoSimulationText);
         }
         if (!FighterTubes.IsTube(tubeFlag))
         {
-            return "That is not a fighter launch tube.";
+            return MachoErrors.UserErrorPayload("That is not a fighter launch tube.");
         }
         if ((await _ships.FightersOfShipAsync(shipId, cancellationToken)).FirstOrDefault(i => i.Flag == tubeFlag && i.OwnerId == ownerId) is not { } inTube)
         {
-            return EmptyTubeText;
+            return MachoErrors.UserErrorPayload(EmptyTubeText);
         }
         if (structure is not null && _structureLandings.TryGetValue(inTube.Id, out var landing))
             await landing.Completion.WaitAsync(cancellationToken);
@@ -947,16 +949,17 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             RestoreRefuel(session, inTube);
             if (_refuels.TryGetValue(inTube.Id, out var refuel) && (refuel.Start == 0 || refuel.Remaining(_timeProvider) > TimeSpan.Zero))
-                return "That squadron is still refuelling.";
+                return MachoErrors.UserErrorPayload("FighterTubeIsBusy",
+                    [new(new PyStr("tubeNumber"), new PyInt(FighterTubes.Ordinal(tubeFlag)))]);
         }
         if (_solarSystemOf(session) is not { } system)
         {
-            return NoSolarSystemText;
+            return MachoErrors.UserErrorPayload(NoSolarSystemText);
         }
         var move = await _ships.LaunchFighterFromTubeAsync(characterId, shipId, tubeFlag, system, cancellationToken, _structureHostOf?.Invoke(session));
         if (!move.Accepted)
         {
-            return MessageOf(move);
+            return MachoErrors.UserErrorPayload(MessageOf(move));
         }
         var squadron = move.Change!.After;
         // The inventory move is committed, so settle the launch or return the item even if the RPC disconnects.
@@ -965,7 +968,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             await _ships.TakeFighterIntoTubeAsync(characterId, shipId, squadron.Id, tubeFlag, system,
                 resolveHost: RecoveryOf(session, characterId, ownerId, shipId, system));
-            return NoShipText;
+            return MachoErrors.UserErrorPayload(NoShipText);
         }
 
         if (structure is null && _prepareFlightDogma is not null)
@@ -995,7 +998,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             _log?.Invoke($"fighters: the simulation did not launch fighter {squadron.Id}: {reply?.Error ?? "no answer"}");
             await _ships.TakeFighterIntoTubeAsync(characterId, shipId, squadron.Id, tubeFlag, system,
                 resolveHost: RecoveryOf(session, characterId, ownerId, shipId, system));
-            return reply?.Error == "IN_WARP" ? "ShipInWarp" : reply?.Error ?? NoSimulationText;
+            return MachoErrors.UserErrorPayload(reply?.Error == "IN_WARP" ? "ShipInWarp" : reply?.Error ?? NoSimulationText);
         }
 
         var launched = launching with { SquadronSession = reply.Session };

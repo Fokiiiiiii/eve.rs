@@ -494,7 +494,7 @@ private static double RelationshipValue(PyValue value)
             ? snapshot
             : throw new CorporationError("ALLIANCE_SOV_SNAPSHOT_UNAVAILABLE");
 
-    internal static CorporationStore.AllianceCapitalOwnership? CapitalOwnership(AllianceSovSnapshot? snapshot, long alliance)
+    public static CorporationStore.AllianceCapitalOwnership? CapitalOwnership(AllianceSovSnapshot? snapshot, long alliance)
     {
         if (snapshot is null) return null;
         var claimed = snapshot.ClaimAllianceIdsBySolarSystemId.Where(pair => pair.Value == alliance).Select(pair => pair.Key).ToHashSet();

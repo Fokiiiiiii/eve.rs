@@ -333,7 +333,7 @@ public static class SimCommands
     public const byte OpenBridge = 30;
     /// <summary>A passenger's jump through the bridge of another ship (protocol 55): the bridging ship, the field, its system.</summary>
     public const byte BridgeJump = 31;
-    /// <summary>A Black Ops conduit jump (protocol 57): the anchor and the ships of the passenger list jump to the field at once, within the conduit's range.</summary>
+    /// <summary>Conduit jump: field, destination, range, the anchor's capacitor fraction, and the passenger ship IDs.</summary>
     public const byte ConduitJump = 32;
     /// <summary>Jump through a persisted Ansiblex structure to its reciprocal structure (protocol 35).</summary>
     public const byte StructureJump = 35;
@@ -438,6 +438,7 @@ public sealed record SimRefused(ulong SessionId, byte Command, string Reason) : 
 {
     public (long ElapsedMs, long RemainingMs)? Reactivation { get; init; }
     public int? CloakBlockingModuleType { get; init; }
+    public (double Need, double Got)? JumpCapacitor { get; init; }
 }
 
 /// <summary>A command was accepted, after the update it made. A <c>Dock</c> is answered with the time (a FILETIME); <see cref="SimCommands.DockingReady"/> carries a station id.</summary>

@@ -308,6 +308,9 @@ impl Scene {
             return refused("STARGATE_DESTINATION_MISMATCH");
         }
         let (range, ship_radius) = if destination_class.is_some() {
+            if pilot.flight.as_ref().is_some_and(|flight| !flight.is_coasting()) {
+                return refused("IN_WARP");
+            }
             (WORMHOLE_JUMP_RANGE, 0.0)
         } else {
             (gate::JUMP_RANGE, pilot.ship.spec.radius)
@@ -502,8 +505,9 @@ impl Scene {
         }
         let Some(capacitor) = pilot.modules.capacitor.as_ref() else { return refused("NO_CAPACITOR") };
         let need = capacitor_fraction * capacitor.capacity();
-        if capacitor.charge_at(now) < need {
-            return refused("NOT_ENOUGH_CAPACITOR");
+        let got = capacitor.charge_at(now);
+        if got < need {
+            return vec![Out::JumpCapacitorRefused { session, command: code, need, got }];
         }
         let mut out = self.clear_tether_policy(session, now);
         let stamp = self.next_stamp(now);

@@ -76,11 +76,12 @@ pub(super) fn command_of(code: u8, args: &[f64]) -> Option<Command> {
                 capacitor: *capacitor,
             })
         }
-        (32, [field, destination, range, passengers @ ..])
+        (32, [field, destination, range, capacitor, passengers @ ..])
             if is_id(*field)
                 && is_id(*destination)
                 && range.is_finite()
                 && *range > 0.0
+                && (0.0..=1.0).contains(capacitor)
                 && passengers.len() <= MAX_CONDUIT_PASSENGERS
                 && passengers.iter().all(|p| is_id(*p)) =>
         {
@@ -92,6 +93,7 @@ pub(super) fn command_of(code: u8, args: &[f64]) -> Option<Command> {
                 field_id: *field as i64,
                 destination_system: *destination as i32,
                 range_meters: *range,
+                capacitor: *capacitor,
                 passenger_count: passengers.len() as u8,
                 passengers: ships,
             })
@@ -247,6 +249,9 @@ impl Sim {
             }
             Out::ActivationRefused { session, detail } => {
                 Message::ActivationRefused { session_id: session, detail }
+            }
+            Out::JumpCapacitorRefused { session, command, need, got } => {
+                Message::JumpCapacitorRefused { session_id: session, command, need, got }
             }
             Out::Refused { session, command, reason } => {
                 Message::Refused { session_id: session, command, reason: reason.to_string() }

@@ -37,6 +37,15 @@ public sealed class SpaceFightersRemainderTests
         return Assert.IsType<PyStr>(Assert.Single(Assert.IsType<PyDict>(arguments[1]).Entries).Value).Value;
     }
 
+    private static void AssertBusyTube(PyValue payload, int tubeNumber)
+    {
+        var arguments = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(payload).Header).Items[1]).Items;
+        Assert.Equal(new PyStr("FighterTubeIsBusy"), arguments[0]);
+        var value = Assert.Single(Assert.IsType<PyDict>(arguments[1]).Entries);
+        Assert.Equal(new PyStr("tubeNumber"), value.Key);
+        Assert.Equal(new PyInt(tubeNumber), value.Value);
+    }
+
     private static SpaceFighters Host(FakeSim sim, Rig rig, TimeProvider? timeProvider = null) =>
         new(sim, rig.Ships, rig.Statics, _ => SolarSystem, timeProvider: timeProvider);
 
@@ -245,6 +254,26 @@ public sealed class SpaceFightersRemainderTests
     }
 
     [PgFact]
+    public async Task Loading_an_occupied_tube_reports_its_ordinal_and_keeps_both_squadrons_in_place()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: Archon);
+        var session = await rig.SessionAsync(pilot);
+        using var fighters = Host(new FakeSim(), rig);
+        const int tube = 160;
+        var loaded = await CreateSquadronAsync(rig, pilot.CharacterId, Templar, 1, pilot.ShipId, tube);
+        var spare = await CreateSquadronAsync(rig, pilot.CharacterId, Templar, 1, pilot.ShipId, CharacterShips.FighterBayFlag);
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => fighters.LoadFightersToTubeAsync(
+            Call("LoadFightersToTube", session, new PyLong(spare), new PyInt(tube))).AsTask());
+
+        AssertBusyTube(error.Error.Payload, 2);
+        Assert.Equal(tube, (await rig.Items.GetAsync(loaded))!.Flag);
+        Assert.Equal(CharacterShips.FighterBayFlag, (await rig.Items.GetAsync(spare))!.Flag);
+        Assert.Empty(Events.Of(session));
+    }
+
+    [PgFact]
     public async Task Loading_and_changing_squadron_types_announces_ready_before_content()
     {
         await using var rig = await Rig.CreateAsync();
@@ -383,7 +412,7 @@ public sealed class SpaceFightersRemainderTests
         var launch = Call("LaunchFightersFromTubes", current, new PyList([new PyInt(159), new PyInt(160)]));
         var blocked = Assert.Single(Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(launch)).Entries);
         Assert.Equal(160, Events.Number(blocked.Key));
-        Assert.Equal("That squadron is still refuelling.", UserMessage(blocked.Value));
+        AssertBusyTube(blocked.Value, 2);
         rig.Now += (Events.Number(reloaded.Args[3]) - Events.Number(reloaded.Args[2])) / TimeSpan.TicksPerMillisecond;
         await Rig.UntilAsync(() => Events.Of(current, clear: false).Any(e => IsTubeStatus(e, "READY", 160)));
         Assert.DoesNotContain(Events.Of(session), e => IsTubeStatus(e, "READY", 160));
@@ -674,7 +703,7 @@ public sealed class SpaceFightersRemainderTests
         var launch = Call("LaunchFightersFromTubes", current, new PyList([new PyInt(159)]));
         rig.Now += 1_000;
         var blocked = Assert.IsType<PyDict>(await restarted.LaunchFightersFromTubesAsync(launch));
-        Assert.Equal("That squadron is still refuelling.", UserMessage(Assert.Single(blocked.Entries).Value));
+        AssertBusyTube(Assert.Single(blocked.Entries).Value, 1);
         await restarted.GetFightersForShipAsync(Call("GetFightersForShip", current));
         current.RunAfterResponse();
         var replay = Assert.Single(Events.Of(current), e => IsTubeStatus(e, "REFUELLING"));
@@ -700,7 +729,7 @@ public sealed class SpaceFightersRemainderTests
         await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => IsTubeStatus(e, "REFUELLING")));
         var call = Call("LaunchFightersFromTubes", session, new PyList([new PyInt(159)]));
         var blocked = Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(call));
-        Assert.Equal("That squadron is still refuelling.", UserMessage(Assert.Single(blocked.Entries).Value));
+        AssertBusyTube(Assert.Single(blocked.Entries).Value, 1);
         Assert.Single(sim.Heard.OfType<SimLaunchFighter>());
         var status = Assert.Single(Events.Of(session, clear: false), e => IsTubeStatus(e, "REFUELLING"));
         var elapsed = Events.Number(status.Args[3]) - Events.Number(status.Args[2]);

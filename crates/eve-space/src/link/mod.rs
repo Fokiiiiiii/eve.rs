@@ -55,7 +55,7 @@ use crate::world::StructureStatus;
 pub use crate::wreck::ContainerAnchor;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 137;
+pub const PROTOCOL_VERSION: u16 = 138;
 
 /// Simulation state needed by the client for specific activation errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1460,6 +1460,12 @@ pub enum Message {
         session_id: u64,
         detail: ActivationRefusal,
     },
+    JumpCapacitorRefused {
+        session_id: u64,
+        command: u8,
+        need: f64,
+        got: f64,
+    },
     Accepted {
         session_id: u64,
         command: u8,
@@ -2165,7 +2171,9 @@ impl Message {
             Self::Docked { .. } => kind::DOCKED,
             Self::Arrived { .. } => kind::ARRIVED,
             Self::WarpExited { .. } => kind::WARP_EXITED,
-            Self::Refused { .. } | Self::ActivationRefused { .. } => kind::REFUSED,
+            Self::Refused { .. } | Self::ActivationRefused { .. } | Self::JumpCapacitorRefused { .. } => {
+                kind::REFUSED
+            }
             Self::Accepted { .. } => kind::ACCEPTED,
             Self::Position { .. } => kind::POSITION,
             Self::ScanTargets { .. } => kind::SCAN_TARGETS,

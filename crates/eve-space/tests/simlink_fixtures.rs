@@ -1628,6 +1628,14 @@ fn message_of(case: &Value) -> Message {
                 module_type: number("blockingModuleType") as i32,
             },
         },
+        "Refused" if case["need"].is_number() && case["reason"] == "NOT_ENOUGH_CAPACITOR" => {
+            Message::JumpCapacitorRefused {
+                session_id: session_id(),
+                command: number("command") as u8,
+                need: case["need"].as_f64().unwrap(),
+                got: case["got"].as_f64().unwrap(),
+            }
+        }
         "Refused" => Message::Refused {
             session_id: session_id(),
             command: number("command") as u8,

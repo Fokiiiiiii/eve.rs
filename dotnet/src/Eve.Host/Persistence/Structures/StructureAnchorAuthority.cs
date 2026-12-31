@@ -227,7 +227,8 @@ public sealed class StructureAnchorAuthority
         }
         var structure = new NewStructure(
             structureId, item.TypeId, systemId, x, y, z, request.RotationYaw ?? 0, corporationId, allianceId, name, request.Bio.Trim(), profileId,
-            (int)weekday, (int)hour, AnchoringMs: anchoringMs, JumpBridgeDestinationId: destinationId);
+            (int)weekday, (int)hour, AnchoringMs: anchoringMs, JumpBridgeDestinationId: destinationId,
+            JumpBridgeCapacitorStartsMs: item.TypeId == StructureStore.AnsiblexJumpBridgeTypeId ? _scheduler.Now : 0);
 
         var transition = _anchorWithDuration is null
             ? await _timers.AnchorAsync(connection, transaction, structure, cancellationToken)

@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 137
+PROTOCOL_VERSION = 138
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "HeatProfile": 41, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -737,6 +737,8 @@ def build(m):
             payload += i64(m["elapsedMs"]) + i64(m["remainingMs"])
         elif m["command"] == 17 and m["reason"] == "CLOAK_MODULE_ACTIVE":
             payload += struct.pack("<i", m["blockingModuleType"])
+        elif m["command"] in (26, 32) and m["reason"] == "NOT_ENOUGH_CAPACITOR":
+            payload += struct.pack("<dd", m["need"], m["got"])
         return frame(k, payload)
     if k == "Accepted":
         return frame(k, u64(m["sessionId"]) + bytes([m["command"]]) + i64(m["at"]))
@@ -1022,6 +1024,10 @@ valid = [
      "reason": "MODULE_REACTIVATING", "elapsedMs": "12500", "remainingMs": "17000"},
     {"name": "cloak blocked by an active module", "kind": "Refused", "sessionId": "7", "command": 17,
      "reason": "CLOAK_MODULE_ACTIVE", "blockingModuleType": 21857},
+    {"name": "jump drive capacitor refusal", "kind": "Refused", "sessionId": "7", "command": 26,
+     "reason": "NOT_ENOUGH_CAPACITOR", "need": 9500, "got": 8000.5},
+    {"name": "conduit anchor capacitor refusal", "kind": "Refused", "sessionId": "7", "command": 32,
+     "reason": "NOT_ENOUGH_CAPACITOR", "need": 6500, "got": 4200.5},
     {"name": "partial incursion control", "kind": "IncursionPenalty", "systemId": 30000001, "penalty": 0.125},
     {"name": "research cache explosion", "kind": "GhostExplosion", "systemId": 30000001, "position": [1.0, 2.0, 3.0]},
     {"name": "detonate one ghost site", "kind": "DetonateGhostSite", "siteId": "123", "systemId": 30000001,

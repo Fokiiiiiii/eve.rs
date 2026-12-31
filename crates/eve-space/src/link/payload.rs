@@ -1032,6 +1032,13 @@ impl Message {
                     }
                 }
             }
+            Self::JumpCapacitorRefused { session_id, command, need, got } => {
+                out.extend_from_slice(&session_id.to_le_bytes());
+                out.push(*command);
+                put_text(out, "NOT_ENOUGH_CAPACITOR");
+                out.extend_from_slice(&need.to_le_bytes());
+                out.extend_from_slice(&got.to_le_bytes());
+            }
             Self::Refused { session_id, command, reason } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.push(*command);

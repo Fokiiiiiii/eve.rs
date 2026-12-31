@@ -132,6 +132,5 @@ internal sealed partial class CharacterServicesComposition
             : await spaceSessions.PolarizationOfAsync(endId, characterId, cancellationToken),
         jump: async (call, endId, cancellationToken) => spaceSessions is null
             ? null
-            : await spaceSessions.WormholeJumpAsync(call.Session, endId, call.BoundObjectId, cancellationToken),
-        isPilotWarpLandingPending: call => spaceSessions?.IsWarping(call.Session) == true);
+            : await spaceSessions.WormholeJumpAsync(call.Session, endId, call.BoundObjectId, cancellationToken));
 }

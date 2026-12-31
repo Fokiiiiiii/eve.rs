@@ -503,8 +503,8 @@ public sealed partial class SpaceSessions
             {
                 case WormholeJumpRejection.Collapsed:
                 case WormholeJumpRejection.Expired:
-                    session.SendNotification("OnWormholeJumpCancel", "clientID");
-                    return PyNone.Instance;
+                    // No jump was accepted. The caller rolls back its session timer when the RPC throws.
+                    throw MachoErrors.Notice("This wormhole has collapsed and can no longer be used.");
                 case WormholeJumpRejection.Polarized:
                     throw MachoErrors.Notice("You are polarized to this wormhole: you cannot go into it from this side yet.");
                 case WormholeJumpRejection.ShipTooMassive:
@@ -514,9 +514,13 @@ public sealed partial class SpaceSessions
                     throw JumpRefused("STARGATE_NOT_FOUND");
                 case WormholeJumpRejection.SimulationRefused:
                     _log?.Invoke($"wormhole jump of session {session.SessionId} through {endId} refused: {reply?.Reason}");
-                    if (reply?.Reason == "DESTINATION_UNAVAILABLE")
-                        throw new InvalidOperationException("The wormhole destination scene is unavailable.");
-                    throw JumpRefused(string.IsNullOrWhiteSpace(reply?.Reason) ? "SCENE_NOT_FOUND" : reply.Reason);
+                    throw reply?.Reason switch
+                    {
+                        "DESTINATION_UNAVAILABLE" => MachoErrors.Notice("The wormhole's destination is unavailable. Please try again."),
+                        "TOO_FAR_FROM_STARGATE" => MachoErrors.Notice("You are too far from the wormhole. Move to within 5,000 m to jump."),
+                        "IN_WARP" => MachoErrors.Notice("The wormhole jump could not be completed. Please try again."),
+                        _ => JumpRefused(string.IsNullOrWhiteSpace(reply?.Reason) ? "SCENE_NOT_FOUND" : reply.Reason),
+                    };
             }
 
             var destination = reply?.DestinationSystem ?? throw JumpRefused("SCENE_NOT_FOUND");

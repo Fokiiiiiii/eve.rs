@@ -98,6 +98,9 @@ public sealed partial class SpaceSessions
             new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
     }
 
+    public void JumpBridgeChargeChanged(long structureId, long version) =>
+        _sim.SetSlimField(structureId, "component_jumpBridge", new SimSlimInt(version));
+
     public Task RestoreJumpDestinationAsync(int solarSystemId, CancellationToken cancellationToken) =>
         PlaceStructuresAsync?.Invoke(solarSystemId, cancellationToken) ?? Task.CompletedTask;
 
@@ -245,7 +248,7 @@ public sealed partial class SpaceSessions
         Action? onAccepted = null)
     {
         var (anchor, group) = await PrepareConduitJumpAsync(session, shipId, destinationSystem, passengers, cancellationToken);
-        var answer = await RequestConduitJumpAsync(anchor, group, fieldId, destinationSystem, passengers, boundObjectId, cancellationToken,
+        var answer = await RequestConduitJumpAsync(anchor, group, fieldId, destinationSystem, passengers, boundObjectId, 0, cancellationToken,
             reply => { if (reply.Accepted) onAccepted?.Invoke(); });
         var departedAtMs = _nowUnixMs();
         foreach (var jumper in group)
@@ -272,10 +275,10 @@ public sealed partial class SpaceSessions
 
     private async Task<PyValue> RequestConduitJumpAsync(
         Pilot anchor, Pilot[] group, long fieldId, int destinationSystem, IReadOnlyList<long> passengers, string? boundObjectId,
-        CancellationToken cancellationToken, Action<CommandReply> onReply)
+        double capacitorShare, CancellationToken cancellationToken, Action<CommandReply> onReply)
     {
         var session = anchor.Session;
-        var args = new List<double> { fieldId, destinationSystem, JumpDriveRules.ConduitRangeMeters };
+        var args = new List<double> { fieldId, destinationSystem, JumpDriveRules.ConduitRangeMeters, capacitorShare };
         args.AddRange(passengers.Select(ship => (double)ship));
         CommandReply reply;
         try
@@ -299,7 +302,7 @@ public sealed partial class SpaceSessions
         {
             foreach (var jumper in group) jumper.CynoJumpPending = false;
             _log?.Invoke($"conduit jump of session {session.SessionId} to field {fieldId} refused: {reply.Reason}");
-            throw BridgeRefusal(reply.Reason);
+            throw reply.Reason == "NOT_ENOUGH_CAPACITOR" ? JumpCapacitorRefusal(reply) : BridgeRefusal(reply.Reason);
         }
         SendJumpQueueUpdate(session, anchor.CharacterId, destination);
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId), new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
@@ -309,7 +312,7 @@ public sealed partial class SpaceSessions
 
     internal async Task<(PyValue Reply, IReadOnlyDictionary<long, JumpFatigueState> Fatigue)> SettleConduitJumpAsync(
         ClientSession session, long anchorCharacter, long anchorShip, long fieldId, int origin, int destination, string? boundObjectId,
-        PgJumpFatigueStore fatigue, int fuelType, long quantity, IReadOnlyList<(long CharacterId, long ShipId)> participants,
+        PgJumpFatigueStore fatigue, int fuelType, long quantity, double capacitorShare, IReadOnlyList<(long CharacterId, long ShipId)> participants,
         Func<long, JumpFatigueState, JumpFatigueState?> afterJump, CancellationToken cancellationToken)
     {
         var passengerShips = participants.Where(member => member.CharacterId != anchorCharacter).Select(member => member.ShipId).ToArray();
@@ -342,7 +345,7 @@ public sealed partial class SpaceSessions
 
                     mayHaveMoved = true;
                     answer = await RequestConduitJumpAsync(anchor, group, fieldId, destination, passengerShips, boundObjectId,
-                        CancellationToken.None, reply => mayHaveMoved = reply.Accepted);
+                        capacitorShare, CancellationToken.None, reply => mayHaveMoved = reply.Accepted);
 
                     SimMessage?[] receipts;
                     try
@@ -394,6 +397,16 @@ public sealed partial class SpaceSessions
                 Volatile.Write(ref jumper.ConduitArrival, null);
             }
         }
+    }
+
+    // JumpNotEnoughCap displays both absolute GJ values from the simulation's refusal.
+    private static MachoWrappedException JumpCapacitorRefusal(CommandReply reply)
+    {
+        var capacitor = reply.JumpCapacitor ??
+            throw new InvalidDataException("Missing jump capacitor values in the simulation refusal.");
+        return MachoErrors.ThrowUserError("JumpNotEnoughCap",
+            ("need", new PyReal(Math.Round(capacitor.Need, 6))),
+            ("got", new PyReal(Math.Round(capacitor.Got, 6))));
     }
 
     private static MachoWrappedException BridgeRefusal(string? reason) => reason switch
@@ -481,9 +494,7 @@ public sealed partial class SpaceSessions
             _log?.Invoke($"cynosural jump of session {session.SessionId} to field {fieldId} refused: {reply.Reason}");
 
             if (reply.Reason == "NOT_ENOUGH_CAPACITOR")
-            {
-                throw MachoErrors.Notice("Your ship does not have enough capacitor to activate its jump drive.");
-            }
+                throw JumpCapacitorRefusal(reply);
             throw CynoDestinationRefusal(reply.Reason);
         }
         onAccepted?.Invoke();

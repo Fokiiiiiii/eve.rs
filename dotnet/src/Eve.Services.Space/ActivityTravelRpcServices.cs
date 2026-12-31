@@ -458,8 +458,7 @@ public sealed class WarpVectorMgrService(
 public sealed class WormholeMgrService(
     SpaceSessions? spaceSessions,
     Func<long, long, CancellationToken, ValueTask<WormholePolarization?>>? readPolarization = null,
-    Func<ServiceCall, long, CancellationToken, ValueTask<PyValue?>>? jump = null,
-    Func<ServiceCall, bool>? isPilotWarpLandingPending = null) : IService
+    Func<ServiceCall, long, CancellationToken, ValueTask<PyValue?>>? jump = null) : IService
 {
     public string Name => "wormholeMgr";
 
@@ -490,12 +489,6 @@ public sealed class WormholeMgrService(
         var character = TravelRpcWire.CharacterId(session);
         if (sourceEndpointId <= 0 || character <= 0)
             return PyNone.Instance;
-
-        if (isPilotWarpLandingPending?.Invoke(call) == true)
-        {
-            session.SendNotification("OnWormholeJumpCancel", "clientID");
-            return PyNone.Instance;
-        }
 
         if (spaceSessions is not null && spaceSessions.ShipIdOf(session) is not > 0)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You must be in space to enter a wormhole.")));

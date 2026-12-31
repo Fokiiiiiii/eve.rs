@@ -18,6 +18,10 @@ internal sealed class FwCharacterAffiliationWriter(
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        // A duplicate retirement must not move the 24-hour deadline or clear another affiliation.
+        if (factionId is null && cooldownFileTime > 0 &&
+            await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken) is not { DirectFactionId: > 0 })
+            return false;
         if (!await characters.SetFactionWarfareStateAsync(connection, transaction, characterId, factionId, cooldownFileTime, cancellationToken))
             return false;
         await SetAffiliationAsync(connection, transaction, characterId, factionId, cancellationToken);

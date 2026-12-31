@@ -68,7 +68,8 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
         bool SourceServiceOnline,
         bool DestinationServiceOnline,
         bool CharacterHasAccess,
-        decimal IskPerLiquidOzone);
+        decimal IskPerLiquidOzone,
+        long SovereignAllianceId);
 
     public PersistenceStructureDirectoryReadModel(
         Func<string, CancellationToken, Task<JsonObject>> readTable,
@@ -151,7 +152,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
             destination is not null && IsJumpBridgeServiceOnline(destination),
             sovereignAlliance > 0 && access.Affiliation.Alliance == sovereignAlliance &&
                 CanUseJumpBridge(source, access, profiles, groups),
-            JumpBridgeActivationRate(source, access, profiles, groups));
+            JumpBridgeActivationRate(source, access, profiles, groups), sovereignAlliance);
     }
 
     public async ValueTask<PyValue> GetJumpBridgesWithMyAccessAsync(ServiceCall call)

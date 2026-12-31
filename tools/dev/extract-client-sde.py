@@ -14,7 +14,7 @@ JSONL file has a first-line header with the build, source file and generator, th
 its header, in the export's own shape, so the server's loaders read the embedded copy and the export the same way:
 
   dotnet/src/Eve.Universe/Data/client-solarsystemcontent.jsonl.gz     disallowCyno, disallowScanning, stargates (allowedShipsTypeListID)
-  dotnet/src/Eve.Universe/Data/client-spacecomponentsbytype.jsonl.gz  alignmentBasedToll, deployBlocker (the two block ranges)
+  dotnet/src/Eve.Universe/Data/client-spacecomponentsbytype.jsonl.gz  alignmentBasedToll, deployBlocker and Ansiblex zone multipliers
   dotnet/src/Eve.Universe/Data/client-npc-crimewatch.json            enforceCriminalFlag and enforceSuspectFlag by type ID
   dotnet/src/Eve.Universe/Data/client-systems.jsonl.gz                solarSystemID, wormholeClassID
   dotnet/src/Eve.Services.Core/Data/client-missions.jsonl.gz          contentTemplate, messages (localization IDs only)
@@ -67,6 +67,11 @@ def spacecomponentsbytype(path):
         if isinstance(blocker, dict):
             kept["deployBlocker"] = {name: {"range": blocker[name]["range"]} for name in BLOCK_FIELDS
                                      if isinstance(blocker.get(name), dict) and "range" in blocker[name]}
+        jump_bridge = row.get("structureJumpBridge")
+        if isinstance(jump_bridge, dict):
+            kept["structureJumpBridge"] = {
+                key: jump_bridge[key] for key in (f"zone{i}Modifier" for i in range(1, 6)) if key in jump_bridge
+            }
         enforcement = row.get("enforceCriminalFlag")
         if isinstance(enforcement, dict):
             if enforcement.get("enforceCriminalFlag") is True:

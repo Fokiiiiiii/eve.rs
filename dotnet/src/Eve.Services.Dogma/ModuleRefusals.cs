@@ -86,8 +86,8 @@ public static class ModuleRefusals
             // a module under nanite repair does not run, and no module is overheated while one is repaired (the wording is ours: the client has no text for it)
             "MODULE_REPAIRING" => MachoErrors.Notice($"{name} cannot be activated while it is being repaired."),
             "REPAIR_IN_PROGRESS" => MachoErrors.Notice("You cannot overheat a module while a module is being repaired."),
-            // disallowActivateOnWarp (ModuleRestrictions.CheckWarp): the wording is ours; the static data's rule is the source, not a client UserError
-            "MODULE_WARP_BLOCKED" => MachoErrors.Notice($"{name} cannot be activated while your ship is warping."),
+            // DeniedActivateInWarp has no substitution values (EveJS moduleOperation.js).
+            "MODULE_WARP_BLOCKED" => MachoErrors.ThrowUserError("DeniedActivateInWarp"),
             // the client's own UserErrors (FakeCloaking.PreStartChecks): the ship cannot cloak, or disallows a cloak
             "CLOAK_SHIP_UNSUITABLE" => MachoErrors.ThrowUserError("CantCloakTooShipUnsuitable"),
             "CLOAK_DISALLOWED" => MachoErrors.ThrowUserError("CantCloak"),

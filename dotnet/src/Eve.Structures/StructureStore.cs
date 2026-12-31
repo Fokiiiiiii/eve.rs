@@ -17,7 +17,7 @@ public sealed record StructureServiceFuelCycle(int ServiceId, int State, long On
 public sealed record NewStructure(
     long StructureId, int TypeId, int SolarSystemId, double X, double Y, double Z, double Yaw, long OwnerCorporationId, long AllianceId, string Name, string Bio,
     long ProfileId = 0, int ReinforceWeekday = StructureTimes.DefaultReinforceWeekday, int ReinforceHour = StructureTimes.DefaultReinforceHour,
-    long AnchoringMs = StructureTimes.AnchoringMs, int? JumpBridgeDestinationId = null);
+    long AnchoringMs = StructureTimes.AnchoringMs, int? JumpBridgeDestinationId = null, long JumpBridgeCapacitorStartsMs = 0);
 
 /// <summary>
 /// caller's connection and transaction, so a change, its event and its deadline job commit together (FOUNDATIONS rule 1). <see cref="ReadLegacyTableAsync"/> gives the directory
@@ -368,10 +368,22 @@ public sealed partial class StructureStore
         await Sql.ExecuteAsync(connection, transaction, Q("""
             INSERT INTO {schema}.structures (structure_id, type_id, solar_system_id, x, y, z, yaw, owner_corporation_id, alliance_id, name, bio, profile_id, reinforce_weekday, reinforce_hour, anchoring_ms, doc)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                CASE WHEN $16 > 0 THEN jsonb_build_object('devFlags', jsonb_build_object('destinationSolarsystemID', $16)) ELSE '{}'::jsonb END)
+                (CASE WHEN $16 > 0 THEN jsonb_build_object('devFlags', jsonb_build_object('destinationSolarsystemID', $16)) ELSE '{}'::jsonb END)
+                || CASE WHEN $17::bigint > 0 THEN jsonb_build_object('jumpBridgeCapacitor', jsonb_build_object('chargeGJ', 0, 'atMs', $17))
+                        ELSE '{}'::jsonb END)
             ON CONFLICT (structure_id) DO NOTHING
             """), cancellationToken, n.StructureId, n.TypeId, n.SolarSystemId, n.X, n.Y, n.Z, n.Yaw, n.OwnerCorporationId, n.AllianceId, n.Name, n.Bio, n.ProfileId,
-            (short)n.ReinforceWeekday, (short)n.ReinforceHour, n.AnchoringMs, n.JumpBridgeDestinationId ?? 0) > 0;
+            (short)n.ReinforceWeekday, (short)n.ReinforceHour, n.AnchoringMs, n.JumpBridgeDestinationId ?? 0, n.JumpBridgeCapacitorStartsMs) > 0;
+
+    public async Task<long> SaveJumpBridgeCapacitorAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
+        double chargeGJ, long atMs, CancellationToken token) =>
+        (long)(await Sql.ScalarAsync(connection, transaction, Q("""
+            UPDATE {schema}.structures
+            SET doc = jsonb_set(doc, '{jumpBridgeCapacitor}', jsonb_build_object('chargeGJ', $2::double precision, 'atMs', $3::bigint)),
+                version = version + 1
+            WHERE structure_id = $1
+            RETURNING version
+            """), token, structureId, chargeGJ, atMs) ?? throw new InvalidOperationException("The locked Ansiblex is missing."));
 
     public Task SaveDamageAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
         string checkpoint, CancellationToken token) =>

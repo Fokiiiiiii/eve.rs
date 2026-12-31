@@ -24,6 +24,29 @@ public static class ClientStaticData
     public static Stream OpenSpaceComponents(string? directory) =>
         Open(typeof(ClientStaticData).Assembly, directory, SpaceComponentsPath, "client-spacecomponentsbytype.jsonl.gz");
 
+    /// <summary>The capacitor multipliers of the Ansiblex's five destination zones, when the client export includes the component.</summary>
+    public static async Task<double[]?> JumpBridgeZoneMultipliersAsync(string? directory)
+    {
+        await using var file = OpenSpaceComponents(directory);
+        await foreach (var row in ClientGateRules.RowsAsync(file, CancellationToken.None))
+        {
+            if (!row.TryGetProperty("_key", out var key) || key.ValueKind != JsonValueKind.Number ||
+                !key.TryGetInt32(out var typeId) || typeId != 35_841 ||
+                !row.TryGetProperty("structureJumpBridge", out var component) || component.ValueKind != JsonValueKind.Object)
+                continue;
+
+            var multipliers = new double[5];
+            for (var i = 0; i < multipliers.Length; i++)
+            {
+                if (!component.TryGetProperty($"zone{i + 1}Modifier", out var value) || value.ValueKind != JsonValueKind.Number ||
+                    !value.TryGetDouble(out multipliers[i]) || !double.IsFinite(multipliers[i]) || multipliers[i] < 0)
+                    throw new JsonException("Invalid Ansiblex zone multiplier in spacecomponentsbytype.");
+            }
+            return multipliers;
+        }
+        return null;
+    }
+
     /// <summary>Reads types requiring a criminal (true) or suspect (false) flag for offensive effects.</summary>
     public static async Task<IReadOnlyDictionary<int, bool>> EnforcedNpcFlagsAsync(string? directory, CancellationToken token = default)
     {

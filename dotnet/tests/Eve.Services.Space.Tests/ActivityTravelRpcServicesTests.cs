@@ -412,25 +412,26 @@ public sealed class ActivityTravelRpcServicesTests
     }
 
     [Fact]
-    public async Task Wormhole_jump_cancel_notification_requires_the_landing_pending_callback()
+    public async Task Wormhole_jump_propagates_a_refusal_and_keeps_the_next_attempt_available()
     {
         var sink = new PacketSink();
-        var session = new ClientSession(sink) { CharacterId = 321 };
-        session.UserId = 10;
+        var session = new ClientSession(sink) { CharacterId = 321, UserId = 10 };
+        var inWarp = true;
+        var timer = new PyLong(638_000_000_000_000_000);
         var service = new WormholeMgrService(
             spaceSessions: null,
-            isPilotWarpLandingPending: call => call.Session.CharacterId == 321);
+            jump: (_, _, _) => inWarp
+                ? throw MachoErrors.Notice("The wormhole jump could not be completed. Please try again.")
+                : ValueTask.FromResult<PyValue?>(PyTuple.Of(new PyStr("bound-oid"), timer)));
 
-        Assert.Equal(PyNone.Instance, await service.CallAsync(Call("WormholeJump", session, new PyInt(654))));
-        Assert.Equal(
-            ClientNotification.Build(10, session.NodeId, "OnWormholeJumpCancel", "clientID", [], 0),
-            Assert.Single(sink.Packets));
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+            await service.CallAsync(Call("WormholeJump", session, new PyInt(654))));
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        Assert.Empty(sink.Packets);
 
-        var notPending = new WormholeMgrService(spaceSessions: null, isPilotWarpLandingPending: _ => false);
-        var noCancelSink = new PacketSink();
-        var noCancelSession = new ClientSession(noCancelSink) { CharacterId = 321 };
-        Assert.Equal(PyNone.Instance, await notPending.CallAsync(Call("WormholeJump", noCancelSession, new PyInt(654))));
-        Assert.Empty(noCancelSink.Packets);
+        inWarp = false;
+        Assert.Equal(PyList.Of(new PyStr("bound-oid"), timer),
+            await service.CallAsync(Call("WormholeJump", session, new PyInt(654))));
     }
 
     [Fact]

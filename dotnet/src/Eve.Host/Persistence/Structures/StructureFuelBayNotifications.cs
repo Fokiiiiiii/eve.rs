@@ -7,7 +7,8 @@ using Eve.Services;
 
 namespace Eve.Host;
 
-internal sealed record StructureFuelBayItemsChanged(long StructureId, IReadOnlyList<ItemChanged> Changes, IReadOnlyList<StructureFuelRemaining>? Remaining = null, bool LowFuel = false);
+internal sealed record StructureFuelBayItemsChanged(long StructureId, IReadOnlyList<ItemChanged> Changes,
+    IReadOnlyList<StructureFuelRemaining>? Remaining = null, bool LowFuel = false, long JumpBridgeCapacitorVersion = 0);
 
 
 internal sealed record StructureFuelRemaining(int TypeId, long Quantity);

@@ -166,6 +166,20 @@ internal sealed partial class CharacterServicesComposition
         return status is { Status: FwService.JoiningStatus } ? status.FactionId : null;
     }
 
+    private async ValueTask<(bool InAllianceOrApplying, long? LastDepartureMs)> ReadCorporationAllianceEligibilityAsync(
+        long corporationId, CancellationToken cancellationToken)
+    {
+        var corporation = await corporations.GetAsync(corporationId, cancellationToken);
+        if (corporation?.AllianceId is > 0 ||
+            (await corporations.AllianceApplicationsForCorporationAsync(corporationId, cancellationToken)).Any(application => !application.Archived))
+            return (true, null);
+
+        var history = await corporations.CorporationAllianceHistoryAsync(corporationId, cancellationToken);
+        var lastDepartureMs = history.Where(row => row.AllianceId is null && !row.Deleted)
+            .Select(row => (long?)row.StartedMs).FirstOrDefault();
+        return (false, lastDepartureMs);
+    }
+
     private async ValueTask<Action> PrepareOrganizationEnlistmentNoticeAsync(int ownerKind, long ownerId, CancellationToken cancellationToken)
     {
         var affected = ownerKind == FwStore.CorporationKind

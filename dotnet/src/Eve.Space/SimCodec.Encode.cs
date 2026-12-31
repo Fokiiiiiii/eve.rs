@@ -1445,6 +1445,11 @@ private static void WriteStructureDamageCorrelation(
                 {
                     w.I32(moduleType);
                 }
+                else if (m.JumpCapacitor is { } capacitor)
+                {
+                    w.F64(capacitor.Need);
+                    w.F64(capacitor.Got);
+                }
                 break;
             case SimAccepted m:
                 w.U8(Kind.Accepted);

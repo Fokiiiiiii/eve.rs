@@ -1722,6 +1722,56 @@ public sealed partial class InvBrokerService(
             new PyList([InventoryWire.Id(item.Id), new PyWString(item.CustomName!), PyNone.Instance,
                 new PyReal(0), new PyReal(0), new PyReal(0), PyNone.Instance]));
 
+    private static List<(long SourceId, long DestinationId, long Quantity)> MergeOperations(ServiceCall call)
+    {
+        var operations = call.Arg(0) switch
+        {
+            PyList list => list.Items,
+            PyTuple tuple => tuple.Items,
+            _ => [],
+        };
+
+        var parsedOperations = new List<(long SourceId, long DestinationId, long Quantity)>(operations.Count);
+        foreach (var operation in operations)
+        {
+            if (operation is not PyTuple { Items.Count: >= 3 } triple
+                || IdOf(triple.Items[0]) is not { } sourceId || sourceId <= 0
+                || IdOf(triple.Items[1]) is not { } destinationId || destinationId <= 0
+                || IdOf(triple.Items[2]) is not { } quantity || quantity < 0)
+                throw MachoErrors.ThrowUserError("INVENTORY_OPERATION_INVALID");
+            parsedOperations.Add((sourceId, destinationId, quantity));
+        }
+        return parsedOperations;
+    }
+
+    /// <summary>Drops stacks from another hold in reach onto stacks of this one: each is moved under the rules of <c>Add</c>, then joined.</summary>
+    private async ValueTask<PyValue> MergeAcrossSpaceAsync(ServiceCall call, Context context, long character, long sourceContainer)
+    {
+        var moved = false;
+        foreach (var (sourceId, destinationId, quantity) in MergeOperations(call))
+        {
+            if (await items.GetAsync(sourceId, call.Cancellation) is not { Singleton: false } from || from.LocationId != sourceContainer ||
+                await items.GetAsync(destinationId, call.Cancellation) is not { Singleton: false } to || to.LocationId != context.ItemId ||
+                from.TypeId != to.TypeId || to.OwnerId != character || Eve.Fitting.Slots.IsSlotFlag(from.Flag) ||
+                context.Kind == Kind.Ship && !CharacterShips.IsShipHoldFlag(to.Flag) || quantity > from.Quantity)
+                continue;
+
+            var count = quantity == 0 ? from.Quantity : quantity;
+            if (await space!.MoveAsync(call.Session, sourceId, sourceContainer, context.ItemId, count,
+                    context.Kind == Kind.Ship ? to.Flag : null, call.Cancellation) is not { } arrived)
+                continue;
+            moved = true;
+            if (arrived == destinationId)
+                continue;
+
+            var (changes, _) = await ships.MergeInventoryStacksAsync(character, null, null, [(arrived, destinationId, count)],
+                (stack, target, _, _, _) => Task.FromResult(stack.OwnerId == character && stack.LocationId == context.ItemId &&
+                    target.LocationId == context.ItemId && stack.Flag == target.Flag), call.Cancellation);
+            await SendStackChangesAsync(call.Session, changes, null);
+        }
+        return moved ? PyBool.True : None;
+    }
+
     [Method("MultiMerge")]
     public ValueTask<PyValue> MultiMerge(ServiceCall call) => WithSecureMoveAsync(call, MultiMergeCoreAsync);
 
@@ -1731,6 +1781,10 @@ public sealed partial class InvBrokerService(
         if (ContextOf(call) is not { Kind: Kind.Hangar or Kind.Ship or Kind.Container or Kind.CorporationOffice } context ||
             call.Session.CharacterId is not { } character || IdOf(call.Arg(1)) is not { } sourceContainer)
             return None;
+
+        if (space?.IsInSpace(call.Session) == true && sourceContainer != context.ItemId &&
+            (context.Kind == Kind.Container || context.Kind == Kind.Ship && call.Session.GetInt("shipid") == context.ItemId))
+            return await MergeAcrossSpaceAsync(call, context, character, sourceContainer);
 
         var station = DockedLocationOf(call.Session);
         int? activeSystem = null;
@@ -1759,24 +1813,7 @@ public sealed partial class InvBrokerService(
         }
         var destination = context.Kind == Kind.Hangar ? station!.Value : context.ItemId;
         var corporationId = CorporationIdOf(call.Session);
-        var operations = call.Arg(0) switch
-        {
-            PyList list => list.Items,
-            PyTuple tuple => tuple.Items,
-            _ => [],
-        };
-
-        var parsedOperations = new List<(long SourceId, long DestinationId, long Quantity)>(operations.Count);
-        foreach (var operation in operations)
-        {
-            if (operation is not PyTuple { Items.Count: >= 3 } triple
-                || IdOf(triple.Items[0]) is not { } sourceId || sourceId <= 0
-                || IdOf(triple.Items[1]) is not { } destinationId || destinationId <= 0
-                || IdOf(triple.Items[2]) is not { } quantity || quantity < 0)
-                throw MachoErrors.ThrowUserError("INVENTORY_OPERATION_INVALID");
-            parsedOperations.Add((sourceId, destinationId, quantity));
-        }
-
+        var parsedOperations = MergeOperations(call);
         var (changes, refusal) = await ships.MergeInventoryStacksAsync(character, storage, activeSystem, parsedOperations,
             async (from, to, connection, transaction, token) =>
             {

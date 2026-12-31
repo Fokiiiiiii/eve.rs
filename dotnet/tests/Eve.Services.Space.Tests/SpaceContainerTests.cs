@@ -758,6 +758,27 @@ public class SpaceContainerTests
     }
 
     [PgFact]
+    public async Task MultiMerge_joins_a_stack_of_a_can_with_the_ships_and_back()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (flying, can) = await WithACanAsync(rig, 10);
+        var hull = flying.Character.ShipId;
+        var held = await CreateTritaniumStackAsync(flying, hull, CharacterShips.CargoFlag, 6);
+        var loot = await CreateTritaniumStackAsync(flying, can, CharacterShips.ContainerFlag, 9);
+        var ship = await rig.BindInventoryShipInSpaceAsync(flying.Session);
+        var box = Rig.OidOf(await rig.InventoryCallAsync(flying.Session, "GetInventoryFromId", null, [InventoryWire.Id(can)]));
+        PyList Drop(long from, long to, int count) => new([Py.Tuple(InventoryWire.Id(from), InventoryWire.Id(to), new PyInt(count))]);
+
+        Assert.Equal(PyBool.True, await rig.InventoryCallAsync(flying.Session, "MultiMerge", ship, [Drop(loot, held, 4), InventoryWire.Id(can)]));
+        Assert.Equal(10, (await rig.Items.GetAsync(held))!.Quantity);
+        Assert.Equal(5, (await rig.Items.GetAsync(loot))!.Quantity);
+
+        Assert.Equal(PyBool.True, await rig.InventoryCallAsync(flying.Session, "MultiMerge", box, [Drop(held, loot, 3), InventoryWire.Id(hull)]));
+        Assert.Equal(7, (await rig.Items.GetAsync(held))!.Quantity);
+        Assert.Equal(8, (await rig.Items.GetAsync(loot))!.Quantity);
+    }
+
+    [PgFact]
     public async Task MultiAdd_deposits_an_entire_batch_into_an_ordinary_space_container_only_when_it_fits()
     {
         await using var rig = await Rig.CreateAsync();

@@ -151,6 +151,7 @@ public static class PlanetAttributes
         PlanetAttr.Capacity, PlanetAttr.PowerOutput, PlanetAttr.PowerLoad, PlanetAttr.CpuOutput, PlanetAttr.CpuLoad, PlanetAttr.PinCycleTime,
         PlanetAttr.PinExtractionQuantity, PlanetAttr.PlanetRestriction, PlanetAttr.LogisticalCapacity, PlanetAttr.PowerLoadPerKm, PlanetAttr.CpuLoadPerKm,
         PlanetAttr.CpuLoadLevelModifier, PlanetAttr.PowerLoadLevelModifier, PlanetAttr.EcuMaxVolume, PlanetAttr.EcuDecayFactor, PlanetAttr.EcuOverlapFactor,
+        PlanetAttr.ExtractorDepletionRange, PlanetAttr.ExtractorDepletionRate,
         PlanetAttr.ImportTax, PlanetAttr.ExportTax, PlanetAttr.ImportTaxMultiplier,
         PlanetAttr.EcuNoiseFactor, PlanetAttr.EcuAreaOfInfluence, PlanetAttr.ExtractorHeadCpu, PlanetAttr.ExtractorHeadPower,
     ];

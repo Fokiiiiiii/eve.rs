@@ -542,12 +542,21 @@ public class DroneHostTests
     }
 
     [PgFact]
-    public async Task A_combat_logoff_sends_its_reason_and_reentry_sees_the_scooped_drone_once()
+    public async Task A_returning_pilot_keeps_the_scooped_drone_and_can_reconnect_to_the_one_left_in_space()
     {
         await using var rig = await Rig.CreateAsync();
-        var flying = await FlyingWithADroneAsync(rig);
+        var flying = await FlyingWithADroneAsync(rig, skill: 2);
         var shipId = (long)flying.Session.GetInt("shipid")!.Value;
+        long farDrone;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            farDrone = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(Hobgoblin, flying.Character, shipId, CharacterShips.DroneBayFlag, 1, true));
+            await transaction.CommitAsync();
+        }
         await LaunchAsync(flying);
+        await LaunchAsync(flying with { Drone = farDrone });
         rig.Space.CrimewatchStateOf = (_, _) => Task.FromResult(new Eve.Crimewatch.CombatState(
             0, 0, rig.Now + Eve.Crimewatch.CombatState.NpcDurationMs, 0, Eve.Crimewatch.Flag.None, 0, flying.System));
 
@@ -569,6 +578,8 @@ public class DroneHostTests
         };
         try
         {
+            var departure = new SimDroneReleased((ulong)flying.Session.SessionId, farDrone, [7500, 0, 0]);
+            rig.Sim.Say(departure);
             rig.Sim.Say(new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone, SimCondition.Full));
             await storeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -603,6 +614,23 @@ public class DroneHostTests
             Assert.Single(bay, drone => drone.Drone.Id == flying.Drone);
             var item = (await rig.Items.GetAsync(flying.Drone))!;
             Assert.Equal((flying.Character, shipId, CharacterShips.DroneBayFlag), (item.OwnerId, item.LocationId, item.Flag));
+
+            var far = Assert.IsType<Item>(await rig.Items.GetAsync(farDrone));
+            Assert.Equal((flying.Character, (long)flying.System, CharacterShips.InSpaceFlag), (far.OwnerId, far.LocationId, far.Flag));
+            var entity = await rig.BindEntityAsync(reconnecting);
+            var result = Assert.IsType<PyDict>(await rig.EntityCallAsync(reconnecting, "CmdReconnectToDrones", entity,
+                new PyList([InventoryWire.Id(farDrone)])));
+            Assert.Empty(result.Entries);
+            Assert.Contains(rig.Sim.Heard.OfType<SimDroneCommand>(), command =>
+                command.SessionId == (ulong)reconnecting.SessionId && command.Command == SimDroneCommands.Reconnect &&
+                command.DroneIds.SequenceEqual([farDrone]));
+
+            // The old session's release cannot revoke control granted to the returning pilot.
+            rig.Sim.Say(departure);
+            await rig.Drones.CommandAsync(reconnecting, SimDroneCommands.ReturnHome, shipId, [farDrone], CancellationToken.None);
+            Assert.Contains(rig.Sim.Heard.OfType<SimDroneCommand>(), command =>
+                command.SessionId == (ulong)reconnecting.SessionId && command.Command == SimDroneCommands.ReturnHome &&
+                command.DroneIds.SequenceEqual([farDrone]));
         }
         finally
         {

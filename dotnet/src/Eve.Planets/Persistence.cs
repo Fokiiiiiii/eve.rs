@@ -133,6 +133,50 @@ public sealed class PlanetStore(NpgsqlDataSource source, string schema = PlanetS
         return result;
     }
 
+    public async Task<IReadOnlyList<DepletionEvent>> ReadDepletionAsync(long planetId, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        return await ReadDepletionAsync(connection, null, planetId, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DepletionEvent>> LockDepletionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long planetId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(hashtextextended('eve.pi.resources:' || $1::text, 0))", connection, transaction)
+        {
+            Parameters = { new() { Value = planetId } },
+        };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        return await ReadDepletionAsync(connection, transaction, planetId, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<DepletionEvent>> ReadDepletionAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        long planetId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            $"SELECT events::text FROM {schema}.resource_depletion WHERE planet_id = $1", connection, transaction)
+        {
+            Parameters = { new() { Value = planetId } },
+        };
+        return await command.ExecuteScalarAsync(cancellationToken) is string json
+            ? JsonSerializer.Deserialize<DepletionEvent[]>(json) ?? throw new InvalidDataException("depletion events are missing")
+            : [];
+    }
+
+    public async Task SaveDepletionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long planetId,
+        IReadOnlyList<DepletionEvent> events, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"""
+            INSERT INTO {schema}.resource_depletion (planet_id, events) VALUES ($1, $2::jsonb)
+            ON CONFLICT (planet_id) DO UPDATE SET events = EXCLUDED.events
+            """, connection, transaction)
+        {
+            Parameters = { new() { Value = planetId }, new() { Value = JsonSerializer.Serialize(events) } },
+        };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<ColonyDocument?> LockAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long ownerId, long planetId, CancellationToken cancellationToken = default)
     {
         await using var command = new NpgsqlCommand($"SELECT doc::text FROM {schema}.colonies WHERE owner_id = $1 AND planet_id = $2 FOR UPDATE", connection, transaction)

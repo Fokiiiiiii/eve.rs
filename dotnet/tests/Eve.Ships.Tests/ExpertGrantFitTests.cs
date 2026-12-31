@@ -15,14 +15,18 @@ public class ExpertGrantFitTests
     private const int CoreShipOperations = 57208; // grants Hull Upgrades at level 5 for seven days
 
     [PgFact]
-    public async Task An_expert_system_allows_a_fitted_module_to_online_and_the_module_is_refused_after_the_lapse()
+    public async Task An_expert_system_allows_an_alpha_pilot_to_online_a_module_above_the_clone_cap_until_it_lapses()
     {
         await using var rig = await Rig.CreateAsync();
         var c = await rig.NewCharacterAsync();
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var store = new PgExpertSystemStore(rig.Source, rig.SkillsSchema);
         var expert = new ExpertSystems(ExpertSystemCatalog.LoadEmbedded(), store, () => now);
-        var withExpert = new CharacterShips(rig.Source, rig.Statics, rig.Characters, rig.Items, rig.Skills, rig.Modules, expertSystems: expert);
+        var withExpert = new CharacterShips(rig.Source, rig.Statics, rig.Characters, rig.Items, rig.Skills, rig.Modules, expertSystems: expert)
+        {
+            CloneSkillLimits = (_, skills) => skills.Select(skill =>
+                skill.TypeId == HullUpgrades ? skill with { Level = Math.Min(skill.Level, 3) } : skill).ToArray(),
+        };
 
         // no expert system: Damage Control II needs Hull Upgrades at 4 and the pilot has none
         var control = await rig.GiveAsync(c.CharacterId, Rig.DamageControlII);
@@ -40,6 +44,8 @@ public class ExpertGrantFitTests
             await store.UpsertAsync(connection, transaction, new ExpertSystemEntry(c.CharacterId, CoreShipOperations, now, now + 7 * ExpertSystemRules.Day, null, "item", now));
             await transaction.CommitAsync();
         }
+        var granted = Assert.IsType<ShipSnapshot>(await withExpert.LoadAsync(c.CharacterId));
+        Assert.Equal(5, granted.Skills.Single(skill => skill.TypeId == HullUpgrades).Level);
         Assert.IsType<ShipChanged>(await withExpert.SetOnlineAsync(c.CharacterId, c.ShipId, control, online: true));
         Assert.Equal(ItemState.Online, (await rig.Modules.StatesAsync([control]))[control]);
 

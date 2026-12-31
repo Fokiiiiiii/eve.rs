@@ -73,6 +73,32 @@ public sealed partial class DogmaIMService
             await modules.RefreshShipAsync(session, CancellationToken.None);
     }
 
+    public async Task<(bool Handled, bool Accepted, long ChargeItemId)> TopUpFittedChargeInSpaceAsync(
+        ClientSession session, long shipId, int slot, IReadOnlyList<long> stackIds, long sourceId, long? quantity,
+        CancellationToken cancellationToken)
+    {
+        if (session.CharacterId is not { } characterId || session.GetInt("shipid") != shipId)
+            return (false, false, 0);
+
+        long? sourceOwner = null;
+        if (sourceId != shipId)
+        {
+            if (ammoContainerSourceOwner is not { } resolveOwner ||
+                (sourceOwner = await resolveOwner(session, characterId, shipId, sourceId, cancellationToken)) is null)
+                return (false, false, 0);
+        }
+        var (plan, loadedId) = await ships.PlanInventoryChargeReloadAsync(characterId, shipId, slot, stackIds, sourceId, quantity,
+            sourceOwner, cancellationToken);
+        if (plan is null)
+            return (loadedId > 0, loadedId > 0, loadedId);
+        if (!await QueueReloadAsync(session, characterId, [plan]))
+            return (true, false, 0);
+
+        if (plan.ReloadMs <= 0 && loadedId == 0 && await ships.LoadAsync(characterId, cancellationToken) is { } snapshot)
+            loadedId = snapshot.Charges.FirstOrDefault(item => item.Flag == slot)?.Id ?? 0;
+        return (true, true, loadedId);
+    }
+
     private async Task<bool> LoadInSpaceAsync(
         ClientSession session, long characterId, long shipId, IReadOnlyList<long> moduleIds, IReadOnlyList<long> chargeItemIds, long ammoLocationId,
         CancellationToken cancellationToken, long? sourceOwnerId = null)

@@ -130,9 +130,9 @@ public sealed partial class CharacterShips(
         var grants = await GrantsOfAsync(characterId, cancellationToken);
         var now = await ShipSnapshot.LoadAsync(statics, characters, items, skills, modules, characterId, LearningOf(characterId), cancellationToken, expertGrants: grants, cloneSkillLimits: CloneSkillLimits);
         if (now is null) return (null, [], false, false);
-        var previous = (grantsBefore ?? grants) is { Count: > 0 } priorGrants ? ExpertSystemRules.Effective(before, priorGrants) : before;
-        if (!previousWasOmega && CloneSkillLimits is { } limits)
-            previous = limits(now.Character, previous);
+        var previous = !previousWasOmega && CloneSkillLimits is { } limits ? limits(now.Character, before) : before;
+        if ((grantsBefore ?? grants) is { Count: > 0 } priorGrants)
+            previous = ExpertSystemRules.Effective(previous, priorGrants);
         await statics.EnsureTypesAsync(previous.Select(skill => skill.TypeId), cancellationToken);
         var was = now.WithPreviousSkills(statics, previous);
         const int cloneJumpCooldown = 1921;

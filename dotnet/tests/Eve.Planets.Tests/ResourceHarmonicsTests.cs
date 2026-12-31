@@ -31,4 +31,46 @@ public class ResourceHarmonicsTests
         Assert.Equal(0.1 * Math.Sqrt(16 * Math.PI / 15), fine[4], 6);
         Assert.All(fine[5..], coefficient => Assert.InRange(coefficient, -1e-6f, 1e-6f));
     }
+
+    [Fact]
+    public void An_installed_program_reduces_another_colonys_scan_and_quote_until_the_layer_recovers()
+    {
+        const int ecuType = 1, resource = 3;
+        const long planet = 2, start = PlanetRules.Hour;
+        var head = new Head(0, Math.PI / 2, Math.PI / 4);
+        var baseline = new DirectionalField();
+        var depletion = new ResourceDepletion(baseline, planet, start);
+        var catalog = new PlanetCatalog(new Dictionary<int, TypeInfo>
+        {
+            [ecuType] = new(ecuType, PlanetGroups.Ecu, 0, 0, null,
+                new Dictionary<int, double> { [PlanetAttr.EcuMaxVolume] = 10_000 }),
+        }, new Dictionary<int, Schematic>());
+        var first = new Colony(catalog, depletion, planet, 11, 1, 10) { CurrentSimTime = start };
+        var second = new Pin { Id = 20, OwnerId = 20, TypeId = ecuType, Kind = PinKind.Ecu, Heads = [head] };
+        first.Pins[10] = new Pin { Id = 10, OwnerId = 10, TypeId = ecuType, Kind = PinKind.Ecu, Heads = [head] };
+        long Quote(IResourceField field) =>
+            Colony.ProgramResult(catalog, field, planet, [second], second.Id, resource, [head], PlanetRules.RadiusMin).MaxValue;
+        var before = Quote(baseline);
+
+        first.InstallProgram(10, resource, PlanetRules.RadiusMin);
+
+        var entry = Assert.Single(depletion.Events);
+        var scan = new ResourceDepletion(baseline, planet, entry.ExpiryTime);
+        scan.Load(depletion.Events);
+        Assert.True(Quote(scan) < before);
+        Assert.True(ResourceHarmonics.Project(scan, planet, resource, 4)[0] < ResourceHarmonics.Project(baseline, planet, resource, 4)[0]);
+        var theta = Math.Tau - head.Longitude;
+        Assert.Equal(entry.Strength, scan.PressureAt(planet, resource, theta, head.Latitude), 8);
+        Assert.Equal(0, scan.PressureAt(planet, resource + 1, theta, head.Latitude));
+        Assert.Equal(0, scan.PressureAt(planet + 1, resource, theta, head.Latitude));
+
+        var recovering = new ResourceDepletion(baseline, planet, entry.ExpiryTime + 96 * PlanetRules.Hour);
+        recovering.Load(depletion.Events);
+        Assert.Equal(entry.Strength / Math.E, recovering.PressureAt(planet, resource, theta, head.Latitude), 8);
+        Assert.InRange(Quote(recovering), Quote(scan) + 1, before - 1);
+
+        var recovered = new ResourceDepletion(baseline, planet, entry.ExpiryTime + 5 * 96 * PlanetRules.Hour);
+        recovered.Load(depletion.Events);
+        Assert.Equal(before, Quote(recovered));
+    }
 }

@@ -215,7 +215,8 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 throw MachoErrors.ThrowUserError("CannotManagePlanetWithoutCommandCenter");
             var headRadius = Number(call.Arg(3));
             if (!double.IsFinite(headRadius)) headRadius = PlanetRules.RadiusMin;
-            var result = Colony.ProgramResult(catalog, field, planetId, pins, pinId, resourceType, heads,
+            var depleted = await DepletedFieldAsync(planetId, call.Cancellation);
+            var result = Colony.ProgramResult(catalog, depleted, planetId, pins, pinId, resourceType, heads,
                 Math.Clamp(headRadius, PlanetRules.RadiusMin, PlanetRules.RadiusMax));
             return Py.Tuple(new PyInt(result.MaxValue), new PyLong(result.CycleTime), new PyInt(result.NumCycles));
         }
@@ -241,15 +242,23 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             var body = await BodyAsync(planetId, call.Cancellation);
             if (PlanetSurvey.ResourcesOf(body.TypeId).Contains((int)type.Value))
             {
-                return ResourceLayer(planetId, (int)type.Value, bands, proximity);
+                return await ResourceLayerAsync(planetId, (int)type.Value, bands, proximity, call.Cancellation);
             }
         }
         return Py.KeyVal(("data", PyNone.Instance), ("numBands", new PyInt(Integral(Read("oldBand")) ?? 0)), ("proximity", proximity));
     }
 
-    private PyValue ResourceLayer(long planetId, int resourceType, int bands, PyValue proximity)
+    private async Task<ResourceDepletion> DepletedFieldAsync(long planetId, CancellationToken cancellationToken)
     {
-        var coefficients = ResourceHarmonics.Project(field, planetId, resourceType, bands);
+        var depleted = new ResourceDepletion(field, planetId, Ticks());
+        depleted.Load(await store.ReadDepletionAsync(planetId, cancellationToken));
+        return depleted;
+    }
+
+    private async Task<PyValue> ResourceLayerAsync(long planetId, int resourceType, int bands, PyValue proximity, CancellationToken cancellationToken)
+    {
+        var depleted = await DepletedFieldAsync(planetId, cancellationToken);
+        var coefficients = ResourceHarmonics.Project(depleted, planetId, resourceType, bands);
         var bytes = new byte[coefficients.Length * sizeof(float)];
         for (var i = 0; i < coefficients.Length; i++)
             BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(i * sizeof(float)), coefficients[i]);
@@ -273,14 +282,15 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         PyDict Map(Func<int, double> value) => new([.. resourceTypes.Select(type =>
             new KeyValuePair<PyValue, PyValue>(new PyInt(type), new PyReal(value(type))))]);
 
-        // The resource field used by the survey has no separate depletion layer.
-        var distribution = Map(type => field.ValueAt(planetId, type, theta, phi));
+        var depleted = await DepletedFieldAsync(planetId, call.Cancellation);
+        double Base(int type) => field.ValueAt(planetId, type, theta, phi);
+        double Pressure(int type) => depleted.PressureAt(planetId, type, theta, phi);
         return Py.Dict(
-            ("base", distribution),
+            ("base", Map(Base)),
             ("quality", Map(type => PlanetSurvey.QualityOf(field, planetId, type))),
-            ("deplete", Map(_ => 0)),
-            ("raw", distribution),
-            ("final", distribution));
+            ("deplete", Map(Pressure)),
+            ("raw", Map(type => Base(type) - Pressure(type))),
+            ("final", Map(type => depleted.ValueAt(planetId, type, theta, phi))));
     }
 
     [Method("GMGetCompleteResource")]
@@ -294,7 +304,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         var planetId = PlanetOf(call);
         var body = await BodyAsync(planetId, call.Cancellation);
         return PlanetSurvey.ResourcesOf(body.TypeId).Contains((int)type)
-            ? ResourceLayer(planetId, (int)type, ResourceHarmonics.MaxBands, PyNone.Instance)
+            ? await ResourceLayerAsync(planetId, (int)type, ResourceHarmonics.MaxBands, PyNone.Instance, call.Cancellation)
             : PyNone.Instance;
     }
 
@@ -573,7 +583,9 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         var doc = await store.LockAsync(connection, transaction, owner, planetId, cancellationToken);
         var nowUnixMs = nowMs();
         var now = Py.FileTimeFromUnixMs(nowUnixMs);
-        var colony = doc?.ToColony(catalog, field) ?? await NewColonyAsync(owner, planetId, now, cancellationToken);
+        var depleted = new ResourceDepletion(field, planetId, now);
+        var colony = doc?.ToColony(catalog, depleted) ??
+            new Colony(catalog, depleted, planetId, body.TypeId, body.Radius, owner) { CurrentSimTime = now };
         colony.RunTo(now);
         var hadPins = colony.Pins.Count > 0;
         var commands = await build(colony, context);
@@ -583,7 +595,11 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         var consolidation = otherColonies > 0 ? await SkillLevelAsync(connection, transaction, owner, TypeInterplanetaryConsolidation, cancellationToken) : 0;
         var upgrades = commands.Any(command => command is UpgradeCommandCenterCommand)
             ? await SkillLevelAsync(connection, transaction, owner, TypeCommandCenterUpgrade, cancellationToken) : 0;
+        if (commands.Any(command => command is InstallProgramCommand { TypeId: not null }))
+            depleted.Load(await store.LockDepletionAsync(connection, transaction, planetId, cancellationToken));
         var outcome = colony.ApplyCommands(commands, new ColonyContext(otherColonies, consolidation, upgrades, long.MaxValue));
+        if (depleted.Changed)
+            await store.SaveDepletionAsync(connection, transaction, planetId, depleted.Events, cancellationToken);
         var balance = extra is null ? null : await extra(connection, transaction, nowUnixMs);
         if (beforeRemoval.Length != 0)
             await items.DeleteOwnedAtAsync(connection, transaction, beforeRemoval.Where(id => !colony.Pins.ContainsKey(id)).ToArray(),
@@ -653,13 +669,6 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
 
     private static MachoWrappedException NotEnoughPlanetaryFunds(decimal amount, decimal balance) =>
         MachoErrors.ThrowUserError("NotEnoughMoney", ("amount", new PyReal((double)amount)), ("balance", new PyReal((double)balance)));
-
-    /// <summary>The colony of a planet the character has not used yet: empty, on the planet's type and radius.</summary>
-    private async Task<Colony> NewColonyAsync(long owner, long planetId, long now, CancellationToken cancellationToken)
-    {
-        var body = await BodyAsync(planetId, cancellationToken);
-        return new Colony(catalog, field, planetId, body.TypeId, body.Radius, owner) { CurrentSimTime = now };
-    }
 
     private static async Task LockOwnerColoniesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         long owner, CancellationToken cancellationToken)

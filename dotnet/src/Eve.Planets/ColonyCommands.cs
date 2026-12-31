@@ -556,6 +556,8 @@ public sealed partial class Colony
         }
 
         InstallProgramOn(ecu, type: typeId.Value, headRadius, qtyToDistribute, cycle, numCycles);
+        if (Field is ResourceDepletion depletion)
+            depletion.Record(ecu, Catalog.Type(ecu.TypeId));
         if (processRouteQty.Count + storageRouteQty.Count == 0) return;
 
         foreach (var (routeId, formerQty) in processRouteQty)

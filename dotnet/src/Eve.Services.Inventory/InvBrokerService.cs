@@ -27,6 +27,8 @@ public sealed partial class InvBrokerService(
     Func<long, long, CancellationToken, ValueTask<NpcCorporationOffice?>>? readNpcCorporationOffice = null) : IBoundObjectReleaseHandler, IContractInventoryReader, IShipInventoryBinding
 {
     public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, long, long, long, int, CancellationToken, Task<bool>>? LockCorporationHangarTakeAsync { get; init; }
+    public Func<ClientSession, long, int, IReadOnlyList<long>, long, long?, CancellationToken, Task<(bool Handled, bool Accepted, long ChargeItemId)>>?
+        TopUpFittedChargeInSpaceAsync { get; set; }
 
     /// <summary>The container the client asks for to get the hangar of the station it is docked at.</summary>
     public const int ContainerHangar = 10004;
@@ -1969,6 +1971,13 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 return await space.MoveAsync(call.Session, itemId, source, context.ItemId, quantity, bay, call.Cancellation) is { } stored
                     ? InventoryWire.Id(stored) : None;
             }
+            if (context.Kind == Kind.Ship && context.ItemId == call.Session.GetInt("shipid") &&
+                flag is { } chargeSlot && Eve.Fitting.Slots.IsSlotFlag(chargeSlot) && TopUpFittedChargeInSpaceAsync is { } topUp)
+            {
+                var result = await topUp(call.Session, context.ItemId, chargeSlot, [itemId], source, quantity, call.Cancellation);
+                if (result.Handled)
+                    return result.ChargeItemId > 0 ? InventoryWire.Id(result.ChargeItemId) : None;
+            }
             if (await TryDepotMoveAsync(call, context, source, [itemId], flag, quantity, bulk: false) is { } refitted)
                 return refitted;
             if (context.Kind == Kind.Ship && flag == CharacterShips.DroneBayFlag)
@@ -2248,6 +2257,14 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             return await space.MoveAllAsync(call.Session, ids, source, context.ItemId,
                 flag == 0 ? CharacterShips.ContainerFlag : (int)flag, quantity, call.Cancellation) == true ? PyBool.True : None;
         }
+        var fittedChargeSlot = context.Kind == Kind.Ship && Eve.Fitting.Slots.IsSlotFlag((int)flag);
+        if (fittedChargeSlot && context.ItemId == call.Session.GetInt("shipid") &&
+            space?.IsInSpace(call.Session) == true && TopUpFittedChargeInSpaceAsync is { } topUp)
+        {
+            var result = await topUp(call.Session, context.ItemId, (int)flag, ids, source, quantity, call.Cancellation);
+            if (result.Handled)
+                return result.Accepted ? PyBool.True : None;
+        }
         if (await TryDepotMoveAsync(call, context, source, ids, (int)flag, quantity, bulk: true) is { } refitted)
             return refitted;
         if (context.Kind == Kind.Container && flag is CharacterShips.CargoFlag or CharacterShips.ContainerFlag &&
@@ -2263,7 +2280,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             return await space.MoveAllAsync(call.Session, ids, source, context.ItemId, (int)flag, quantity, call.Cancellation) == true
                 ? PyBool.True : None;
         }
-        if (flag != 0 && !CharacterShips.IsShipHoldFlag((int)flag) && !corporationDestination && !personalHangarDestination && !bayDestination)
+        if (flag != 0 && !fittedChargeSlot && !CharacterShips.IsShipHoldFlag((int)flag) && !corporationDestination && !personalHangarDestination && !bayDestination)
             return None;
 
         if (space is not null && space.IsInSpace(call.Session))
@@ -2379,6 +2396,12 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             if (await items.GetAsync(itemId, call.Cancellation) is not { } item || item.Flag == ItemFlags.AssetSafety
                 || (fromOffice ? !MatchesOfficeSource(item, office!) : item.LocationId != source))
                 continue;
+            if (fittedChargeSlot)
+            {
+                await statics.EnsureTypesAsync([item.TypeId], call.Cancellation);
+                if (statics.Type(item.TypeId)?.CategoryId != 8 || Eve.Fitting.Slots.IsSlotFlag(item.Flag))
+                    continue;
+            }
             if (fitting && flag == ItemFlags.Hangar && Eve.Fitting.Slots.IsSlotFlag(item.Flag))
             {
                 moved |= await MoveControlledFitItemAsync(call, context.ItemId, character, itemId, explicitFlag) is not PyNone;
@@ -2417,9 +2440,13 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 : await ships.MoveAsync(character, itemId, itemSource, destinationId, (int)flag, quantity,
                     call.Cancellation, sourceOwnerId, destinationOwnerId,
                     structureHull: bayHull, structureSourceFlag: baySourceFlag, officeSource: officeSource,
-                    authorizeOfficeTake: authorizeOfficeTake);
+                    authorizeOfficeTake: authorizeOfficeTake, loadFittedCharge: fittedChargeSlot);
             switch (outcome)
             {
+                case Reloaded loaded:
+                    ShipNotifications.SendAmmo(call.Session, character, loaded, DogmaRow, Py.FileTimeFromUnixMs(nowUnixMs()));
+                    moved = true;
+                    break;
                 case ShipChanged changed:
                     await SendDockedMoveAsync(call.Session, character, changed, office);
                     NotifyStructureBayMove(call.Session, bayHull, changed);

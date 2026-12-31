@@ -901,7 +901,9 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 case SimDroneScooped scooped when _launched.TryGetValue(scooped.DroneId, out var taken) && taken.Controller == scooped.SessionId:
                     QueueScoop(new PendingScoop(taken, taken.Pilot, taken.CharacterId, taken.ShipId, taken.SolarSystemId), scooped.Condition, abandoned: false);
                     break;
-                case SimDroneReleased released when _launched.TryRemove(released.DroneId, out var gone):
+                case SimDroneReleased released when _launched.TryGetValue(released.DroneId, out var gone)
+                    && gone.Controller == released.SessionId
+                    && _launched.TryRemove(new KeyValuePair<long, Launched>(released.DroneId, gone)):
                     _letGo.TryRemove(released.DroneId, out _);
                     _abandoned[released.DroneId] = gone;
                     NotifyLetGo(gone);

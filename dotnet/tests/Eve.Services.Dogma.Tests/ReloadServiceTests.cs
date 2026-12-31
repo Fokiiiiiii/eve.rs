@@ -126,6 +126,83 @@ public class ReloadServiceTests
         Assert.Equal([$"{f.Gun} {Antimatter} Add {{ Capacity = 80, Available = 200, CrystalWear =  }}"], f.Rig.Rounds.Asked);
     }
 
+    private sealed class InventorySpace : ISpaceContainers
+    {
+        public bool IsInSpace(ClientSession session) => session.DockedLocationId is null;
+        public int? SolarSystemOf(ClientSession session) => IsInSpace(session) ? (int)System : null;
+        public Task<Item?> OpenAsync(ClientSession session, long id, CancellationToken cancellationToken) => Task.FromResult<Item?>(null);
+        public Task<long?> MoveAsync(ClientSession session, long itemId, long sourceId, long destinationId, long? quantity, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("A charge drop must not use the ordinary container move path.");
+        public Task<bool?> MoveAllAsync(ClientSession session, IReadOnlyList<long> ids, long sourceId, long destinationId, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("A charge drop must not use the ordinary container move path.");
+        public Task RefreshShipNameAsync(ClientSession session, long id, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task<IReadOnlyList<long>> JettisonAsync(ClientSession session, IReadOnlyList<long> ids, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+
+    [PgFact]
+    public async Task Fitted_charge_drops_top_up_from_selected_stacks_immediately_docked_and_after_a_reload_in_space()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync();
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(c.CharacterId, c.ShipId + 3, c.ShipId, Rig.Station, ItemFlags.Hangar, null));
+        var gun = (await rig.Ships.GrantAsync(c.CharacterId, RailgunI, 1, singleton: true))!.Single().After.Id;
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(c.CharacterId, gun, Rig.Station, c.ShipId, Slot, 1));
+        var charge = await PutAsync(rig, c.CharacterId, c.ShipId, Slot, Antimatter, 30);
+        var first = await PutAsync(rig, c.CharacterId, c.ShipId, Cargo, Antimatter, 100);
+        var second = await PutAsync(rig, c.CharacterId, c.ShipId, Cargo, Antimatter, 100);
+        var untouched = await PutAsync(rig, c.CharacterId, c.ShipId, Cargo, Antimatter, 100);
+        var broker = new Eve.Services.Inventory.InvBrokerService(rig.Items, new ItemTypeCatalog(new Eve.Sde.SdeReader(rig.Source)),
+            new Eve.Universe.StationCatalog([]), rig.Ships, rig.Statics, () => Rig.ClockMs, new InventorySpace())
+        {
+            TopUpFittedChargeInSpaceAsync = rig.Service.TopUpFittedChargeInSpaceAsync,
+        };
+        var session = Rig.Session(c.CharacterId);
+        var ship = InventoryWire.Id(c.ShipId);
+        session.Set("shipid", ship);
+
+        ValueTask<PyValue> Call(string method, PyValue[] args, string? bound = null, PyValue? kwargs = null) =>
+            ((IService)broker).CallAsync(new ServiceCall
+            {
+                Method = method, Args = args, Session = session, CallId = new PyInt(1),
+                BoundObjectId = bound, Kwargs = kwargs ?? PyNone.Instance,
+            });
+        async Task<long> Count(long id) => (await rig.Items.GetAsync(id))!.Quantity;
+
+        var oid = Rig.OidOf(await Call("GetInventoryFromId", [ship]));
+        var selected = new PyList([InventoryWire.Id(first), InventoryWire.Id(second)]);
+        PyValue DropOptions(int count) => Py.Dict(("flag", new PyInt(Slot)), ("qty", new PyInt(count)));
+        Assert.Equal(PyBool.True, await Call("MultiAdd", [selected, ship], oid, DropOptions(7)));
+        Assert.Equal((44L, 93L, 93L), (await Count(charge), await Count(first), await Count(second)));
+        Assert.Empty(rig.Delay.Asked);
+
+        Assert.NotNull((await rig.Ships.UndockAsync(c.CharacterId)).Moved);
+        session.Set("stationid", PyNone.Instance);
+        session.Set("solarsystemid", new PyLong(System));
+        oid = Rig.OidOf(await Call("GetInventoryFromId", [ship]));
+        Events.Of(session);
+
+        Assert.Equal(InventoryWire.Id(charge), await Call("Add", [InventoryWire.Id(first), ship], oid, DropOptions(7)));
+        Assert.Equal([TimeSpan.FromSeconds(5)], rig.Delay.Asked);
+        Assert.Equal(["OnModuleAttributeChanges", "OnChargeBeingLoadedToModule"], Events.Of(session).Select(evt => evt.Name));
+        Assert.Equal((44L, 93L), (await Count(charge), await Count(first)));
+        Assert.IsType<PyNone>(await Call("MultiAdd", [selected, ship], oid, DropOptions(20)));
+        Assert.Empty(Events.Of(session));
+        Assert.Single(rig.Delay.Asked);
+        rig.Delay.Release();
+        await UntilAsync(session, 3);
+        Assert.Equal((51L, 86L), (await Count(charge), await Count(first)));
+
+        var reversed = new PyList([InventoryWire.Id(second), InventoryWire.Id(first)]);
+        Assert.Equal(PyBool.True, await Call("MultiAdd", [reversed, ship], oid, DropOptions(20)));
+        Assert.Equal((51L, 86L, 93L), (await Count(charge), await Count(first), await Count(second)));
+        rig.Delay.Release();
+        await UntilAsync(session, 5);
+        Assert.Equal(80, await Count(charge));
+        Assert.Equal((77L, 73L), (await Count(first), await Count(second)));
+        Assert.Equal(100, await Count(untouched));
+    }
+
     [PgFact]
     public async Task A_gun_that_runs_is_given_what_the_simulation_added_and_the_rounds_the_hold_was_short_of_are_given_back()
     {

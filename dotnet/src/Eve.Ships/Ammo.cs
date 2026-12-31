@@ -59,6 +59,8 @@ public sealed record ReloadPlan(
 {
     public IReadOnlyList<long> BankModuleIds { get; init; } = [];
     public long? BankTargetQuantity { get; init; }
+    public bool TopUpOnly { get; init; }
+    public long? MaxPerSourceStack { get; init; }
     public IReadOnlyList<long> SharedLoadModuleIds { get; init; } = [];
 }
 

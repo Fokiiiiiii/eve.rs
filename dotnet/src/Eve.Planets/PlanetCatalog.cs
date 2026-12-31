@@ -16,6 +16,8 @@ public static class PlanetAttr
     public const int CpuLoadPerKm = 1634;
     public const int CpuLoadLevelModifier = 1635;
     public const int PowerLoadLevelModifier = 1636;
+    public const int ExtractorDepletionRange = 1644;
+    public const int ExtractorDepletionRate = 1645;
     public const int EcuMaxVolume = 1684;
     public const int EcuDecayFactor = 1683;
     public const int EcuOverlapFactor = 1685;

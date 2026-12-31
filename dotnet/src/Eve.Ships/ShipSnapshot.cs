@@ -176,8 +176,9 @@ public sealed class ShipSnapshot
             await modules.ReadShipFittingAsync(shipId, fitted.Select(module => module.Id), cancellationToken);
         var stored = await skills.ForCharacterAsync(characterId, cancellationToken);
         // the levels the character's expert systems grant show in its skills (the training itself runs from the trained levels)
-        var trained = expertGrants is { Count: > 0 } ? ExpertSystemRules.Effective(stored, expertGrants) : stored;
-        trained = cloneSkillLimits?.Invoke(character, trained) ?? trained;
+        var trained = cloneSkillLimits?.Invoke(character, stored) ?? stored;
+        if (expertGrants is { Count: > 0 })
+            trained = ExpertSystemRules.Effective(trained, expertGrants);
         var provenance = await items.Mutations.GetManyAsync([ship.Id, .. contents.Select(i => i.Id)], cancellationToken);
         // what the pilot plugs in and what it has active: the implants and boosters act on the pilot whatever ship it flies
         var augmentations = pilotItems ?? await items.InLocationAsync(characterId, characterId, cancellationToken);

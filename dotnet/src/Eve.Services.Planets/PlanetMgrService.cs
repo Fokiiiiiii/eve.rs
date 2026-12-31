@@ -221,14 +221,35 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             var body = await BodyAsync(planetId, call.Cancellation);
             if (PlanetSurvey.ResourcesOf(body.TypeId).Contains((int)type.Value))
             {
-                var coefficients = ResourceHarmonics.Project(field, planetId, (int)type.Value, bands);
-                var bytes = new byte[coefficients.Length * sizeof(float)];
-                for (var i = 0; i < coefficients.Length; i++)
-                    BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(i * sizeof(float)), coefficients[i]);
-                return Py.KeyVal(("data", new PyBytes(bytes)), ("numBands", new PyInt(bands)), ("proximity", proximity));
+                return ResourceLayer(planetId, (int)type.Value, bands, proximity);
             }
         }
         return Py.KeyVal(("data", PyNone.Instance), ("numBands", new PyInt(Integral(Read("oldBand")) ?? 0)), ("proximity", proximity));
+    }
+
+    private PyValue ResourceLayer(long planetId, int resourceType, int bands, PyValue proximity)
+    {
+        var coefficients = ResourceHarmonics.Project(field, planetId, resourceType, bands);
+        var bytes = new byte[coefficients.Length * sizeof(float)];
+        for (var i = 0; i < coefficients.Length; i++)
+            BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(i * sizeof(float)), coefficients[i]);
+        return Py.KeyVal(("data", new PyBytes(bytes)), ("numBands", new PyInt(bands)), ("proximity", proximity));
+    }
+
+    [Method("GMGetCompleteResource")]
+    public async ValueTask<PyValue> GMGetCompleteResource(ServiceCall call)
+    {
+        if (!GameMasterRoles.Has(call.Session, GameMasterRoles.Gml) ||
+            call.BoundObjectParameters is not { } bound || Integral(bound) is not > 0 ||
+            JsSemantics.StringValue(call.Arg(1)) != "base" ||
+            Integral(call.Arg(0)) is not { } type || type is <= 0 or > int.MaxValue)
+            return PyNone.Instance;
+
+        var planetId = PlanetOf(call);
+        var body = await BodyAsync(planetId, call.Cancellation);
+        return PlanetSurvey.ResourcesOf(body.TypeId).Contains((int)type)
+            ? ResourceLayer(planetId, (int)type, ResourceHarmonics.MaxBands, PyNone.Instance)
+            : PyNone.Instance;
     }
 
     /// <summary>

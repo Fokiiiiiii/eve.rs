@@ -2,6 +2,7 @@ using Eve.Characters;
 using Eve.Dogma;
 using Eve.Fitting;
 using Eve.Inventory;
+using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Ships;
@@ -39,6 +40,85 @@ public class DogmaWireTests
             .Cast<PyList>().SelectMany(batch => batch.Items).Cast<PyTuple>(),
             change => change.Items[3] == new PyInt(cooldownAttribute));
         Assert.Equal(new PyReal(cooldown), update.Items[5]);
+    }
+
+    [Fact]
+    public async Task Bound_dogma_diagnostics_report_effective_values_and_exclude_offline_modules()
+    {
+        const long characterId = 101, shipId = 102, moduleId = 103, offlineId = 104, stationId = 600_001;
+        const int moduleType = 105, hullPoints = 9, effectId = 109;
+        var modifier = new Modifier(ModifierFunc.Item, "itemID", Operation.ModAdd, hullPoints, 0, Literal: 15);
+        var effect = new EffectDef(effectId, "moduleHitpointBonus", EffectDef.Online, [modifier]);
+        var statics = new DogmaStatic([], [effect], [new TypeDef(moduleType, 1, 7,
+            new Dictionary<int, double> { [hullPoints] = 40, [51] = 2_400 }, [effectId])]);
+        var character = new Character(characterId, 1, "", 0, 1, 1, 1, 1, 1373, 1, null, null,
+            stationId, stationId, 30_000_001, 20_000_001, 10_000_001, shipId, DateTimeOffset.UnixEpoch, null, null);
+        var ship = new Item(shipId, 601, characterId, stationId, ItemFlags.Hangar, 1, true, null);
+        var online = new Item(moduleId, moduleType, characterId, shipId, 27, 1, true, null);
+        var offline = new Item(offlineId, moduleType, characterId, shipId, 28, 1, true, null);
+        var world = new DogmaWorld(statics, characterId, shipId);
+        world.Add(new DogmaItem(moduleId, moduleType, characterId, shipId, 27, ItemState.Online));
+        world.Add(new DogmaItem(offlineId, moduleType, characterId, shipId, 28));
+        var snapshot = new ShipSnapshot { Character = character, Ship = ship, Fitted = [online, offline], Skills = [], World = world };
+        var session = new ClientSession { CharacterId = characterId };
+        session.Set("stationid", new PyLong(stationId));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        IService service = new DogmaIMService(statics, null!, () => 0, null!,
+            snapshotProvider: (_, _) => ValueTask.FromResult<ShipSnapshot?>(snapshot));
+        var binding = Assert.IsType<PyTuple>(await service.CallAsync(new ServiceCall
+        {
+            Method = "MachoBindObject", Session = session, Args = [Py.Tuple(new PyLong(stationId), new PyInt(5)), PyNone.Instance],
+        }));
+        var oid = Assert.IsType<string>(BoundObjects.ExtractName(binding.Items[0]));
+        ValueTask<PyValue> Call(string method, params PyValue[] args) =>
+            service.CallAsync(new ServiceCall { Method = method, Session = session, Args = args, BoundObjectId = oid });
+
+        Assert.Equal(new PyList([new PyInt(moduleId)]), await Call("ShipOnlineModules"));
+        var attributes = Assert.IsType<PyDict>(await Call("QueryAllAttributesForItem", new PyLong(moduleId)));
+        Assert.Contains(attributes.Entries, pair => pair.Key == new PyInt(hullPoints) && pair.Value == new PyInt(55));
+        Assert.Equal(new PyInt(40), await Call("QueryAttributeValue", new PyLong(offlineId), new PyInt(hullPoints)));
+        var details = Assert.IsType<PyList>(await Call("FullyDescribeAttribute", new PyLong(moduleId), new PyInt(hullPoints), new PyStr("Inspection")));
+        Assert.Equal(new PyStr("Item ID:103"), details.Items[0]);
+        Assert.Equal(new PyStr("Server value:55"), details.Items[2]);
+        Assert.Equal(new PyStr("Base value:40"), details.Items[3]);
+        Assert.Contains(details.Items.Skip(5), line => line is PyStr text && text.Value.Contains("moduleHitpointBonus", StringComparison.Ordinal));
+
+        Assert.Equal(new PyReal(2_400), await Call("QueryAttributeValue", new PyLong(moduleId), new PyInt(51)));
+        var realDetails = Assert.IsType<PyList>(await Call("FullyDescribeAttribute", new PyLong(moduleId), new PyInt(51)));
+        Assert.Equal(new PyStr("Server value:2400.0"), realDetails.Items[2]);
+
+        session.Set("accountRole", new PyLong(0));
+        Assert.Same(PyNone.Instance, await Call("QueryAttributeValue", new PyLong(moduleId), new PyInt(hullPoints)));
+    }
+
+    [PgFact]
+    public async Task Dogma_inspector_reads_owned_hangar_items_by_id()
+    {
+        const int tritanium = 34, volume = 161;
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = Rig.Session(character.CharacterId);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        var bound = await rig.BindAsync(session);
+        var item = (await rig.Ships.GrantAsync(character.CharacterId, tritanium, 50, singleton: false))!.Single().After;
+        var itemId = new PyLong(item.Id);
+        var volumeId = new PyInt(volume);
+
+        var values = Assert.IsType<PyDict>(await rig.CallAsync(session, "QueryAllAttributesForItem", bound, itemId));
+        Assert.Contains(values.Entries, pair => pair.Key == volumeId && pair.Value == new PyReal(0.01));
+        Assert.Equal(new PyReal(0.01), await rig.CallAsync(session, "QueryAttributeValue", bound, itemId, volumeId));
+        var details = Assert.IsType<PyList>(await rig.CallAsync(session, "FullyDescribeAttribute", bound, itemId, volumeId));
+        Assert.Equal(new PyStr("Server value:0.01"), details.Items[2]);
+        Assert.Equal(new PyStr("Base value:0.01"), details.Items[3]);
+        Assert.Equal(new PyInt(50), await rig.CallAsync(session, "QueryAttributeValue", bound, itemId, new PyInt(805)));
+
+        const int merlin = 603, mass = 4;
+        var spareShip = (await rig.Ships.GrantAsync(character.CharacterId, merlin, 1, singleton: true))!.Single().After;
+        Assert.Equal(DogmaWire.AttributeValue(mass, 997_000),
+            await rig.CallAsync(session, "QueryAttributeValue", bound, new PyLong(spareShip.Id), new PyInt(mass)));
+
+        session.Set("accountRole", new PyLong(0));
+        Assert.Same(PyNone.Instance, await rig.CallAsync(session, "QueryAttributeValue", bound, itemId, volumeId));
     }
 
     [Fact]

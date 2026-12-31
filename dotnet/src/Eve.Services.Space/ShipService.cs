@@ -421,6 +421,12 @@ public sealed partial class ShipService(
         return space.BoardAsync(call.Session, shipId, currentShipId.Value, call.Cancellation);
     }
 
+    [Method("StoreVessel")]
+    public ValueTask<PyValue> StoreVessel(ServiceCall call) =>
+        _binding.Owns(call) && IdOf(call.Arg(0)) is { } destination && destination > 0 && containers is SpaceContainers spaceContainers
+            ? spaceContainers.StoreVesselAsync(call.Session, destination, call.Cancellation)
+            : ValueTask.FromResult(None);
+
     /// <summary><c>BoardStoredShip(sourceID, shipID)</c> swaps the active ship with a ship stored in an accessible maintenance bay.</summary>
     [Method("BoardStoredShip")]
     public async ValueTask<PyValue> BoardStoredShip(ServiceCall call)

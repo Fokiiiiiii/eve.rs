@@ -2094,6 +2094,8 @@ public class SpaceServiceTests
 
         await rig.BeyonceCallAsync(session, "CmdSetSpeedFraction", oid, new PyReal(0.5));
         await rig.BeyonceCallAsync(session, "CmdGotoDirection", oid, new PyReal(1), new PyInt(0), new PyReal(0));
+        Assert.Same(PyNone.Instance, await rig.BeyonceCallAsync(session, "CmdGotoPoint", oid,
+            new PyReal(12.5), new PyInt(-100), new PyLong(9_000_000_000)));
         await rig.BeyonceCallAsync(session, "CmdStop", oid);
         await rig.BeyonceCallAsync(session, "CmdFollowBall", oid, new PyInt((int)Rig.Station), new PyInt(2500));
         await rig.BeyonceCallAsync(session, "CmdOrbit", oid, new PyInt((int)Rig.Station), new PyReal(5000.5));
@@ -2106,6 +2108,7 @@ public class SpaceServiceTests
             {
                 new SimCommand((ulong)session.SessionId, SimCommands.SetSpeedFraction, [0.5]),
                 new SimCommand((ulong)session.SessionId, SimCommands.GotoDirection, [1, 0, 0]),
+                new SimCommand((ulong)session.SessionId, SimCommands.ApproachBookmark, [12.5, -100, 9_000_000_000]),
                 new SimCommand((ulong)session.SessionId, SimCommands.Stop, []),
                 new SimCommand((ulong)session.SessionId, SimCommands.FollowBall, [Rig.Station, 2500]),
                 new SimCommand((ulong)session.SessionId, SimCommands.Orbit, [Rig.Station, 5000.5]),
@@ -2120,10 +2123,38 @@ public class SpaceServiceTests
         await rig.BeyonceCallAsync(session, "CmdStop", "N=65450:999");
         await rig.BeyonceCallAsync(session, "CmdSetSpeedFraction", oid, new PyStr("fast"));
         await rig.BeyonceCallAsync(session, "CmdGotoDirection", oid, new PyReal(1));
+        await rig.BeyonceCallAsync(session, "CmdGotoPoint", oid, new PyReal(1), new PyReal(double.NaN), new PyInt(0));
+        await rig.BeyonceCallAsync(session, "CmdGotoPoint", "N=65450:999", new PyInt(0), new PyInt(0), new PyInt(0));
         await rig.BeyonceCallAsync(session, "CmdFollowBall", oid, new PyStr("station"), new PyInt(500));
         await rig.BeyonceCallAsync(session, "CmdOrbit", "N=65450:999", new PyInt((int)Rig.Station), new PyInt(500));
         await rig.BeyonceCallAsync(session, "CmdAlignTo", oid, new PyInt(0));
-        Assert.Equal(before + 8, rig.Sim.Heard.Count);
+        Assert.Equal(before + 9, rig.Sim.Heard.Count);
+    }
+
+    [PgFact]
+    public async Task Siphon_bracket_reads_type_capacity_and_the_total_volume_of_stored_material()
+    {
+        var (rig, _, session) = await DockedAsync();
+        await using var _ = rig;
+        await InSpaceAsync(rig, session);
+        var oid = await rig.BindBeyonceAsync(session);
+        var owner = session.CharacterId!.Value;
+        var system = session.GetInt("solarsystemid")!.Value;
+        const int smallSiphon = 33477, tritanium = 34;
+        long siphonId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            siphonId = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(smallSiphon, owner, system, CharacterShips.InSpaceFlag, 1, true));
+            await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(tritanium, owner, siphonId, CharacterShips.ContainerFlag, 200, false));
+            await transaction.CommitAsync();
+        }
+        rig.Sim.PositionAnswers[siphonId] = [100, 0, 0];
+
+        Assert.Equal(Py.KeyVal(("capacity", new PyReal(900)), ("used", new PyReal(2))),
+            await rig.BeyonceCallAsync(session, "GetCapacityOfSiphon", oid, new PyLong(siphonId)));
     }
 
     private static string Describe(SimMessage message) => message switch

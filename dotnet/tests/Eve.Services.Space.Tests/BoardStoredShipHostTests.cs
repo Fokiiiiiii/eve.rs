@@ -75,6 +75,79 @@ public sealed class BoardStoredShipHostTests
         Assert.Null(await rig.SpaceItems.GetAsync(scenario.PreviousShipId));
     }
 
+    [PgFact]
+    public async Task StoreVessel_stores_the_active_hull_and_returns_the_new_capsule_id()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.UseShipInventoryService();
+        var scenario = await PrepareAsync(rig, 587);
+        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
+        Events.Of(scenario.Session);
+
+        var result = await rig.RegisteredCallAsync(scenario.Session, scenario.Bound, "StoreVessel", new PyLong(scenario.SourceId));
+
+        var capsuleId = Assert.IsType<PyLong>(result).Value;
+        Assert.Equal(capsuleId, scenario.Session.GetInt("shipid"));
+        Assert.Equal(CharacterShips.CapsuleTypeId, (await rig.Items.GetAsync(capsuleId))!.TypeId);
+        var previous = (await rig.Items.GetAsync(scenario.PreviousShipId))!;
+        Assert.Equal((scenario.CharacterId, scenario.SourceId, CharacterShips.ShipMaintenanceBayFlag),
+            (previous.OwnerId, previous.LocationId, previous.Flag));
+        Assert.Null(await rig.SpaceItems.GetAsync(scenario.PreviousShipId));
+        Assert.Single(Events.Of(scenario.Session), notification => notification.Name == "OnItemChange");
+        Assert.Contains(rig.Sim.Heard.OfType<SimLeave>(), leave =>
+            leave.SessionId == (ulong)scenario.Session.SessionId && leave.Why == LeaveWhy.Stored);
+        Assert.Contains(rig.Sim.Heard.OfType<SimRespawn>(), spawn => spawn.Ship.ShipId == capsuleId);
+
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(
+            scenario.Session, scenario.Bound, "StoreVessel", new PyLong(scenario.SourceId)));
+        Assert.Single(rig.Sim.Heard.OfType<SimRespawn>(), spawn => spawn.Ship.ShipId == capsuleId);
+    }
+
+    [PgFact]
+    public async Task StoreVessel_keeps_the_pilot_and_inventory_in_space_when_the_hold_has_disallowed_cargo()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.UseShipInventoryService();
+        var scenario = await PrepareAsync(rig, 587);
+        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(34, scenario.CharacterId, scenario.PreviousShipId, CharacterShips.CargoFlag, 1, false));
+            await transaction.CommitAsync();
+        }
+        Events.Of(scenario.Session);
+        var before = rig.Sim.Heard.Count;
+
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(
+            scenario.Session, scenario.Bound, "StoreVessel", new PyLong(scenario.SourceId)));
+
+        Assert.Equal(scenario.PreviousShipId, scenario.Session.GetInt("shipid"));
+        var hull = (await rig.Items.GetAsync(scenario.PreviousShipId))!;
+        Assert.Equal((scenario.SystemId, CharacterShips.InSpaceFlag), (hull.LocationId, hull.Flag));
+        Assert.DoesNotContain(Events.Of(scenario.Session), notification => notification.Name == "OnItemChange");
+        Assert.DoesNotContain(rig.Sim.Heard.Skip(before), message => message is SimLeave or SimRespawn);
+    }
+
+    [PgFact]
+    public async Task StoreVessel_reports_CONCORD_pursuit_before_moving_the_hull()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.UseShipInventoryService();
+        var scenario = await PrepareAsync(rig, 587);
+        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>(["concord_pursuit"]);
+
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.RegisteredCallAsync(
+            scenario.Session, scenario.Bound, "StoreVessel", new PyLong(scenario.SourceId)));
+
+        Assert.Equal("CustomNotify", refusal.Error.UserErrorMessage);
+        Assert.Equal(scenario.PreviousShipId, scenario.Session.GetInt("shipid"));
+        var hull = (await rig.Items.GetAsync(scenario.PreviousShipId))!;
+        Assert.Equal((scenario.SystemId, CharacterShips.InSpaceFlag), (hull.LocationId, hull.Flag));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimLeave>(), leave => leave.Why == LeaveWhy.Stored);
+    }
+
     private static async Task<Scenario> PrepareAsync(Rig rig, int activeShipTypeId)
     {
         const int orcaTypeId = 28_606;

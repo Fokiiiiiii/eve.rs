@@ -1,5 +1,13 @@
 # Deviations from the reference server
 
+## Required client data for world RPCs
+
+- `ship.StoreVessel` commits the hull's inventory move and the active capsule together. EveJS moves them separately and attempts to reboard if storage fails (`ship/ejectRuntime.js:1272-1336`). The SDE's maintenance-hold type list 11 and capital-industrial eligibility attribute 1891 govern deposits. The client's entry point is `menusvc.py:2866-2887`.
+- `planetMgr.GMGetCompleteResource` supplies the base layer from the same deterministic field as the extractors and survey (PI design D1). EveJS returns one field for every layer name (`planetMgrService.js:1173-1186`). The native resource layers and the five per-resource maps used by `planetUISvc.py:747-754` are unavailable in the supplied data, so the other GM layers and the local distribution report remain unsupported.
+- Academy lending requires the client offer and fitting binaries named by `academyships/common/data.py` and `evefitting/storage.py`. SDE 3396210 has no academy type list 992. SDE 3720952 has the list, which identifies types but does not associate offers with fittings. The supplied client sources contain the loaders. The server does not enable lending from the type list alone.
+- Dogma inspection uses the active fitting first, followed by persisted dogma for the caller's own inactive ships and inventory. The inspector compares the dictionary, numeric value and description text in `svc_dgmattr.py:227-229,333-343`. An unrecognized item stays unresolved. The EveJS fallback can select the active ship at `dogma/dogmaService/itemInfo.js:1119-1128`.
+
+
 ## Corporation medal fees
 
 Creation and issuance each cost 5,000,000 ISK (per recipient for issuance). Both amounts are unconfirmed estimates based on historical player reports. The client takes the quoted cost from `medals.py:43-48,110-115`. Both fees use the corporation's master wallet. EveJS omits the creation fee and uses the selected corporation wallet division for issuance (`server/src/services/corporation/corpService.js:574-598,691-705`). Confirmed retries of an identical medal design by the same creator reuse its existing medal, and issuance only charges for new awards.

@@ -43,6 +43,12 @@ public class MachoNetServiceTests
     }
 
     [Fact]
+    public async Task ReloadClientCodeHash_reports_no_update_for_the_unmodified_client()
+    {
+        Assert.Same(PyNone.Instance, await Call("ReloadClientCodeHash"));
+    }
+
+    [Fact]
     public async Task GetInitVals_is_the_service_table_and_the_global_config()
     {
         var pair = Assert.IsType<PyTuple>(await Call("GetInitVals"));

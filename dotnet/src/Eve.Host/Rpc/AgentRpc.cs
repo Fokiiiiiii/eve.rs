@@ -279,7 +279,7 @@ internal sealed partial class CharacterServicesComposition
                         return stations.ServicesOf(locationId).Contains(17); // V24 appConst.stationServiceFitting.
                     return session.CharacterId is { } characterId && session.GetInt("structureid") == locationId
                         && await structureDirectoryReadModel.CharacterHasServiceAsync(characterId, locationId, Eve.Structures.StructureServiceIds.Fitting, token);
-                })), fleetMovement = new BeyonceService(spaceSessions, now, fleetStore, FleetSessionForCharacter)
+                })), fleetMovement = new BeyonceService(spaceSessions, now, fleetStore, FleetSessionForCharacter, spaceContainers)
                 {
                     FormationSkillLevels = skills.LevelsForCharactersAsync,
                     CynoJammerOnlineSimTimeForSystem = CynoJammerOnlineSimTimeAsync,

@@ -80,6 +80,10 @@ public sealed partial class MachoNetService(
     [Method("GetTime")]
     public PyValue GetTime(ServiceCall call) => new PyLong(Py.FileTimeFromUnixMs(nowUnixMs()));
 
+    // Supported clients use their installed code. This cluster publishes no client-code update records.
+    [Method("ReloadClientCodeHash")]
+    public PyValue ReloadClientCodeHash(ServiceCall _) => PyNone.Instance;
+
     /// <summary><c>(serviceInfo, globalConfig)</c>: the client caches both at start-up.</summary>
     [Method("GetInitVals")]
     public PyValue GetInitVals(ServiceCall call) => Py.Tuple(ServiceInfo(), info.GlobalConfig());

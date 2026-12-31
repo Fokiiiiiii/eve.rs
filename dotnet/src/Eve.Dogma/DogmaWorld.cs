@@ -439,6 +439,21 @@ public sealed class DogmaWorld
 
     private bool Requires(DogmaItem item, int skillTypeId) => _static.Type(item.TypeId)?.RequiredSkills.Contains(skillTypeId) ?? false;
 
+    public (double Base, IReadOnlyList<string> Modifiers) DescribeAttribute(long itemId, int attributeId)
+    {
+        var item = _items[itemId];
+        var lines = new List<(Operation Operation, string Text)>();
+        Compute(item, attributeId, trace: (source, value, penalised) =>
+        {
+            var operation = source.Modifier.Operation;
+            var suffix = penalised ? " (stacking penalty)" : "";
+            lines.Add((operation, FormattableString.Invariant(
+                $"  {source.Item.Id} {source.Effect.Name} {operation} {value:G}{suffix}")));
+        });
+        return (BaseValue(item, attributeId),
+            [.. Operations.Precedence.SelectMany(operation => lines.Where(line => line.Operation == operation).Select(line => line.Text))]);
+    }
+
     private double BaseValue(DogmaItem item, int attributeId)
     {
         if (item.Own.TryGetValue(attributeId, out var own))
@@ -502,7 +517,8 @@ public sealed class DogmaWorld
             def.MaxAttributeId > 0 ? Get(itemId, def.MaxAttributeId) : null, row.Percents);
     }
 
-    private double Compute(DogmaItem item, int attributeId, SplitRow? splitRow = null, Predicate<DogmaItem>? include = null)
+    private double Compute(DogmaItem item, int attributeId, SplitRow? splitRow = null, Predicate<DogmaItem>? include = null,
+        Action<Source, double, bool>? trace = null)
     {
         var baseValue = BaseValue(item, attributeId);
         if (attributeId == SkillLevel)
@@ -530,7 +546,7 @@ public sealed class DogmaWorld
                 baseValue = Math.Max(baseValue, floor.Value);
             }
 
-            var value = ApplyModifiers(item, attributeId, baseValue, def is null or { Stackable: true }, splitRow, include);
+            var value = ApplyModifiers(item, attributeId, baseValue, def is null or { Stackable: true }, splitRow, include, trace);
             if (splitRow is not null) return value;
             if (cap is not null)
             {
@@ -559,7 +575,8 @@ public sealed class DogmaWorld
     private bool PenalisedSource(Source source) =>
         source.Buff || !UnpenalisedCategories.Contains(_static.Type(source.Item.TypeId)?.CategoryId ?? 0);
 
-    private double ApplyModifiers(DogmaItem item, int attributeId, double value, bool stackable, SplitRow? splitRow, Predicate<DogmaItem>? include)
+    private double ApplyModifiers(DogmaItem item, int attributeId, double value, bool stackable, SplitRow? splitRow,
+        Predicate<DogmaItem>? include, Action<Source, double, bool>? trace)
     {
         if (!Sources().TryGetValue(attributeId, out var candidates))
         {
@@ -581,7 +598,9 @@ public sealed class DogmaWorld
                 && !seen.Add((op, source.Item.Id, source.Modifier.ModifyingAttributeId, beacon)))
                 continue;
             var penalised = !stackable && Operations.IsPenalisable(op) && PenalisedSource(source);
-            incoming.Add((op, source.Modifier.Literal ?? Get(source.Item.Id, source.Modifier.ModifyingAttributeId), penalised));
+            var modifier = source.Modifier.Literal ?? Get(source.Item.Id, source.Modifier.ModifyingAttributeId);
+            trace?.Invoke(source, modifier, penalised);
+            incoming.Add((op, modifier, penalised));
         }
         if (incoming.Count == 0)
         {

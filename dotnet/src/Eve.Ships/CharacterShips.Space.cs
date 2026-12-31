@@ -9,6 +9,9 @@ namespace Eve.Ships;
 /// <summary>A ship that went into space or came out of it: where it is now and where it was.</summary>
 using Eve.Dogma;
 
+public sealed record MaintenanceBayStorage(long DestinationId, int TypeId, bool IsShipBay,
+    Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task<bool>> Authorize);
+
 public sealed record ShipEjection(
     Item Ship,
     Item? Capsule,
@@ -617,7 +620,7 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
     /// </summary>
     /// <summary>Ejects the pilot into a newly-created capsule while leaving the owned hull in its solar system.</summary>
     public async Task<ShipEjection?> EjectAsync(long characterId, long shipId, CancellationToken cancellationToken = default,
-        SpaceItem? abandonedPose = null)
+        SpaceItem? abandonedPose = null, MaintenanceBayStorage? storage = null)
     {
         var fitting = await LoadAsync(characterId, cancellationToken);
         if (fitting is null || fitting.Ship.Id != shipId || fitting.Ship.TypeId == CapsuleTypeId
@@ -633,6 +636,9 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             || ship.OwnerId != characterId || ship.LocationId != character.SolarSystemId || ship.Flag != InSpaceFlag || ship.TypeId == CapsuleTypeId)
             return null;
 
+        if (storage is not null && !await TryStoreEjectingHullAsync(connection, transaction, ship, storage, cancellationToken))
+            return null;
+
         var hullAttribute = statics.AttributeId("hp");
         var armorAttribute = statics.AttributeId("armorHP");
         var shieldAttribute = statics.AttributeId("shieldCapacity");
@@ -643,7 +649,7 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         var oldHull = fitting.World.Get(ship.Id, hull);
         var oldArmor = fitting.World.Get(ship.Id, armor);
         var oldShield = fitting.World.Get(ship.Id, shield);
-        var escapeCandidate = await EscapeBayShipAsync(ship, fitting.World, characterId, cancellationToken);
+        var escapeCandidate = storage is null ? await EscapeBayShipAsync(ship, fitting.World, characterId, cancellationToken) : null;
         var moduleChanges = FittingRules.RemovePilotModifiersAndRevalidate(
             fitting.World,
             statics,
@@ -675,13 +681,10 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         var after = fitting.World.Attributes(ship.Id);
         events.AddRange(ShipChanges(ship.Id, before, after));
 
-        var (condition, hullCollapsed) = fitting.Condition.RebaseHitpoints(
-            oldHull,
-            oldArmor,
-            oldShield,
-            fitting.World.Get(ship.Id, hull),
-            fitting.World.Get(ship.Id, armor),
-            fitting.World.Get(ship.Id, shield));
+        var (condition, hullCollapsed) = storage is null
+            ? fitting.Condition.RebaseHitpoints(oldHull, oldArmor, oldShield, fitting.World.Get(ship.Id, hull),
+                fitting.World.Get(ship.Id, armor), fitting.World.Get(ship.Id, shield))
+            : (fitting.Condition, false);
         await modules.SetShipConditionAsync(connection, transaction, ship.Id, condition, cancellationToken);
 
         Item? escapeShip = escapeCandidate;
@@ -704,7 +707,9 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             capsule = new Item(capsuleId, CapsuleTypeId, characterId, ship.LocationId, InSpaceFlag, 1, true, null);
             await characters.SetShipAsync(connection, transaction, characterId, capsuleId, cancellationToken);
         }
-        if (abandonedPose is not null)
+        if (storage is not null)
+            await _wreckSpaceItems.RemoveAsync(connection, transaction, ship.Id, cancellationToken);
+        else if (abandonedPose is not null)
             await _wreckSpaceItems.SaveAsync(connection, transaction, abandonedPose with
             {
                 ItemId = ship.Id,
@@ -719,13 +724,62 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
 
         var nextShipId = escapeShip?.Id ?? capsule?.Id ?? 0;
         await WriteTransitionAsync(connection, transaction,
-            new ShipTransitionEvent("eject", characterId, ship.Id, nextShipId, ship.LocationId, ship.Flag,
-                ship.LocationId, InSpaceFlag), cancellationToken);
+            new ShipTransitionEvent(storage is null ? "eject" : "store-vessel", characterId, ship.Id, nextShipId, ship.LocationId, ship.Flag,
+                storage?.DestinationId ?? ship.LocationId,
+                storage is null ? InSpaceFlag : storage.IsShipBay ? ShipMaintenanceBayFlag : ContainerFlag), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         var ejectedSnapshot = fitting.WithDogma(fitting.World, condition, []);
         return new ShipEjection(ship, capsule, escapeShip, events, ejectedSnapshot,
             [.. moduleChanges.Select(change => change.ModuleId)], hullCollapsed);
+    }
+
+    private async Task<bool> TryStoreEjectingHullAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Item ship, MaintenanceBayStorage storage, CancellationToken token)
+    {
+        if (storage.DestinationId == ship.Id ||
+            await items.LockAndGetAsync(connection, transaction, storage.DestinationId, token) is not
+                { Flag: InSpaceFlag } destination || destination.TypeId != storage.TypeId ||
+            destination.LocationId != ship.LocationId ||
+            !await storage.Authorize(connection, transaction, destination, token))
+            return false;
+
+        var contents = await items.LockContainerAsync(connection, transaction, destination.Id, token);
+        var carriedTypes = (await items.LockContainerAsync(connection, transaction, ship.Id, token))
+            .Select(item => item.TypeId).Distinct().ToArray();
+        await statics.EnsureTypesAsync([ship.TypeId, destination.TypeId, .. carriedTypes, .. contents.Select(item => item.TypeId)], token);
+        if (!ship.Singleton || ship.Quantity != 1 ||
+            statics.Type(ship.TypeId) is not { CategoryId: 6, GroupId: not 29 } shipType ||
+            statics.Type(destination.TypeId) is not { } destinationType)
+            return false;
+        if (storage.IsShipBay && destinationType.GroupId == 883 && shipType.Attributes.GetValueOrDefault(1891) <= 0)
+            return false;
+        foreach (var typeId in carriedTypes)
+        {
+            if (!await statics.TypeListNamesAsync(11, typeId, token))
+                return false;
+        }
+
+        var attribute = statics.AttributeId(storage.IsShipBay ? "shipMaintenanceBayCapacity" : "capacity");
+        var capacity = attribute is { } id ? destinationType.Attributes.GetValueOrDefault(id) : 0;
+        if (capacity > 0)
+        {
+            var used = 0d;
+            foreach (var item in contents)
+            {
+                if (storage.IsShipBay && item.Flag != ShipMaintenanceBayFlag)
+                    continue;
+                if (statics.Type(item.TypeId) is not { } type)
+                    return false;
+                used += ItemVolumeOf(type) * (item.Singleton ? 1 : Math.Max(1, item.Quantity));
+            }
+            if (used + ItemVolumeOf(shipType) > capacity + 0.0001)
+                return false;
+        }
+
+        await items.MoveAsync(connection, transaction, ship.Id, destination.Id,
+            storage.IsShipBay ? ShipMaintenanceBayFlag : ContainerFlag, token);
+        return true;
     }
 
     internal static bool IsStoppedEffectCategory(int category) =>

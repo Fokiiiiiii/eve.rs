@@ -39,6 +39,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     private const int CanGroup = 12;
     private const int WreckGroup = 186;
+    private const int SiphonUnitGroup = 1247;
     private const long NpcCorporationFirst = 1_000_000, NpcCorporationLimit = 2_000_000;
     private const int AnalysisBeaconGroup = 4137;
     private const int CanDestructionEffect = 3;
@@ -85,6 +86,29 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     public Func<long, CancellationToken, Task<IReadOnlyList<long>>>? FleetMembersOfAsync { get; set; }
     public Func<long, ClientSession?>? FleetSessionOf { get; set; }
     private readonly System.Collections.Concurrent.ConcurrentDictionary<long, byte> _abandonedLoot = new();
+
+    internal async Task<(double Capacity, double Used)> ReadSiphonCapacityAsync(ClientSession session, long itemId, CancellationToken token)
+    {
+        if (_space.SolarSystemOf(session) is not { } system ||
+            await _items.GetAsync(itemId, token) is not { Flag: CharacterShips.InSpaceFlag } item ||
+            item.LocationId != system)
+            return default;
+
+        await _statics.EnsureTypesAsync([item.TypeId], token);
+        var capacityAttribute = _statics.AttributeId("capacity") ?? 38;
+        if (_statics.Type(item.TypeId) is not { GroupId: SiphonUnitGroup } type ||
+            !type.Attributes.TryGetValue(capacityAttribute, out var capacity) || capacity <= 0 || !double.IsFinite(capacity) ||
+            await _space.ScenePositionOfAsync(session, itemId, token) is null)
+            return default;
+
+        var contents = await _items.InContainerAsync(itemId, token);
+        await _statics.EnsureTypesAsync(contents.Select(row => row.TypeId), token);
+        var volumeAttribute = _statics.AttributeId("volume") ?? 161;
+        var used = contents.Sum(row =>
+            Math.Max(0, _statics.Type(row.TypeId)?.Attributes.GetValueOrDefault(volumeAttribute) ?? 0) *
+            (row.Singleton ? 1 : Math.Max(0, row.Quantity)));
+        return (capacity, used);
+    }
 
     public SpaceContainers(
         ISimulation sim, CharacterShips ships, PgItemStore items, PgSpaceItemStore spaceItems, PgWorkCycleLedger cycles, IFactBus events, DogmaStatic statics,

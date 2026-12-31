@@ -71,6 +71,21 @@ public sealed partial class CharacterShips(
     public Task<ShipSnapshot?> LoadShipAsync(long characterId, long shipId, CancellationToken cancellationToken = default) =>
         LoadSelectedShipAsync(characterId, shipId, cancellationToken);
 
+    /// <summary>Loads an unfitted inventory item's static and persisted instance dogma.</summary>
+    public async Task<DogmaWorld> LoadInventoryDogmaAsync(Item item, CancellationToken token)
+    {
+        var provenance = await items.Mutations.GetAsync(item.Id, token);
+        await statics.EnsureTypesAsync(ItemDogma.TypeIdsOf(item, provenance), token);
+
+        var world = new DogmaWorld(statics, item.OwnerId, 0);
+        var damage = CrystalDamageState.IsDamageable(statics, item.TypeId) ? statics.AttributeId("damage") : null;
+        world.Add(ItemDogma.Of(item, item.OwnerId, item.LocationId, item.Flag,
+            mutation: provenance, crystalDamageAttributeId: damage));
+        if (statics.AttributeId("quantity") is { } quantity)
+            world.SetValue(item.Id, quantity, item.Singleton ? 1 : item.Quantity);
+        return world;
+    }
+
     public Task<IReadOnlyDictionary<long, IReadOnlyList<long>>> WeaponBanksAsync(long shipId, CancellationToken cancellationToken = default) =>
         modules.WeaponBanksAsync(shipId, cancellationToken);
 

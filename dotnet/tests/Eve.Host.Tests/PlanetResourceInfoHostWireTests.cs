@@ -12,6 +12,36 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [PgFact]
+    public async Task Gm_resource_base_layer_sends_full_little_endian_harmonics_and_checks_the_account_role()
+    {
+        const long planetId = 40_486_618;
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        var service = new PlanetMgrService(source, null!, null!, new ConstantResourceField(), null!, null!, null!,
+            () => FixedNowMs, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, "unused");
+        var session = new ClientSession { CharacterId = 90_081 };
+        var nested = Py.Tuple(new PyStr("GMGetCompleteResource"), Py.Tuple(new PyInt(2268), new PyStr("base")), PyNone.Instance);
+        var call = new ServiceCall { Method = "MachoBindObject", Session = session, Args = [new PyLong(planetId), nested] };
+
+        session.Set("role", new PyLong(GameMasterRoles.Gml));
+        Assert.Same(PyNone.Instance, Assert.IsType<PyTuple>(await service.MachoBindObject(call)).Items[1]);
+
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        var reply = Assert.IsType<PyTuple>(await service.MachoBindObject(call));
+        var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(reply.Items[1]).Args);
+        Assert.Contains(fields.Entries, entry => entry.Key == new PyStr("numBands") && entry.Value == new PyInt(30));
+        var data = Assert.IsType<PyBytes>(fields.Entries.Single(entry => entry.Key == new PyStr("data")).Value).Value.ToArray();
+        Assert.Equal(30 * 30 * sizeof(float), data.Length);
+        Assert.Equal(Math.Sqrt(4 * Math.PI) * 0.5, BinaryPrimitives.ReadSingleLittleEndian(data), 5);
+        Assert.InRange(Math.Abs(BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(sizeof(float)))), 0, 1e-5f);
+    }
+
+    private sealed class ConstantResourceField : IResourceField
+    {
+        public double ValueAt(long planetId, int resourceTypeId, double theta, double phi) => 0.5;
+    }
+
+    [PgFact]
     public async Task Planet_program_preview_completes_with_one_database_connection()
     {
         const long planetId = 40_486_618;

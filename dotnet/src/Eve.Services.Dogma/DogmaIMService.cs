@@ -362,20 +362,150 @@ public sealed partial class DogmaIMService(
         }
     }
 
+    private const long DogmaDebugRoles = GameMasterRoles.Gml | GameMasterRoles.WorldMod | GameMasterRoles.Gmh | GameMasterRoles.Programmer;
+    private const long DogmaDescriptionRoles = DogmaDebugRoles | GameMasterRoles.Content | GameMasterRoles.Qa;
+
+    [Method("ShipOnlineModules")]
+    public async ValueTask<PyValue> ShipOnlineModules(ServiceCall call)
+    {
+        if (BoundContextOf(call) is null || await ReadSnapshotAsync(call.Session, call.Cancellation) is not { } snapshot)
+            return new PyList([]);
+        return new PyList([.. snapshot.Fitted.Where(module => snapshot.World.Item(module.Id) is { State: >= ItemState.Online })
+            .Select(module => InventoryWire.Id(module.Id))]);
+    }
+
+    [Method("QueryAllAttributesForItem")]
+    public async ValueTask<PyValue> QueryAllAttributesForItem(ServiceCall call) =>
+        GameMasterRoles.Has(call.Session, DogmaDebugRoles) &&
+        await ReadInspectionItemAsync(call) is { } item
+            ? DogmaWire.Attributes(item.Attributes)
+            : new PyDict([]);
+
+    [Method("QueryAttributeValue")]
+    public async ValueTask<PyValue> QueryAttributeValue(ServiceCall call) =>
+        GameMasterRoles.Has(call.Session, DogmaDebugRoles) && IdOf(call.Arg(1)) is > 0 and <= int.MaxValue and var attribute &&
+        await ReadInspectionItemAsync(call) is { } item &&
+        item.Attributes.TryGetValue((int)attribute, out var value)
+            ? DogmaWire.AttributeValue((int)attribute, value)
+            : None;
+
+    [Method("FullyDescribeAttribute")]
+    public async ValueTask<PyValue> FullyDescribeAttribute(ServiceCall call)
+    {
+        if (!GameMasterRoles.Has(call.Session, DogmaDescriptionRoles) || BoundContextOf(call) is null)
+            return None;
+
+        var server = "[n/a]";
+        var basis = "[n/a]";
+        IReadOnlyList<string> modifiers = [];
+        var key = call.Arg(0);
+        var identifier = key is PyTuple tuple
+            ? $"({string.Join(", ", tuple.Items.Select(FormatDiagnosticNumber))})"
+            : FormatDiagnosticNumber(key);
+        if (IdOf(call.Arg(1)) is > 0 and <= int.MaxValue and var attribute &&
+            await ReadInspectionItemAsync(call) is { } item &&
+            item.Attributes.TryGetValue((int)attribute, out var value))
+        {
+            if (key is PyNone)
+                identifier = FormattableString.Invariant($"{item.Id}");
+            server = FormatDiagnosticNumber(DogmaWire.AttributeValue((int)attribute, value));
+            var (baseValue, trace) = item.World.DescribeAttribute(item.Id, (int)attribute);
+            basis = FormattableString.Invariant($"{baseValue:G}");
+            modifiers = trace;
+        }
+
+        return new PyList([
+            new PyStr($"Item ID:{identifier}"),
+            new PyStr($"Reason:{JsSemantics.StringValue(call.Arg(2)) ?? ""}"),
+            new PyStr($"Server value:{server}"),
+            new PyStr($"Base value:{basis}"),
+            new PyStr("Attribute modification graph:"),
+            .. modifiers.Select(line => new PyStr(line)),
+        ]);
+    }
+
+    private static string FormatDiagnosticNumber(PyValue value) => value switch
+    {
+        PyReal number => FormatPythonReal(number.Value),
+        PyInt number => FormattableString.Invariant($"{number.Value}"),
+        PyLong number => FormattableString.Invariant($"{number.Value}"),
+        _ => "[n/a]",
+    };
+
+    // The inspector compares this text with Python 2's str() of the numeric RPC reply.
+    private static string FormatPythonReal(double value)
+    {
+        var text = FormattableString.Invariant($"{value:g12}");
+        return double.IsFinite(value) && !text.Contains('.') && !text.Contains('e') ? text + ".0" : text;
+    }
+
+    private async ValueTask<(DogmaWorld World, long Id, IReadOnlyDictionary<int, double> Attributes)?> ReadInspectionItemAsync(ServiceCall call)
+    {
+        if (await ReadBoundSnapshotAsync(call) is not { } snapshot)
+            return null;
+
+        var key = call.Arg(0);
+        if (key is PyTuple { Items.Count: 3 } charge)
+        {
+            if (IdOf(charge.Items[0]) is not { } shipId || shipId <= 0)
+                return null;
+            var fitted = shipId == snapshot.Ship.Id
+                ? snapshot
+                : await ships.LoadShipAsync(snapshot.Character.Id, shipId, call.Cancellation);
+            var loaded = fitted?.Charges.FirstOrDefault(item =>
+                item.Flag == IdOf(charge.Items[1]) && item.TypeId == IdOf(charge.Items[2]));
+            return fitted is not null && loaded is not null
+                ? (fitted.World, loaded.Id, _info.InspectionAttributes(fitted, loaded.Id))
+                : null;
+        }
+
+        var id = key is PyNone ? snapshot.Ship.Id : IdOf(key);
+        if (id is not > 0)
+            return null;
+        var itemId = id.Value;
+        if (snapshot.World.Item(itemId) is not null)
+            return (snapshot.World, itemId, _info.InspectionAttributes(snapshot, itemId));
+
+        if (await ships.ItemAsync(itemId, call.Cancellation) is not { } owned || owned.OwnerId != snapshot.Character.Id)
+            return null;
+        await statics.EnsureTypesAsync([owned.TypeId], call.Cancellation);
+        if (statics.Type(owned.TypeId) is not { } type)
+            return null;
+
+        var fittingShipId = type.CategoryId == 6 ? owned.Id : Slots.IsSlotFlag(owned.Flag) ? owned.LocationId : (long?)null;
+        if (fittingShipId is { } idOfShip)
+        {
+            var fitting = await ships.LoadShipAsync(owned.OwnerId, idOfShip, call.Cancellation);
+            return fitting?.World.Item(itemId) is not null
+                ? (fitting.World, itemId, _info.InspectionAttributes(fitting, itemId))
+                : null;
+        }
+
+        var world = await ships.LoadInventoryDogmaAsync(owned, call.Cancellation);
+        return (world, itemId, world.Attributes(itemId));
+    }
+
     /// <summary>Returns one item's authoritative dogma data for the client's inventory refresh.</summary>
     [Method("ItemGetInfo")]
     public async ValueTask<PyValue> ItemGetInfo(ServiceCall call)
     {
-        if (BoundContextOf(call) is null || call.Session.CharacterId is null
-            || await ReadSnapshotAsync(call.Session, call.Cancellation) is not { } snapshot)
+        if (await ReadBoundSnapshotAsync(call) is not { } snapshot)
             return None;
-        if (prepareSpaceDogma is not null && await prepareSpaceDogma(call.Session, snapshot, call.Cancellation) is { } prepared)
-            snapshot = prepared;
-        if (health is not null && await health.ConditionAsync(call.Session, call.Cancellation) is { } live)
-            snapshot = snapshot.WithCondition(new ShipCondition(live.Damage, live.Charge, live.ShieldCharge, live.ArmorDamage, snapshot.Condition.Incapacitated));
         var itemKey = call.Arg(0) is PyNone ? InventoryWire.Id(snapshot.Ship.Id) : call.Arg(0);
         var docked = call.Session.DockedLocationId is not null;
         return _info.ItemInfo(snapshot, itemKey, Py.FileTimeFromUnixMs(nowUnixMs()), docked,
             docked ? null : modules?.ActiveEffects(call.Session, snapshot.Ship.Id));
+    }
+
+    private async ValueTask<ShipSnapshot?> ReadBoundSnapshotAsync(ServiceCall call)
+    {
+        if (BoundContextOf(call) is null || call.Session.CharacterId is null ||
+            await ReadSnapshotAsync(call.Session, call.Cancellation) is not { } snapshot)
+            return null;
+        if (prepareSpaceDogma is not null && await prepareSpaceDogma(call.Session, snapshot, call.Cancellation) is { } prepared)
+            snapshot = prepared;
+        if (health is not null && await health.ConditionAsync(call.Session, call.Cancellation) is { } live)
+            snapshot = snapshot.WithCondition(new ShipCondition(live.Damage, live.Charge, live.ShieldCharge, live.ArmorDamage, snapshot.Condition.Incapacitated));
+        return snapshot;
     }
 }

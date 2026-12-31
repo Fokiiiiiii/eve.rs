@@ -73,7 +73,7 @@ public sealed partial class SpaceContainers
         Math.Max(0, type.Attributes.GetValueOrDefault(_statics.AttributeId("maxConfigureDistance") ?? 715, 2_500));
 
     private async Task<bool> AuthorizePosMaintenanceInventoryMoveAsync(ClientSession session, Item item, bool deposit,
-        NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken token)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken token, bool viewPutOnly = false)
     {
         if (item.Flag != CharacterShips.InSpaceFlag || !IsPosShipMaintenanceArray(item) ||
             _deployed is null || await _deployed.GetAsync(item.Id, token) is not { } preview ||
@@ -82,7 +82,7 @@ public sealed partial class SpaceContainers
             module.ControlTowerId != tower.DeployableId || module.TypeId != item.TypeId || module.SolarSystemId != item.LocationId)
             return false;
         return await PosMaintenanceArrayErrorAsync(session, module, tower, connection, transaction, token,
-            requireViewPut: deposit) is null;
+            requireViewPut: deposit, viewPutOnly: viewPutOnly) is null;
     }
 
     /// <summary>Launches one assembled ship from a visible maintenance bay and records its space pose with the inventory move.</summary>
@@ -276,6 +276,49 @@ public sealed partial class SpaceContainers
         }
     }
 
+    internal async ValueTask<PyValue> StoreVesselAsync(ClientSession session, long destinationId, CancellationToken token)
+    {
+        if (session.CharacterId is not { } characterId || session.GetInt("shipid") is not { } shipId ||
+            shipId == destinationId || !_space.IsInSpace(session) || _space.IsWarping(session) ||
+            _space.IsInAbyssalRun(session) || _space.SolarSystemOf(session) is not { } systemId ||
+            await _items.GetAsync(destinationId, token) is not { Flag: CharacterShips.InSpaceFlag } destination ||
+            destination.LocationId != systemId)
+            return PyNone.Instance;
+
+        await _statics.EnsureTypesAsync([destination.TypeId], token);
+        var type = _statics.Type(destination.TypeId);
+        var shipBay = type is { CategoryId: 6 } &&
+            (type.Attributes.GetValueOrDefault(_statics.AttributeId("hasShipMaintenanceBay") ?? 0) > 0 ||
+             type.Attributes.GetValueOrDefault(_statics.AttributeId("shipMaintenanceBayCapacity") ?? 0) > 0);
+        if (!shipBay && !IsPosShipMaintenanceArray(destination))
+            return PyNone.Instance;
+
+        var measure = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.Measure, [destinationId], token);
+        if (shipBay)
+        {
+            if (!measure.Accepted || measure.Distance is not { } distance || !double.IsFinite(distance) ||
+                distance > MaintenanceBayUseRange)
+                return PyNone.Instance;
+        }
+        else
+        {
+            if (_deployed is null || await _deployed.GetAsync(destinationId, token) is not { } array ||
+                await _deployed.GetAsync(array.ControlTowerId, token) is not { } tower)
+                return PyNone.Instance;
+            if ((!measure.Accepted || measure.Distance is not { } distance || !double.IsFinite(distance) ||
+                 distance > PosMaintenanceArrayRange(type!)) &&
+                (await _space.PositionOfAsync(session, destinationId, token) is not { SolarSystemId: var arraySystem } ||
+                 arraySystem != systemId || !await IsWithinMaintenanceTowerShieldAsync(session, shipId, tower, systemId, token)))
+                return PyNone.Instance;
+        }
+
+        var storage = new MaintenanceBayStorage(destinationId, destination.TypeId, shipBay,
+            (connection, transaction, lockedDestination, cancellation) => shipBay
+                ? MayUseMaintenanceBayAsync(characterId, lockedDestination, cancellation, connection, transaction)
+                : AuthorizePosMaintenanceInventoryMoveAsync(session, lockedDestination, true, connection, transaction, cancellation, viewPutOnly: true));
+        return await _space.StoreVesselAsync(session, shipId, storage, token);
+    }
+
     /// <summary>
     /// Atomically stores the active hull and takes the selected assembled ship from a maintenance bay into space, then hands the committed swap to the pilot session.
     /// </summary>
@@ -450,7 +493,8 @@ public sealed partial class SpaceContainers
         NpgsqlConnection? connection,
         NpgsqlTransaction? transaction,
         CancellationToken cancellationToken,
-        bool requireViewPut = false)
+        bool requireViewPut = false,
+        bool viewPutOnly = false)
     {
         if (_deployed is null || _source is null || module.Kind != StarbaseModuleKind || tower.Kind != ControlTowerKind ||
             module.ControlTowerId != tower.DeployableId || module.SolarSystemId != tower.SolarSystemId ||
@@ -490,12 +534,11 @@ public sealed partial class SpaceContainers
                 _ => false,
             };
             var canConfigure = sameCorporation && (isCeo || (roles & (DirectorRole | StarbaseConfigRole)) != 0);
-            return canConfigure ||
-                HasPosUsagePermission(usage.Use, sameCorporation, sameAlliance, roles) &&
-                HasPosUsagePermission(usage.ViewPutTake, sameCorporation, sameAlliance, roles) &&
-                (!requireViewPut || HasPosUsagePermission(usage.ViewPut, sameCorporation, sameAlliance, roles))
-                    ? null
-                    : PosMaintenanceArrayAccessDenied;
+            var mayDeposit = HasPosUsagePermission(usage.ViewPut, sameCorporation, sameAlliance, roles);
+            var mayUse = HasPosUsagePermission(usage.Use, sameCorporation, sameAlliance, roles);
+            var mayAccessInventory = viewPutOnly ? mayDeposit
+                : HasPosUsagePermission(usage.ViewPutTake, sameCorporation, sameAlliance, roles) && (!requireViewPut || mayDeposit);
+            return canConfigure || mayUse && mayAccessInventory ? null : PosMaintenanceArrayAccessDenied;
         }
         finally
         {

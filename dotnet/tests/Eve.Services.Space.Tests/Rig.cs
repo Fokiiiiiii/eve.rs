@@ -205,7 +205,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         Ship = new ShipService(Space, () => ClockMs, Containers, Drones,
             fitShips: call => Inventory.FitShipsAsync(call, (session, locationId, _) =>
                 ValueTask.FromResult(session.GetInt("stationid") == locationId && Stations.ServicesOf(locationId).Contains(17))));
-        Beyonce = new BeyonceService(Space, () => ClockMs, FleetStore, characterId => _fleetSessions.GetValueOrDefault(characterId))
+        Beyonce = new BeyonceService(Space, () => ClockMs, FleetStore, characterId => _fleetSessions.GetValueOrDefault(characterId), Containers)
         {
             FormationSkillLevels = Skills.LevelsForCharactersAsync,
         };

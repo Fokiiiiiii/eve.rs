@@ -176,10 +176,26 @@ public sealed class DogmaInfo(DogmaStatic statics)
     /// </summary>
     private PyValue ChargeInfo(ShipSnapshot s, Eve.Inventory.Item charge, PyValue key, PyValue invItem, long now)
     {
-        var attributes = WithIntrinsics(s, charge.Id);
+        return DogmaWire.ItemInfo(0, invItem, new PyDict([]), DogmaWire.Attributes(ChargeAttributes(s, charge.Id)), now, key);
+    }
+
+    private Dictionary<int, double> ChargeAttributes(ShipSnapshot s, long chargeId)
+    {
+        var attributes = WithIntrinsics(s, chargeId);
         attributes.TryAdd(6, 0);
         attributes.TryAdd(54, 0);
-        return DogmaWire.ItemInfo(0, invItem, new PyDict([]), DogmaWire.Attributes(attributes), now, key);
+        return attributes;
+    }
+
+    internal IReadOnlyDictionary<int, double> InspectionAttributes(ShipSnapshot snapshot, long itemId)
+    {
+        if (itemId == snapshot.Ship.Id)
+            return ShipAttributes(snapshot);
+        if (snapshot.Fitted.Any(module => module.Id == itemId))
+            return ModuleAttributes(snapshot, itemId);
+        if (snapshot.Charges.Any(charge => charge.Id == itemId))
+            return ChargeAttributes(snapshot, itemId);
+        return snapshot.World.Attributes(itemId);
     }
 
     private PyValue ShipInfo(ShipSnapshot s, long now, bool docked, IReadOnlyDictionary<int, double> shipAttributes, ILookup<long, ActiveModuleEffect>? activeEffects)

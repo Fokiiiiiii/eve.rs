@@ -12,7 +12,8 @@ public sealed record BookmarkWarpTarget(long SolarSystemId, long? ItemId, double
 public readonly record struct AnomalyWarpTarget(long? ItemId, WarpCoordinates? Point);
 
 [Service("beyonce")]
-public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUnixMs, FleetStore? fleetStore = null, Func<long, ClientSession?>? sessionForCharacter = null) : IBoundObjectReleaseHandler
+public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUnixMs, FleetStore? fleetStore = null,
+    Func<long, ClientSession?>? sessionForCharacter = null, SpaceContainers? containers = null) : IBoundObjectReleaseHandler
 {
     private readonly Binding _binding = new(nowUnixMs);
 
@@ -334,6 +335,19 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     [Method("GetFormations")]
     public PyValue GetFormations(ServiceCall call) => ObjectCaching.MethodResult(Formations(), nowUnixMs());
 
+    [Method("GetCapacityOfSiphon")]
+    public async ValueTask<PyValue> GetCapacityOfSiphon(ServiceCall call)
+    {
+        if (!_binding.Owns(call))
+            return None;
+
+        var itemId = call.Arg(0) switch { PyInt id => id.Value, PyLong id => id.Value, _ => 0 };
+        var (capacity, used) = itemId > 0 && containers is not null
+            ? await containers.ReadSiphonCapacityAsync(call.Session, itemId, call.Cancellation)
+            : (0d, 0d);
+        return Py.KeyVal(("capacity", new PyReal(capacity)), ("used", new PyReal(used)));
+    }
+
     private static PyValue Formations()
     {
         static PyValue Point(int x, int y, int z) => Py.Tuple(new PyInt(x), new PyInt(y), new PyInt(z));
@@ -372,6 +386,18 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         if (_binding.Owns(call) && Number(call.Arg(0)) is { } x && Number(call.Arg(1)) is { } y && Number(call.Arg(2)) is { } z)
         {
             await space.QueueCommandAsync(call.Session, SimCommands.GotoDirection, call.Cancellation, x, y, z);
+        }
+        return None;
+    }
+
+    [Method("CmdGotoPoint")]
+    public async ValueTask<PyValue> CmdGotoPoint(ServiceCall call)
+    {
+        if (_binding.Owns(call) && !space.IsStructureObserver(call.Session) &&
+            Number(call.Arg(0)) is { } x && Number(call.Arg(1)) is { } y && Number(call.Arg(2)) is { } z &&
+            double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z))
+        {
+            await space.QueueCommandAsync(call.Session, SimCommands.ApproachBookmark, call.Cancellation, x, y, z);
         }
         return None;
     }

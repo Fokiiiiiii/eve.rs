@@ -70,23 +70,54 @@ internal sealed partial class CharacterServicesComposition
         {
             throw new InvalidOperationException($"The claim of hub {captured.HubId} has no claim time in the records; its notices are tried again.");
         }
+        // A replay keeps the original claim time. Only the transition refreshes the live caches.
+        if (claimedAt == fileTime)
+            PublishSovereigntyClaim(characterSessions, snapshot, captured.SolarSystemId);
         await sovClaimNotifications.WriteAsync(captured.HubId, claimedAt, executor, captured.AllianceId, cancellationToken);
-        // The authoritative claim has been flushed and read back. Reuse the RPC result shapes
-        // to prime the client's sovereignty and structure caches.
-        PublishSovereigntyClaim(characterSessions, snapshot, captured.SolarSystemId);
         return EntosisHandover.Claimed;
     }
 
-    internal static void PublishSovereigntyClaim(CharacterSessions sessions, Eve.Services.Core.SovFwReadSnapshot snapshot, long systemId)
+    private async Task PublishClaimLossesAsync(WarSovereigntyEvents.ClaimLost[] losses, CancellationToken token)
+    {
+        var snapshot = await sovereigntyReadModel.ReadSnapshotAsync(token);
+        foreach (var loss in losses)
+        {
+            if (snapshot.ClaimsBySolarSystemId.TryGetValue(loss.SolarSystemId, out var current) &&
+                current.AllianceId == loss.AllianceId)
+                continue;
+            PublishSovereigntyClaim(characterSessions, snapshot, loss.SolarSystemId, loss.AllianceId);
+        }
+    }
+
+    internal static void PublishSovereigntyClaim(CharacterSessions sessions, Eve.Services.Core.SovFwReadSnapshot snapshot, long systemId,
+        long? previousAllianceId = null)
     {
         var claim = Eve.Services.Core.SovMgrService.ClaimInfo(snapshot, systemId);
         var structures = Eve.Services.Core.SovMgrService.StructureList(snapshot, systemId);
+        var alliances = new HashSet<long>();
+        if (previousAllianceId is > 0)
+            alliances.Add(previousAllianceId.Value);
+        if (snapshot.ClaimsBySolarSystemId.TryGetValue(systemId, out var owner) && owner.AllianceId is > 0)
+            alliances.Add(owner.AllianceId.Value);
+        if (snapshot.StructuresBySolarSystemId.TryGetValue(systemId, out var rows))
+            foreach (var row in rows)
+                if (row.AllianceId is > 0)
+                    alliances.Add(row.AllianceId.Value);
+
+        var system = Py.Number(systemId);
+        var changed = new ClientNotification.Prepared("OnSovereigntyChanged", "solarsystemid2", system, claim);
+        var status = new ClientNotification.Prepared("ProcessSovStatusChanged", "clientID", system, claim);
+        var updated = new ClientNotification.Prepared("OnSolarSystemSovStructuresUpdated", "solarsystemid2", system, structures);
         foreach (var session in sessions.All())
         {
             if (session.IsClosed || !session.CharacterId.HasValue)
                 continue;
-            session.SendNotification("ProcessSovStatusChanged", "clientID", Py.Number(systemId), claim);
-            session.SendNotification("OnSolarSystemSovStructuresUpdated", "clientID", Py.Number(systemId), structures);
+            var affected = (session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")) == systemId ||
+                session.GetInt("allianceid") is { } alliance && alliances.Contains(alliance);
+            if (affected) session.SendNotification(changed);
+            // sovSvc caches claims even for systems the character has left.
+            session.SendNotification(status);
+            if (affected) session.SendNotification(updated);
         }
     }
 

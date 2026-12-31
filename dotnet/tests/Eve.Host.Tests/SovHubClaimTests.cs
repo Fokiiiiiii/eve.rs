@@ -158,28 +158,76 @@ public sealed class SovHubClaimTests
         var read = new PersistenceSovFwReadModel(Read,
             (_, _) => Task.FromResult(new Eve.Relations.Affiliation(Corporation, Alliance, null)));
         var snapshot = await read.ReadSnapshotAsync(CancellationToken.None);
-        var sink = new ClaimSink();
-        var session = new ClientSession(sink);
-        session.Set("charid", new PyInt(90000001));
-        session.Set("solarsystemid2", new PyInt(SystemId));
         var sessions = new CharacterSessions();
-        sessions.Enter(90000001, session);
+        ClaimSink Connect(long characterId, long systemId, long allianceId)
+        {
+            var sink = new ClaimSink();
+            var session = new ClientSession(sink) { CharacterId = characterId };
+            session.Set("solarsystemid2", new PyInt(systemId));
+            session.Set("allianceid", new PyInt(allianceId));
+            sessions.Enter(characterId, session);
+            return sink;
+        }
+
+        var local = Connect(90000001, SystemId, Alliance + 1);
+        var ally = Connect(90000002, SystemId + 1, Alliance);
+        var both = Connect(90000003, SystemId, Alliance);
+        var remote = Connect(90000004, SystemId + 1, Alliance + 1);
+
         CharacterServicesComposition.PublishSovereigntyClaim(sessions, snapshot, SystemId);
-        Assert.Equal(2, sink.Packets.Count);
-        var status = DecodeNotice(sink.Packets[0]);
-        var structures = DecodeNotice(sink.Packets[1]);
-        Assert.Equal("ProcessSovStatusChanged", status.Name);
-        Assert.Equal("OnSolarSystemSovStructuresUpdated", structures.Name);
-        Assert.Equal(2, status.Arguments.Count);
-        Assert.Equal(2, structures.Arguments.Count);
-        Assert.Equal(SystemId, (long)Eve.Macho.JsSemantics.NumberValue(status.Arguments[0]));
-        Assert.Equal(SystemId, (long)Eve.Macho.JsSemantics.NumberValue(structures.Arguments[0]));
-        var claim = Assert.IsType<PyObjectEx>(status.Arguments[1]);
-        Assert.Equal(new PyToken("sovereignty.data_types.SovClaimInfo"), Assert.IsType<PyTuple>(claim.Header).Items[0]);
-        Assert.NotEmpty(Assert.IsType<PyList>(structures.Arguments[1]).Items);
+
+        var global = DecodeNotice(Assert.Single(remote.Packets));
+        Assert.Equal(("ProcessSovStatusChanged", "clientID"), (global.Name, global.Address));
+        foreach (var sink in new[] { local, ally, both })
+        {
+            Assert.Equal(3, sink.Packets.Count);
+            var changed = DecodeNotice(sink.Packets[0]);
+            var status = DecodeNotice(sink.Packets[1]);
+            var structures = DecodeNotice(sink.Packets[2]);
+            Assert.Equal(("OnSovereigntyChanged", "solarsystemid2"), (changed.Name, changed.Address));
+            Assert.Equal(("ProcessSovStatusChanged", "clientID"), (status.Name, status.Address));
+            Assert.Equal(("OnSolarSystemSovStructuresUpdated", "solarsystemid2"), (structures.Name, structures.Address));
+            foreach (var notice in new[] { changed, status, structures, global })
+            {
+                Assert.Equal(2, notice.Arguments.Count);
+                Assert.Equal(SystemId, (long)Eve.Macho.JsSemantics.NumberValue(notice.Arguments[0]));
+            }
+            var claim = Assert.IsType<PyObjectEx>(status.Arguments[1]);
+            Assert.Equal(new PyToken("sovereignty.data_types.SovClaimInfo"), Assert.IsType<PyTuple>(claim.Header).Items[0]);
+            Assert.Equal(MarshalCodec.Encode(claim), MarshalCodec.Encode(changed.Arguments[1]));
+            Assert.Equal(MarshalCodec.Encode(claim), MarshalCodec.Encode(global.Arguments[1]));
+            Assert.NotEmpty(Assert.IsType<PyList>(structures.Arguments[1]).Items);
+        }
     }
 
-    private static (string Name, IReadOnlyList<PyValue> Arguments) DecodeNotice(PyValue packet)
+    [Fact]
+    public async Task A_lost_claim_clears_the_cached_owner_and_refreshes_the_former_alliance()
+    {
+        var (writer, saved) = WriterOver(Table(owner: Alliance));
+        Assert.True(await writer.DestroyLostHubAsync(SystemId, HubId, Alliance, FileTime));
+        Task<JsonObject> Read(string name, CancellationToken _) =>
+            Task.FromResult(name == "sovereignty" ? saved() : new JsonObject());
+        var read = new PersistenceSovFwReadModel(Read,
+            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(Corporation, Alliance, null)));
+        var snapshot = await read.ReadSnapshotAsync(CancellationToken.None);
+        var sessions = new CharacterSessions();
+        var sink = new ClaimSink();
+        var formerOwner = new ClientSession(sink) { CharacterId = 90000001 };
+        formerOwner.Set("allianceid", new PyInt(Alliance));
+        formerOwner.Set("solarsystemid2", new PyInt(SystemId + 1));
+        sessions.Enter(90000001, formerOwner);
+
+        CharacterServicesComposition.PublishSovereigntyClaim(sessions, snapshot, SystemId, Alliance);
+
+        var notices = sink.Packets.Select(DecodeNotice).ToArray();
+        Assert.Equal(new[] { "OnSovereigntyChanged", "ProcessSovStatusChanged", "OnSolarSystemSovStructuresUpdated" },
+            notices.Select(notice => notice.Name));
+        Assert.Same(PyNone.Instance, notices[0].Arguments[1]);
+        Assert.Same(PyNone.Instance, notices[1].Arguments[1]);
+        Assert.Empty(Assert.IsType<PyList>(notices[2].Arguments[1]).Items);
+    }
+
+    private static (string Name, string Address, IReadOnlyList<PyValue> Arguments) DecodeNotice(PyValue packet)
     {
         var message = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(packet).Args);
         var destination = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(message.Items[2]).Args);
@@ -187,7 +235,7 @@ public sealed class SovHubClaimTests
         var envelope = Assert.IsType<PyTuple>(message.Items[4]);
         var payload = Assert.IsType<PyBuffer>(Assert.IsType<PyTuple>(envelope.Items[0]).Items[1]);
         var call = Assert.IsType<PyTuple>(MarshalCodec.DecodeExact(payload.Value));
-        return (name, Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(call.Items[1]).Items[1]).Items);
+        return (name, Eve.Macho.JsSemantics.StringValue(destination.Items[3])!, Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(call.Items[1]).Items[1]).Items);
     }
 
     private sealed class ClaimSink : IPacketSink

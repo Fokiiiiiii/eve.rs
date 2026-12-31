@@ -169,23 +169,24 @@ internal static class CorporationNotificationAdapter
     public static void CorporationChanged(CharacterSessions? sessions,ServiceCall call,long corporationId,PyDict change)
     {
         if (sessions is null || change.Entries.Count == 0) return;
-        PyValue[] payload = [CorporationWire.Id(corporationId),change];
-        call.Session.AfterResponse(() =>
-        {
-            var notice = new ClientNotification.Prepared("OnCorporationChanged","ownerid",payload);
-            foreach (var session in sessions.OfCorporation(corporationId))
-                Send(session,notice);
-        });
+        call.Session.AfterResponse(() => SendCorporationChange(sessions,corporationId,change));
     }
 
     public static void CorporationChanged(CharacterSessions? sessions,long corporationId,string name,
         PyValue before,PyValue after)
     {
         if (sessions is null || before.Equals(after)) return;
-        PyValue[] payload = [CorporationWire.Id(corporationId),
-            Py.Dict((name,new PyList([before,after])))];
-        var notice = new ClientNotification.Prepared("OnCorporationChanged","ownerid",payload);
-        foreach (var session in sessions.OfCorporation(corporationId))
+        SendCorporationChange(sessions,corporationId,Py.Dict((name,new PyList([before,after]))));
+    }
+
+    private static void SendCorporationChange(CharacterSessions sessions,long corporationId,PyDict change)
+    {
+        // bco_corporations caches other corporations too. Keep settings outside CORPORATION_HEADER local.
+        var membersOnly = change.Entries.Any(entry => entry.Key is PyStr
+            { Value: "acceptStructures" or "restrictCorpMails" or "structureReinforceDefault" or "solarSystemID" });
+        var notice = new ClientNotification.Prepared("OnCorporationChanged",membersOnly ? "ownerid" : "clientID",
+            CorporationWire.Id(corporationId),change);
+        foreach (var session in membersOnly ? sessions.OfCorporation(corporationId) : sessions.All())
             Send(session,notice);
     }
 

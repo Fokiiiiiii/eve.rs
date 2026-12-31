@@ -5483,6 +5483,107 @@ public class SpaceServiceTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Fleet_disband_clears_sessions_then_sends_one_roster_and_invalidates_only_public_ads(bool advertised)
+    {
+        var online = new CharacterSessions();
+        var leader = new ClientSession(new Sink()) { CharacterId = 101 };
+        var member = new ClientSession(new Sink()) { CharacterId = 102 };
+        var observer = new ClientSession(new Sink()) { CharacterId = 103 };
+        online.Enter(101, leader);
+        online.Enter(102, member);
+        online.Enter(103, observer);
+        leader.Set("fleetid", new PyLong(10));
+        member.Set("fleetid", new PyLong(10));
+        var service = new FleetObjectService(null!, () => 0, online.Of) { OnlineCharacters = online };
+        var boss = new FleetMemberSnapshot(101, -1, -1, FleetStore.Leader, FleetStore.CreatorJob);
+        var other = new FleetMemberSnapshot(102, 1, 2, FleetStore.Member, 0);
+        var departure = new FleetDeparture(boss, [boss, other], [], advertised);
+
+        await service.PublishDepartureAsync(leader, 10, departure, default);
+
+        foreach (var session in new[] { leader, member })
+        {
+            var expected = new List<string> { "$sessionchange", "OnFleetDisbanded" };
+            if (advertised) expected.Add("OnMemberlessFleetUnregistered");
+            Assert.Equal(expected, Sequence.Of(session, clear: false));
+            var notice = Events.Of(session)[0];
+            Assert.Equal("fleetid", notice.IdType);
+            var ids = Assert.IsType<PyList>(Assert.Single(notice.Args));
+            Assert.Equal(new long[] { 101, 102 }, ids.Items.Select(Events.Number));
+            Assert.Null(session.GetInt("fleetid"));
+        }
+        if (advertised)
+        {
+            var refresh = Assert.Single(Events.Of(observer));
+            Assert.Equal(("OnMemberlessFleetUnregistered", "clientID"), (refresh.Name, refresh.IdType));
+            Assert.Empty(refresh.Args);
+        }
+        else
+            Assert.Empty(Events.Of(observer));
+    }
+
+    [Fact]
+    public async Task Fleet_disband_after_disconnect_excludes_the_departing_character_from_both_notices()
+    {
+        var online = new CharacterSessions();
+        var leader = new ClientSession(new Sink()) { CharacterId = 101 };
+        var observer = new ClientSession(new Sink()) { CharacterId = 102 };
+        online.Enter(101, leader);
+        online.Enter(102, observer);
+        var service = new FleetObjectService(null!, () => 0, online.Of) { OnlineCharacters = online };
+        var boss = new FleetMemberSnapshot(101, -1, -1, FleetStore.Leader, FleetStore.CreatorJob);
+
+        await service.PublishDepartureAsync(null, 10, new FleetDeparture(boss, [boss], [], true), default, 101);
+
+        Assert.Empty(Sequence.Of(leader));
+        Assert.Equal("OnMemberlessFleetUnregistered", Assert.Single(Events.Of(observer)).Name);
+    }
+
+    [PgFact]
+    public async Task Fleet_disband_removes_an_advert_once_on_explicit_disband_or_last_departure()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var store = rig.FleetStore;
+        var leaderId = Random.Shared.NextInt64(8_000_000_000_000, 8_999_999_999_999);
+        var leader = new ClientSession(new Sink()) { CharacterId = leaderId };
+        var observer = new ClientSession(new Sink()) { CharacterId = leaderId + 1 };
+        var online = new CharacterSessions();
+        online.Enter(leaderId, leader);
+        online.Enter(leaderId + 1, observer);
+        var service = new FleetObjectService(store, () => Rig.ClockMs, online.Of) { OnlineCharacters = online };
+        foreach (var method in new[] { "DisbandFleet", "LeaveFleet" })
+        {
+            var fleetId = await store.CreateAsync(leaderId);
+            leader.Set("fleetid", new PyLong(fleetId));
+            try
+            {
+                var advert = Py.KeyVal([
+                    ("fleetName", new PyWString("Public fleet")),
+                    ("description", new PyWString("Open")),
+                    ("inviteScope", new PyInt(16)),
+                    ("joinNeedsApproval", PyBool.False),
+                    ("advertJoinLimit", new PyInt(2))
+                ]);
+                Assert.IsType<PyDict>(await store.FleetFinderAdvertOperationAsync(
+                    "AddFleetFinderAdvert", leaderId, [advert], leader));
+                Events.Of(leader);
+                await FleetObjectCallAsync(service, fleetId, leader, method, []);
+                Assert.Null(await store.SnapshotAsync(fleetId));
+                Assert.Equal(new[] { "$sessionchange", "OnFleetDisbanded", "OnMemberlessFleetUnregistered" },
+                    Sequence.Of(leader));
+                Assert.Equal("OnMemberlessFleetUnregistered", Assert.Single(Events.Of(observer)).Name);
+                Assert.Null(await store.DisbandWithChangesAsync(fleetId, leaderId, default));
+            }
+            finally
+            {
+                await store.DisbandAsync(fleetId, leaderId);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(2)]
     [InlineData(64)]
     public async Task Fleet_joins_read_skills_once_and_share_each_body_in_order(int count)

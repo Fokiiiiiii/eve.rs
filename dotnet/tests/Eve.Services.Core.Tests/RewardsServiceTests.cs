@@ -1,3 +1,4 @@
+using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
@@ -193,6 +194,43 @@ public sealed class RewardsServiceTests
         Assert.Throws<ArgumentNullException>(() => new SeasonalLoginCampaignMgrService(null!));
     }
 
+    private sealed class Sink : IPacketSink
+    {
+        public List<PyValue> Packets { get; } = [];
+        public void Send(PyValue packet) => Packets.Add(packet);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Seasonal_claim_refreshes_a_stale_window_before_granting_the_new_campaign(bool previouslyActive)
+    {
+        var backend = new Backend { SeasonalState = previouslyActive ? SeasonalState() : null };
+        var service = new SeasonalLoginCampaignMgrService(backend, () => Now);
+        var sink = new Sink();
+        var session = new ClientSession(sink) { UserId = 123, CharacterId = 456 };
+        ValueTask<PyValue> Invoke(string method) =>
+            service.CallAsync(new ServiceCall { Method = method, Args = [], Session = session });
+
+        await Invoke("get_active_campaign");
+        backend.SeasonalState = SeasonalState() with { CampaignId = 78 };
+        await Invoke("get_claim_history");
+        Assert.Equal(PyBool.False, await Invoke("claim_reward"));
+        Assert.Equal(0, backend.SeasonalClaimCalls);
+        var packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(Assert.Single(sink.Packets)));
+        Assert.Equal(MachoMessage.Notification, packet.Type);
+        Assert.Equal("OnSeasonalLoginClaimsChanged", packet.Dest.BroadcastId);
+        Assert.Equal("clientID", packet.Dest.IdType);
+        var envelope = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyTuple>(packet.Payload).Items));
+        var body = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(envelope.Items[1]).Value));
+        Assert.Empty(Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(body.Items[1]).Items[1]).Items);
+
+        await Invoke("get_active_campaign");
+        Assert.Equal(PyBool.True, await Invoke("claim_reward"));
+        Assert.Equal(78, backend.LastSeasonalClaim!.CampaignId);
+        Assert.Single(sink.Packets);
+    }
+
     [Fact]
     public async Task Seasonal_claim_grants_current_tracks_and_only_missing_omega_days()
     {
@@ -381,7 +419,7 @@ public sealed class RewardsServiceTests
     private sealed class Backend : ILoginRewardCallbacks
     {
         public LoginCampaignSnapshot? LoginState { get; init; }
-        public SeasonalLoginCampaignSnapshot? SeasonalState { get; init; }
+        public SeasonalLoginCampaignSnapshot? SeasonalState { get; set; }
         public LoginCampaignClaimResult? LoginClaimResult { get; init; }
         public int LoginClaimCalls { get; private set; }
         public LoginCampaignClaimRequest? LastLoginClaim { get; private set; }

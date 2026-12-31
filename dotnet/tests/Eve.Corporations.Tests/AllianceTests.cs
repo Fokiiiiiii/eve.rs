@@ -1366,7 +1366,7 @@ public class AllianceTests
         Assert.Equal(creationNotificationCount,executorSink.Packets.Count);
         Assert.Equal(2, affiliationWrites);
         Assert.Equal(before - 1000000000m, (await rig.Wallets.GetAsync(executor))!.Isk);
-        Assert.Equal(["OnAllianceChanged"],applicantSink.Packets.Select(NotificationName));
+        Assert.Equal(["OnAllianceChanged", "OnCorporationChanged"],applicantSink.Packets.Select(NotificationName));
 
         Eve.Marshal.PyValue[] applicationArgs =
         [
@@ -1615,7 +1615,7 @@ public class AllianceTests
             Assert.Equal([applicant], changedCharacters);
             Assert.Equal(["OnAllianceChanged", "OnAllianceMemberChanged", "OnCorporationChanged"],
                 applicantSink.Packets.Select(NotificationName));
-            Assert.Equal(["OnAllianceChanged", "OnAllianceMemberChanged"],
+            Assert.Equal(["OnAllianceChanged", "OnAllianceMemberChanged", "OnCorporationChanged"],
                 executorSink.Packets.Select(NotificationName));
             var memberChangePacket = applicantSink.Packets.Single(packet =>
                 NotificationName(packet) == "OnAllianceMemberChanged");
@@ -2044,7 +2044,7 @@ public class AllianceTests
                 memberCorp.Id, alliance.Id));
             Assert.Equal(["OnAllianceMemberChanged", "OnAllianceChanged", "OnCorporationChanged"],
                 memberSink.Packets.Select(NotificationName));
-            Assert.Equal(["OnAllianceMemberChanged", "OnAllianceChanged"],
+            Assert.Equal(["OnAllianceMemberChanged", "OnAllianceChanged", "OnCorporationChanged"],
                 executorSink.Packets.Select(NotificationName));
             Assert.Equal(executorCorp.Id, (await store.AllianceAsync(alliance.Id))!.ActiveExecutorId);
         }

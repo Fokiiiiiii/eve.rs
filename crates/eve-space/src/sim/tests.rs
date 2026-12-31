@@ -2838,6 +2838,23 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
     assert!(entry_bind.iter().any(
         |message| matches!(message, Message::Notify { session_id: 7, name, .. } if name == "DoDestinyUpdate")
     ));
+    let assert_protection = |messages: &[Message], session: u64, end: i64| {
+        let mut timers = messages.iter().filter_map(|message| match message {
+            Message::Notify { session_id, name, id_type, args }
+                if *session_id == session && name == "OnRestoringInvulnUpdated" =>
+            {
+                assert_eq!(id_type, "shipid");
+                Some(eve_marshal::decode_exact(args).unwrap())
+            }
+            _ => None,
+        });
+        assert_eq!(
+            timers.next(),
+            Some(Value::Tuple(vec![Value::Long(ship_id), Value::Long(end), Value::Long(60 * SECOND)]))
+        );
+        assert!(timers.next().is_none());
+    };
+    assert_protection(&entry_bind, 7, NOON + 61 * SECOND);
     let entry_state = sim.handle(Message::UpdateState { session_id: 7 }, NOON + SECOND).unwrap();
     assert_eq!(names(&entry_state), ["DoDestinyUpdate"]);
     let (_, old_state) = &destiny_actions(&entry_state[0])[0];
@@ -2953,6 +2970,7 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
     assert_eq!(sim.scenes[&second].pilots[&77].ship.spec.ship_id, ship_id);
     assert!(!sim.scenes[&second].pilots[&77].bound);
     let rebound = sim.handle(Message::Bind { session_id: 77 }, NOON + 2 * SECOND).unwrap();
+    assert_protection(&rebound, 77, NOON + 61 * SECOND);
     let session_notifications: Vec<_> = rebound
         .iter()
         .filter_map(|message| match message {
@@ -2962,8 +2980,8 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
         .collect();
     assert_eq!(
         session_notifications,
-        ["OnSetTimeDilation", "DoSimClockRebase", "DoDestinyUpdate"],
-        "the full state and ship numbers share one bound Destiny batch before acknowledgement"
+        ["OnSetTimeDilation", "DoSimClockRebase", "DoDestinyUpdate", "OnRestoringInvulnUpdated"],
+        "the full state precedes the remaining protection timer"
     );
     assert!(matches!(
         rebound.last(),
@@ -3069,6 +3087,7 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
         )
         .unwrap();
     assert!(matches!(moved.last(), Some(Message::MoveAbyssalParticipantReply { outcome: Ok(()), .. })));
+    assert_protection(&moved, 77, NOON + 63 * SECOND);
     let (_, args) = &destiny_actions(&rebound_state[0])[0];
     let second_stamp = object_field(&args[0], "stamp").and_then(wire_integer).unwrap();
     assert_abyssal_room_update(

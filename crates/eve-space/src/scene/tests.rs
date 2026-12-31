@@ -3963,6 +3963,7 @@ fn overheat_requests_apply_at_cycle_boundaries_and_idle_modules_can_be_primed() 
     let module_id = profile.modules[0].module_id;
     scene.set_heat_profile(SESSION, profile, NOON).unwrap();
 
+    scene.bind(SESSION, NOON);
     let start = scene.set_module_overheat(SESSION, module_id, true, NOON).unwrap();
     assert_eq!(transitions(&start), vec![(filetime(NOON), int(1), int(1), filetime(NOON))]);
     let ship = spec();
@@ -4020,16 +4021,40 @@ fn overheat_requests_apply_at_cycle_boundaries_and_idle_modules_can_be_primed() 
     };
     assert!(scene.activate(SESSION, effect, NOON).iter().any(|out| matches!(out, Out::Accepted { .. })));
 
+    let heat_events = |out: &[Out]| {
+        out.iter()
+            .filter_map(|message| match message {
+                Out::Notify { session: SESSION, name, id_type, args }
+                    if matches!(*name, "OnHeatAdded" | "OnHeatRemoved") =>
+                {
+                    assert_eq!(*id_type, "clientID");
+                    assert_eq!(args.as_ref(), [int(1176), id(module_id)]);
+                    Some(*name)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
     let first = NOON + TICKS_PER_SECOND;
     assert!(scene.set_module_overheat(SESSION, module_id, true, NOON).unwrap().is_empty());
-    assert!(transitions(&scene.poll(first - 1)).is_empty());
-    assert_eq!(transitions(&scene.poll(first)), vec![(filetime(first), int(1), int(1), filetime(first))]);
+    let pending = scene.poll(first - 1);
+    assert!(transitions(&pending).is_empty());
+    assert!(heat_events(&pending).is_empty());
+    let started = scene.poll(first);
+    assert_eq!(transitions(&started), vec![(filetime(first), int(1), int(1), filetime(first))]);
+    assert_eq!(heat_events(&started), ["OnHeatAdded"]);
 
     let second = first + TICKS_PER_SECOND;
     assert!(scene.set_module_overheat(SESSION, module_id, false, first).unwrap().is_empty());
-    assert!(transitions(&scene.poll(second - 1)).is_empty());
-    assert_eq!(transitions(&scene.poll(second)), vec![(filetime(second), int(0), int(0), filetime(first))]);
-    assert!(transitions(&scene.poll(second + TICKS_PER_SECOND)).is_empty());
+    let pending = scene.poll(second - 1);
+    assert!(transitions(&pending).is_empty());
+    assert!(heat_events(&pending).is_empty());
+    let stopped = scene.poll(second);
+    assert_eq!(transitions(&stopped), vec![(filetime(second), int(0), int(0), filetime(first))]);
+    assert_eq!(heat_events(&stopped), ["OnHeatRemoved"]);
+    let finished = scene.poll(second + TICKS_PER_SECOND);
+    assert!(transitions(&finished).is_empty());
+    assert!(heat_events(&finished).is_empty());
 }
 
 #[test]
@@ -4160,6 +4185,7 @@ fn an_overheated_cycle_damages_and_burns_a_fitted_module_in_its_rack() {
     let module_id = ship.modules[0].item_id;
     scene.undock(SESSION, ship, STATION, NOON).unwrap();
 
+    scene.bind(SESSION, NOON);
     let mut profile = heat_profile_for_spec(5);
     profile.modules[0].structure_hp = 4.0;
     profile.modules[0].damage_hp = 3.25;
@@ -4187,11 +4213,11 @@ fn an_overheated_cycle_damages_and_burns_a_fitted_module_in_its_rack() {
         on_changes: Vec::new(),
         off_changes: Vec::new(),
     };
-    assert!(
-        scene
-            .activate(SESSION, effect, NOON)
-            .iter()
-            .any(|out| matches!(out, Out::Accepted { command: 17, .. }))
+    let started = scene.activate(SESSION, effect, NOON);
+    assert!(started.iter().any(|out| matches!(out, Out::Accepted { command: 17, .. })));
+    assert_eq!(
+        started.iter().filter(|out| matches!(out, Out::Notify { name: "OnHeatAdded", .. })).count(),
+        1
     );
 
     let told = scene.poll(NOON + TICKS_PER_SECOND);
@@ -4201,6 +4227,10 @@ fn an_overheated_cycle_damages_and_burns_a_fitted_module_in_its_rack() {
         out, Out::Notify { session: SESSION, name: "OnGodmaShipEffect", args, .. }
             if args[1] == int(3175) && args[4] == int(0)
     )));
+    assert_eq!(
+        told.iter().filter(|out| matches!(out, Out::Notify { name: "OnHeatRemoved", .. })).count(),
+        1
+    );
     let damaged = &scene.pilots[&SESSION].heat.modules[&module_id].profile;
     assert_eq!(damaged.damage_hp, damaged.structure_hp);
     assert!(!damaged.online);

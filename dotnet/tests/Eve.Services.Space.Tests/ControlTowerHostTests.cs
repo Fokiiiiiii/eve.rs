@@ -256,6 +256,9 @@ public class ControlTowerHostTests
         // The first pilot takes the online battery; the grant is persisted under the battery's row.
         Assert.IsType<PyNone>(await host.CallAsync("AssumeStructureControl", new PyLong(battery)));
         Assert.Equal(session.CharacterId, await HeldByAsync(rig, battery));
+        var prime = Assert.Single(host.Notifications, notice => notice.Dest.BroadcastId == "ProcessGodmaPrimeLocation");
+        Assert.Equal("clientID", prime.Dest.IdType);
+        Assert.DoesNotContain(otherHost.Notifications, notice => notice.Dest.BroadcastId == "ProcessGodmaPrimeLocation");
         // Taking a grant the pilot already holds is idempotent.
         Assert.IsType<PyNone>(await host.CallAsync("AssumeStructureControl", new PyLong(battery)));
         Assert.Equal(session.CharacterId, await HeldByAsync(rig, battery));
@@ -1851,6 +1854,42 @@ public class ControlTowerHostTests
         Assert.Equal((ship, pilot, ItemFlags.Cargo, 3L),
             (withdrawn.LocationId, withdrawn.OwnerId, withdrawn.Flag, withdrawn.Quantity));
         Assert.Empty(Assert.IsType<PyList>(await host.BoundCallAsync(BoundOid(await OpenArrayAsync()), "List")).Items);
+    }
+
+    [Theory]
+    [InlineData(16690, 449, 230, 85, 12)]
+    [InlineData(17167, 430, 247, 86, 1)]
+    public void Starbase_control_primes_the_location_and_only_the_loaded_charge(
+        int typeId, int group, int chargeTypeId, int chargeGroup, int quantity)
+    {
+        var type = new TypeDef(typeId, group, 23, new Dictionary<int, double> { [604] = chargeGroup, [128] = 2, [38] = 120 }, []);
+        var chargeType = new TypeDef(chargeTypeId, chargeGroup, 8, new Dictionary<int, double> { [128] = 2, [161] = 1 }, []);
+        var statics = new DogmaStatic([], [], [type, chargeType]);
+        var battery = new Item(100, typeId, TestCorporation, LowSecSystem, CharacterShips.InSpaceFlag, 1, true, null);
+        var loaded = new Item(101, chargeTypeId, TestCorporation, battery.Id, ItemFlags.HiSlot0, quantity, group == 430, null);
+        var reserve = loaded with { Id = 102, Flag = CharacterShips.ContainerFlag };
+        var session = new ClientSession(new Sink());
+
+        session.SendNotification(SpaceContainers.ControlledBatteryPrime(statics, battery, [reserve, loaded], Rig.ClockMs));
+
+        var prime = Assert.Single(Events.Of(session));
+        Assert.Equal(("ProcessGodmaPrimeLocation", "clientID"), (prime.Name, prime.IdType));
+        Assert.Equal(2, prime.Args.Length);
+        Assert.Equal(battery.Id, Events.Number(prime.Args[0]));
+        var entries = Assert.IsType<PyDict>(prime.Args[1]).Entries;
+        Assert.Equal(2, entries.Count);
+        Assert.Equal(battery.Id, Events.Number(entries[0].Key));
+        var parent = Assert.IsType<PyDict>(Assert.IsType<PyObject>(entries[0].Value).Args);
+        Assert.IsType<PyPackedRow>(Field(parent, "invItem"));
+        Assert.Equal(BuiltInEffects.Online, Events.Number(Assert.Single(Assert.IsType<PyDict>(Field(parent, "activeEffects")).Entries).Key));
+        var charge = Assert.IsType<PyDict>(Assert.IsType<PyObject>(entries[1].Value).Args);
+        Assert.Equal(entries[1].Key, Field(charge, "itemID"));
+        if (group == 430)
+            Assert.Equal(loaded.Id, Events.Number(entries[1].Key));
+        else
+            Assert.Equal(new long[] { battery.Id, 27, chargeTypeId }, Assert.IsType<PyTuple>(entries[1].Key).Items.Select(Events.Number));
+        var attributes = Assert.IsType<PyDict>(Field(charge, "attributes"));
+        Assert.Equal(quantity, Events.Number(Assert.Single(attributes.Entries, pair => Events.Number(pair.Key) == 805).Value));
     }
 
     [Fact]

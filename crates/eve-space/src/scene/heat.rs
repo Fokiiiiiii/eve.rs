@@ -49,6 +49,7 @@ impl Scene {
                 cycle_start: previous.and_then(|old| old.cycle_start),
                 next_cycle_at: previous.and_then(|old| old.next_cycle_at),
                 completed_cycles: previous.map_or(0, |old| old.completed_cycles),
+                reported_source: previous.and_then(|old| old.reported_source),
                 was_running: previous.is_some_and(|old| old.was_running),
             };
             modules.insert(module_id, runtime);
@@ -230,6 +231,7 @@ impl Scene {
                         &pilot.ship.spec,
                         attempt.at,
                     ));
+                    settlement.effects.extend(target.tell_heat_source(attempt.session, false));
                     burned.insert((attempt.session, module_id));
                 }
                 let line = crate::modules::attribute_change(
@@ -281,9 +283,44 @@ impl Scene {
     }
 }
 
+impl Pilot {
+    pub(crate) fn start_heat_source(&mut self, session: SessionId, module_id: i64) -> Option<Out> {
+        let module = self.heat.modules.get_mut(&module_id)?;
+        if !self.bound || !module.overloaded() {
+            return None;
+        }
+        let cycling = self.modules.timed_cycle_effects().any(|(effect, _)| {
+            effect.module_id == module_id && heat_duration_ticks(effect.duration_ms).is_some()
+        });
+        module.tell_heat_source(session, cycling)
+    }
+}
+
 impl HeatModuleRuntime {
     pub(super) fn overloaded(&self) -> bool {
         self.overload_started_at.is_some()
+    }
+
+    fn heating_rack(&self) -> Option<HeatRack> {
+        if !self.overloaded() || !self.profile.online || self.profile.damage_hp >= self.profile.structure_hp {
+            return None;
+        }
+        heat_rack_slot(self.profile.flag).map(|(rack, _)| rack)
+    }
+
+    // The client attaches a modifier for each running heat source, independent of the overload toggle.
+    pub(super) fn tell_heat_source(&mut self, session: SessionId, cycling: bool) -> Option<Out> {
+        let rack = if cycling { self.heating_rack() } else { None };
+        if rack == self.reported_source {
+            return None;
+        }
+        let previous = std::mem::replace(&mut self.reported_source, rack);
+        let args = vec![int(i64::from(rack.or(previous)?.attribute_id())), id(self.profile.module_id)];
+        Some(if rack.is_some() {
+            Scene::dogma_notify(session, "OnHeatAdded", args)
+        } else {
+            Scene::dogma_notify(session, "OnHeatRemoved", args)
+        })
     }
 
     fn set_overload(
@@ -600,6 +637,11 @@ pub(super) fn prepare_pilot_heat(pilot: &mut Pilot, session: SessionId, now: i64
     }
 
     advance_rack_heat(&mut pilot.heat, &cycling, now);
+    if pilot.bound {
+        for module in pilot.heat.modules.values_mut() {
+            settlement.effects.extend(module.tell_heat_source(session, module.was_running));
+        }
+    }
     let gauge_lines = heat_gauge_changes(pilot, session, now);
     if !gauge_lines.is_empty() {
         settlement.notifications.push((session, gauge_lines));
@@ -623,13 +665,7 @@ pub(super) fn advance_rack_heat(state: &mut HeatState, cycling: &BTreeSet<i64>, 
     let mut incoming = [0.0; 3];
     for module_id in cycling {
         let Some(module) = state.modules.get(module_id) else { continue };
-        if !module.overloaded()
-            || !module.profile.online
-            || module.profile.damage_hp >= module.profile.structure_hp
-        {
-            continue;
-        }
-        let Some((rack, _)) = heat_rack_slot(module.profile.flag) else { continue };
+        let Some(rack) = module.heating_rack() else { continue };
         incoming[rack.index()] += module.profile.heat_absorption_rate;
     }
 

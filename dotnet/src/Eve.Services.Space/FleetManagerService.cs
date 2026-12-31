@@ -18,6 +18,8 @@ public sealed partial class FleetManagerService(
     private readonly Func<long> _nowUnixMs = nowUnixMs ?? (static () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     private readonly FleetBroadcastRateLimiter _broadcastRateLimiter = broadcastRateLimiter ?? new();
 
+    public CharacterSessions? OnlineCharacters { get; init; }
+
     [Method("ForceLeaveFleet")]
     public async ValueTask<PyValue> ForceLeaveFleet(ServiceCall call)
     {
@@ -34,6 +36,11 @@ public sealed partial class FleetManagerService(
 
         if (await store.LeaveWithChangesAsync(fleetId, characterId, call.Cancellation) is not { } departure)
             return PyNone.Instance;
+        if (departure.After.Count == 0)
+        {
+            PublishDisband(fleetId, departure, call.Session, sessionOf, OnlineCharacters);
+            return PyNone.Instance;
+        }
         ClearSession(call.Session);
         PublishMemberChanges(call.Session, fleetId, departure.Before, departure.After);
         return PyBool.True;
@@ -269,6 +276,34 @@ public sealed partial class FleetManagerService(
 
     private static void SetWatchlist(ClientSession session, string key, IReadOnlyList<long> ids) =>
         session.Set(key, new PyList(ids.Select(id => (PyValue)new PyLong(id)).ToArray()));
+
+    internal static void PublishDisband(long fleetId, FleetDeparture departure, ClientSession? issuer,
+        Func<long, ClientSession?>? sessionOf, CharacterSessions? onlineCharacters, long? excludedCharacterId = null)
+    {
+        var recipients = new List<ClientSession>();
+        foreach (var member in departure.Before)
+        {
+            if (member.CharacterId == excludedCharacterId) continue;
+            var session = issuer is not null && CharacterId(issuer) == member.CharacterId
+                ? issuer : sessionOf?.Invoke(member.CharacterId);
+            if (session is null || session.IsClosed || CharacterId(session) != member.CharacterId ||
+                session.GetInt("fleetid") is { } current && current != fleetId)
+                continue;
+            ClearSession(session);
+            recipients.Add(session);
+        }
+
+        var disbanded = new ClientNotification.Prepared("OnFleetDisbanded", "fleetid",
+            new PyList([.. departure.Before.Select(member => new PyLong(member.CharacterId))]));
+        foreach (var recipient in recipients)
+            recipient.SendNotification(disbanded);
+
+        if (!departure.RemovedAdvert || onlineCharacters is null) return;
+        var unregistered = new ClientNotification.Prepared("OnMemberlessFleetUnregistered", "clientID");
+        foreach (var session in onlineCharacters.All())
+            if (!session.IsClosed && session.CharacterId is { } id && id != excludedCharacterId)
+                session.SendNotification(unregistered);
+    }
 
     internal static void ClearSession(ClientSession session)
     {

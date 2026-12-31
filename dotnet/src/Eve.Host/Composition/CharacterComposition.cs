@@ -471,7 +471,10 @@ internal sealed partial class CharacterServicesComposition
         characterEntryHooks.Add(new SkillsLoginHook(training, skillCatalog, characters, characterSessions, announcer, now));
         characterEntryHooks.Add(MilestoneManager);
         characterEntryHooks.Add(corporationLogin);
-        var fleetLifecycle = new FleetObjectService(fleetStore, now, sessionForCharacter: FleetSessionForCharacter);
+        var fleetLifecycle = new FleetObjectService(fleetStore, now, sessionForCharacter: FleetSessionForCharacter)
+        {
+            OnlineCharacters = characterSessions,
+        };
         await fleetLifecycle.RecoverOnStartupAsync();
         characterEntryHooks.Add(new FleetLoginHook(fleetLifecycle.RemoveDisconnectedMemberAsync,
             fleetLifecycle.ClearStaleFleetOnLoginAsync, fleetLifecycle.MarkDisconnectedAsync));

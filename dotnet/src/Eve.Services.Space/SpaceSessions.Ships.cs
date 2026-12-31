@@ -948,20 +948,39 @@ public sealed partial class SpaceSessions
     private static bool IsOffensive(SimEffect package) =>
         package.Turret is not null || package.Action is SimAction.Strike or SimAction.Doomsday || package.Action is SimAction.Remote { What: SimRemote.Neutralize or SimRemote.Drain or SimRemote.Web or SimRemote.Paint or SimRemote.Damp { RangePercent: < 0 } or SimRemote.Damp { ResolutionPercent: < 0 } or SimRemote.Damp { GravimetricStrengthPercent: < 0 } or SimRemote.Damp { LadarStrengthPercent: < 0 } or SimRemote.Damp { MagnetometricStrengthPercent: < 0 } or SimRemote.Damp { RadarStrengthPercent: < 0 } or SimRemote.Scramble or SimRemote.Jam or SimRemote.Disrupt { RangePercent: < 0 } or SimRemote.Disrupt { FalloffPercent: < 0 } or SimRemote.Disrupt { TrackingPercent: < 0 } or SimRemote.GuidanceDisrupt { VelocityPercent: < 0 } or SimRemote.GuidanceDisrupt { DelayPercent: > 0 } or SimRemote.GuidanceDisrupt { AoeVelocityPercent: < 0 } or SimRemote.GuidanceDisrupt { AoeCloudPercent: > 0 } };
 
-    private bool EndInvulnerability(Pilot pilot, bool keepsJumpCloak = false)
+    private void RestoreInvulnerability(Pilot pilot, SimNotify notice, PyTuple? args)
     {
-        if (keepsJumpCloak && pilot.JumpCloak)
-            return false;
+        if (args?.Items is not [var ship, PyLong deadline, _] || WireRead.Whole(ship) != pilot.ShipId)
+            return;
+        lock (pilot)
+        {
+            var remaining = deadline.Value - FileTimeNow();
+            if (remaining <= 0) return;
+            pilot.RestoreProtection(deadline.Value);
+            ArmProtection(pilot, TimeSpan.FromTicks(remaining));
+            Forward(pilot.Session, notice, args);
+        }
+    }
 
-        var hasProtection = pilot.InvulnerableUntil > FileTimeNow() || pilot.JumpCloak || pilot.CancelExpiry is not null;
-        if (!pilot.End() || !hasProtection)
-            return false;
+    private bool EndInvulnerability(Pilot pilot, bool keepsJumpCloak = false, Action? expiry = null)
+    {
+        lock (pilot)
+        {
+            if (expiry is not null && !ReferenceEquals(pilot.CancelExpiry, expiry))
+                return false;
+            if (keepsJumpCloak && pilot.JumpCloak)
+                return false;
 
-        if (pilot.JumpCloak)
-            pilot.Session.SendNotification("OnJumpCloakCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
-        pilot.Session.SendNotification("OnInvulnCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
-        TetherProtectionEnded(pilot);
-        return true;
+            var hasProtection = pilot.InvulnerableUntil > FileTimeNow() || pilot.JumpCloak || pilot.CancelExpiry is not null;
+            if (!pilot.End() || !hasProtection)
+                return false;
+
+            if (pilot.JumpCloak)
+                pilot.Session.SendNotification("OnJumpCloakCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
+            pilot.Session.SendNotification("OnInvulnCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
+            TetherProtectionEnded(pilot);
+            return true;
+        }
     }
 
     /// <summary>The time is up and the pilot has not flown the ship: the client is told, as when a movement ends it.</summary>
@@ -973,17 +992,18 @@ public sealed partial class SpaceSessions
     private void ArmProtection(Pilot pilot, TimeSpan span)
     {
         var key = $"space.protection:{Interlocked.Increment(ref _protectionTimers)}";
-        pilot.CancelExpiry = () => _timers.Cancel(key);
-        _timers.Set(key, span, () => ProtectionRanOut(pilot));
+        Action cancel = () => _timers.Cancel(key);
+        pilot.CancelExpiry = cancel;
+        _timers.Set(key, span, () => ProtectionRanOut(pilot, cancel));
     }
 
-    private void ProtectionRanOut(Pilot pilot)
+    private void ProtectionRanOut(Pilot pilot, Action expiry)
     {
         try
         {
             if (_pilots.TryGetValue((ulong)pilot.Session.SessionId, out var current) && ReferenceEquals(current, pilot))
             {
-                EndInvulnerability(pilot);
+                EndInvulnerability(pilot, expiry: expiry);
             }
         }
         catch (Exception error)

@@ -809,6 +809,46 @@ public class CorporationProtocolTests
         Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(value).Args).Items[1]).Decoded!;
 
     [Fact]
+    public void Corporation_row_changes_reach_other_corporations_after_the_reply()
+    {
+        var sessions = new CharacterSessions();
+        var memberSink = new PacketSink();
+        var observerSink = new PacketSink();
+        var member = new ClientSession(memberSink) { CharacterId = 10 };
+        var observer = new ClientSession(observerSink) { CharacterId = 11 };
+        member.Set("corpid", new PyInt(100));
+        observer.Set("corpid", new PyInt(200));
+        sessions.Enter(10, member);
+        sessions.Enter(11, observer);
+
+        var call = Call(member, "UpdateCorporationAbilities");
+        CorporationNotificationAdapter.CorporationChanged(sessions, call, 100, "memberLimit", new PyInt(20), new PyInt(100));
+        Assert.Empty(memberSink.Packets);
+        Assert.Empty(observerSink.Packets);
+        member.RunAfterResponse();
+        CorporationNotificationAdapter.CorporationChanged(sessions, 100, "ceoID", new PyInt(10), new PyInt(12));
+
+        foreach (var sink in new[] { memberSink, observerSink })
+        {
+            Assert.Equal(2, sink.Packets.Count);
+            Assert.All(sink.Packets, packet =>
+            {
+                Assert.Equal("OnCorporationChanged", NotificationName(packet));
+                Assert.Equal("clientID", NotificationAddress(packet).IdType);
+                Assert.Equal(new PyInt(100), NotificationArgs(packet)[0]);
+            });
+            var change = Assert.Single(Assert.IsType<PyDict>(NotificationArgs(sink.Packets[0])[1]).Entries);
+            Assert.Equal("memberLimit", Eve.Macho.JsSemantics.StringValue(change.Key));
+            Assert.Equal(new PyValue[] { new PyInt(20), new PyInt(100) }, Assert.IsType<PyList>(change.Value).Items);
+        }
+
+        observerSink.Packets.Clear();
+        CorporationNotificationAdapter.CorporationChanged(sessions, call, 100, "restrictCorpMails", new PyInt(0), new PyInt(1));
+        member.RunAfterResponse();
+        Assert.Empty(observerSink.Packets);
+    }
+
+    [Fact]
     public void Corporation_and_alliance_changes_send_positional_arguments_to_the_client()
     {
         const long corp = 101, alliance = 202, character = 303;
@@ -1769,8 +1809,8 @@ public class CorporationProtocolTests
         founderSession.RunAfterResponse();
         var founderNotice = Assert.Single(founderSink.Packets,p => NotificationName(p) == "OnCorporationChanged");
         var memberNotice = Assert.Single(memberSink.Packets,p => NotificationName(p) == "OnCorporationChanged");
-        Assert.Equal("ownerid",NotificationAddress(founderNotice).IdType);
-        Assert.Equal("ownerid",NotificationAddress(memberNotice).IdType);
+        Assert.Equal("clientID",NotificationAddress(founderNotice).IdType);
+        Assert.Equal("clientID",NotificationAddress(memberNotice).IdType);
         void AssertMemberLimitChange(PyValue packet)
         {
             var payload = NotificationArgs(packet);

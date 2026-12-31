@@ -1060,11 +1060,12 @@ impl Pilot {
 
     pub(crate) fn clear_overheat(&mut self, session: SessionId, now: i64) -> Vec<Out> {
         self.heat.force_notify = true;
-        self.heat
-            .modules
-            .values_mut()
-            .filter_map(|module| module.clear_overheat(session, &self.ship.spec, now))
-            .collect()
+        let mut out = Vec::new();
+        for module in self.heat.modules.values_mut() {
+            out.extend(module.clear_overheat(session, &self.ship.spec, now));
+            out.extend(module.tell_heat_source(session, false));
+        }
+        out
     }
 
     pub(crate) fn effective_cloak(&self) -> crate::visibility::CloakState {
@@ -1719,6 +1720,7 @@ struct HeatModuleRuntime {
     repaired_stored_damage_hp: f64,
     overload_started_at: Option<i64>,
     pending_overload: Option<bool>,
+    reported_source: Option<HeatRack>,
     was_running: bool,
     cycle_start: Option<i64>,
     next_cycle_at: Option<i64>,

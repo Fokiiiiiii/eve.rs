@@ -7,6 +7,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Scheduler;
 using Eve.Services;
+using Eve.Services.Dogma;
 using Eve.Services.Ships;
 using Eve.Ships;
 using Eve.Space;
@@ -401,10 +402,18 @@ public sealed partial class SpaceContainers
             var holder = await _deployed.BatteryControllerAsync(connection, transaction, moduleId, call.Cancellation).ConfigureAwait(false);
             if (holder is { } other && other != characterId) throw MachoErrors.ThrowUserError("StructureControlled",
                 ("item", Py.Tuple(new PyInt(4), new PyInt(battery.TypeId))));
+            var item = await _items.LockAndGetAsync(connection, transaction, moduleId, call.Cancellation).ConfigureAwait(false);
+            if (item is null || item.TypeId != battery.TypeId || item.OwnerId != battery.OwnerId)
+                throw new InvalidOperationException("The controlled structure does not match its inventory row.");
+            var contents = await _items.InContainerAsync(connection, transaction, moduleId, call.Cancellation).ConfigureAwait(false);
+            await _statics.EnsureTypesAsync(contents.Where(row => row.Flag == ItemFlags.HiSlot0).Select(row => row.TypeId),
+                call.Cancellation).ConfigureAwait(false);
+            var prime = ControlledBatteryPrime(_statics, item, contents, _nowUnixMs());
             if (holder is null)
                 await _deployed.GrantBatteryControlAsync(connection, transaction, moduleId, characterId, _nowUnixMs(), call.Cancellation).ConfigureAwait(false);
             await transaction.CommitAsync(call.Cancellation).ConfigureAwait(false);
             towerId = battery.ControlTowerId;
+            call.Session.SendNotification(prime);
         }
         finally
         {
@@ -414,6 +423,40 @@ public sealed partial class SpaceContainers
         if (towerId > 0)
             await ReconcileSentryAsync(towerId, call.Cancellation).ConfigureAwait(false);
         return PyNone.Instance;
+    }
+
+    internal static ClientNotification.Prepared ControlledBatteryPrime(DogmaStatic statics, Item battery,
+        IReadOnlyList<Item> contents, long nowMs)
+    {
+        var type = statics.Type(battery.TypeId) ?? throw new InvalidOperationException("Missing controlled structure type.");
+        var now = Py.FileTimeFromUnixMs(nowMs);
+        var location = InventoryWire.Id(battery.Id);
+        var world = new DogmaWorld(statics, structureId: battery.Id);
+        world.Add(new DogmaItem(battery.Id, battery.TypeId, battery.OwnerId, battery.LocationId, battery.Flag, ItemState.Online));
+        world.SetValue(battery.Id, BuiltInEffects.IsOnline, 1);
+        var loaded = contents.Where(item => item.Flag == ItemFlags.HiSlot0 && item.Quantity > 0 &&
+            CharacterShips.BatteryAccepts(statics, type, statics.Type(item.TypeId))).ToArray();
+        foreach (var item in loaded)
+        {
+            world.Add(new DogmaItem(item.Id, item.TypeId, item.OwnerId, battery.Id, item.Flag));
+            world.SetValue(item.Id, ShipSnapshot.QuantityCharge, item.Quantity);
+        }
+
+        var online = DogmaWire.RunningEffect(battery.Id, battery.OwnerId, battery.LocationId, BuiltInEffects.Online, now);
+        var parent = DogmaWire.ItemInfo(battery.Id, InventoryWire.PackedRow(ItemRows.Of(battery, type)),
+            new PyDict([new(new PyInt(BuiltInEffects.Online), online)]), DogmaWire.Attributes(world.Attributes(battery.Id)), now);
+        var entries = new List<KeyValuePair<PyValue, PyValue>> { new(location, parent) };
+        foreach (var item in loaded)
+        {
+            // slotsContainer.InitStructureSlots reads crystals as items and other charges as sublocations.
+            var crystal = type.GroupId == CharacterShips.PosLaserBatteryGroup;
+            var row = ItemRows.Of(item, statics);
+            var key = crystal ? InventoryWire.Id(item.Id) : Py.Tuple(location, new PyInt(item.Flag), new PyInt(item.TypeId));
+            var invItem = crystal ? InventoryWire.PackedRow(row) : InventoryWire.PackedChargeRow(row);
+            entries.Add(new(key, DogmaWire.ItemInfo(item.Id, invItem, new PyDict([]),
+                DogmaWire.Attributes(world.Attributes(item.Id)), now, key)));
+        }
+        return new ClientNotification.Prepared("ProcessGodmaPrimeLocation", "clientID", location, new PyDict(entries));
     }
 
     /// <summary>Releases the control grant the calling pilot holds on a POS battery (V24.01 playerOwned.RelinquishStructureControl). Releasing a grant

@@ -76,7 +76,8 @@ public partial class HostServerTests
                 entry => T(entry.Key) == "warFactionID").Value).Items);
 
         Assert.Equal("OnAllianceMemberChanged", (await NextNoticeAsync()).Name);
-        Assert.Equal("OnCorporationChanged", (await NextNoticeAsync()).Name);
+        var corporationChange = await NextNoticeAsync();
+        Assert.Equal(("OnCorporationChanged", "clientID"), (corporationChange.Name, corporationChange.IdType));
 
         var allianceInfo = Assert.IsType<PyObject>(await CallOverHostAfterQueuedNotifications(front, open, 2,
             "allianceRegistry", "GetAlliance", Py.Tuple(new PyLong(allianceId))));

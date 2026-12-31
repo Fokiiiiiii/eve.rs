@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Eve.Marshal;
 using Eve.Services;
 
@@ -271,6 +272,8 @@ public sealed class LoginCampaignMgrService : IService
 /// <summary>Seasonal login campaign state and reward-claim RPCs.</summary>
 public sealed class SeasonalLoginCampaignMgrService : IService
 {
+    private sealed record Enrollment(int? CampaignId);
+    private readonly ConditionalWeakTable<ClientSession, Enrollment> _enrollments = new();
     private readonly ILoginRewardCallbacks _callbacks;
     private readonly Func<DateTimeOffset> _utcNow;
 
@@ -306,6 +309,7 @@ public sealed class SeasonalLoginCampaignMgrService : IService
     private async ValueTask<PyValue> GetActiveCampaignAsync(ServiceCall call)
     {
         var state = await GetStateAsync(call);
+        _enrollments.AddOrUpdate(call.Session, new Enrollment(state?.CampaignId));
         return state is not { CampaignId: > 0 }
             ? PyTuple.Of(PyNone.Instance, PyNone.Instance, PyNone.Instance, PyNone.Instance)
             : PyTuple.Of(
@@ -334,6 +338,12 @@ public sealed class SeasonalLoginCampaignMgrService : IService
         var state = await GetStateAsync(call);
         if (player is null || state is not { CampaignId: > 0 })
             return PyBool.False;
+
+        if (_enrollments.TryGetValue(call.Session, out var shown) && shown.CampaignId != state.CampaignId)
+        {
+            call.Session.SendNotification("OnSeasonalLoginClaimsChanged", "clientID");
+            return PyBool.False;
+        }
 
         var rewardDate = DateOnly.FromDateTime(_utcNow().UtcDateTime - state.TurnoverTimeUtc.ToTimeSpan());
         if (rewardDate > state.EndDate)

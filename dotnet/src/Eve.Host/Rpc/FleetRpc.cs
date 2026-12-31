@@ -64,6 +64,7 @@ internal sealed partial class CharacterServicesComposition
                 memberSkillsForMembers: FleetCommandSkillLevelsForMembersAsync,
                 broadcastRateLimiter: broadcastRateLimiter)
             {
+                OnlineCharacters = characterSessions,
                 IsKnownInviteeAsync = async (id, token) => await characters.GetAsync(id, token) is not null,
                 ApproveInviteCostsAsync = async (call, connection, transaction, invited, many, token) =>
                 {
@@ -91,7 +92,7 @@ internal sealed partial class CharacterServicesComposition
                 sessionOf: FleetSessionForCharacter,
                 bubbleRecipients: FleetBubbleRecipientsAsync,
                 nowUnixMs: now,
-                broadcastRateLimiter: broadcastRateLimiter),
+                broadcastRateLimiter: broadcastRateLimiter) { OnlineCharacters = characterSessions },
             new Eve.Services.Space.FleetProxyService(
                 fleetStore,
                 fleetAdvertOperation: (operation, characterId, args, session, cancellationToken) =>

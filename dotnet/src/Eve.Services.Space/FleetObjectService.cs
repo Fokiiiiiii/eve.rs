@@ -43,6 +43,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     public Func<ServiceCall, Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, IReadOnlyList<long>, bool,
         CancellationToken, Task<Action?>>? ApproveInviteCostsAsync { get; init; }
     public Func<long, CancellationToken, Task<bool>>? IsKnownInviteeAsync { get; init; }
+    public CharacterSessions? OnlineCharacters { get; init; }
     public Action<ClientSession, long>? FleetChatReady { get; set; }
 
     public void OnBoundObjectReleased(string oid, ClientSession? session)
@@ -378,10 +379,20 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         if (FleetId(call) is not { } fleetId) return None;
         var characterId = CharacterId(call.Session);
         if (await store.LeaveWithChangesAsync(fleetId, characterId, call.Cancellation) is not { } departure) return None;
-        FleetManagerService.ClearSession(call.Session);
-        await PublishMemberChangesAsync(call.Session, fleetId, departure.Before, departure.After,
-            call.Cancellation, suppressLeaveNotificationForCharacterId: characterId);
+        await PublishDepartureAsync(call.Session, fleetId, departure, call.Cancellation);
         return None;
+    }
+
+    internal Task PublishDepartureAsync(ClientSession? issuer, long fleetId, FleetDeparture departure,
+        CancellationToken cancellationToken, long? excludedCharacterId = null)
+    {
+        if (departure.After.Count == 0)
+        {
+            FleetManagerService.PublishDisband(fleetId, departure, issuer, sessionForCharacter, OnlineCharacters, excludedCharacterId);
+            return Task.CompletedTask;
+        }
+        return PublishMemberChangesAsync(issuer, fleetId, departure.Before, departure.After, cancellationToken,
+            suppressLeaveNotificationForCharacterId: departure.Member.CharacterId, excludedCharacterId: excludedCharacterId);
     }
 
     public async Task RemoveDisconnectedMemberAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
@@ -389,8 +400,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         var member = await store.MemberForCharacterAsync(characterId, cancellationToken);
         if (member is not { FleetId: > 0 }) return;
         if (await store.LeaveWithChangesAsync(member.FleetId, characterId, cancellationToken) is not { } departure) return;
-        await PublishMemberChangesAsync(session, member.FleetId, departure.Before, departure.After, cancellationToken,
-            excludedCharacterId: characterId);
+        await PublishDepartureAsync(session, member.FleetId, departure, cancellationToken, excludedCharacterId: characterId);
     }
 
     public Task RecoverOnStartupAsync(CancellationToken cancellationToken = default) =>
@@ -405,8 +415,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     {
         if (await store.FleetIdForCharacterAsync(characterId, cancellationToken) is { } fleetId &&
             await store.LeaveWithChangesAsync(fleetId, characterId, cancellationToken, nowUnixMs()) is { } departure)
-            await PublishMemberChangesAsync(session, fleetId, departure.Before, departure.After, cancellationToken,
-                excludedCharacterId: characterId);
+            await PublishDepartureAsync(session, fleetId, departure, cancellationToken, excludedCharacterId: characterId);
     }
 
     public async Task SweepExpiredReconnectsAsync(CancellationToken cancellationToken)
@@ -414,18 +423,15 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         var now = nowUnixMs();
         foreach (var (fleetId, characterId) in await store.ExpiredReconnectsAsync(now, cancellationToken))
             if (await store.LeaveWithChangesAsync(fleetId, characterId, cancellationToken, now, requireDisconnected: true) is { } departure)
-                await PublishMemberChangesAsync(null, fleetId, departure.Before, departure.After, cancellationToken,
-                    excludedCharacterId: characterId);
+                await PublishDepartureAsync(null, fleetId, departure, cancellationToken, excludedCharacterId: characterId);
     }
 
     [Method("DisbandFleet")]
     public async ValueTask<PyValue> DisbandFleet(ServiceCall call)
     {
         if (FleetId(call) is not { } fleetId) return None;
-        var before = await store.SnapshotAsync(fleetId, call.Cancellation);
-        if (before is null || !await store.DisbandAsync(fleetId, CharacterId(call.Session), call.Cancellation)) return None;
-        var after = await store.SnapshotAsync(fleetId, call.Cancellation);
-        await PublishMemberChangesAsync(call.Session, fleetId, before, after, call.Cancellation);
+        if (await store.DisbandWithChangesAsync(fleetId, CharacterId(call.Session), call.Cancellation) is { } departure)
+            await PublishDepartureAsync(call.Session, fleetId, departure, call.Cancellation);
         return None;
     }
 

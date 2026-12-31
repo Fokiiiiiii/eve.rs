@@ -835,6 +835,7 @@ impl Scene {
         out.extend(self.npc_combat_activity(session, &effect, run.activation_nonce, true));
         if let Some(pilot) = self.pilots.get_mut(&session) {
             pilot.modules.running.push(run);
+            out.extend(pilot.start_heat_source(session, effect.module_id));
         }
         if effect.on_changes.iter().any(|change| {
             change.item_id == ship_id && change.attribute_id == DISALLOW_ASSISTANCE && change.value > 0.0

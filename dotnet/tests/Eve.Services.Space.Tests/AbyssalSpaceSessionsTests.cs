@@ -9,6 +9,44 @@ namespace Eve.Services.Space.Tests;
 
 public sealed class AbyssalSpaceSessionsTests
 {
+    [Fact]
+    public void Room_protection_replaces_the_old_deadline_and_ends_once_on_movement()
+    {
+        const long now = 1_800_000_000_000;
+        const long duration = 60 * TimeSpan.TicksPerSecond;
+        var sim = new FakeSim();
+        using var timers = new Eve.Scheduler.LocalTimers();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => now, localTimers: timers);
+        var session = new ClientSession(new Sink()) { SessionId = 7, CharacterId = 8 };
+        space.EnterPilotForTest(session, 8, 9, 587, 30_000_001);
+        var start = Py.FileTimeFromUnixMs(now);
+        void Arrive(long end) => sim.Say(new SimNotify(7, "OnRestoringInvulnUpdated", "shipid",
+            Eve.Marshal.MarshalCodec.Encode(Py.Tuple(new Eve.Marshal.PyLong(9),
+                new Eve.Marshal.PyLong(end), new Eve.Marshal.PyLong(duration)))));
+
+        Arrive(start + duration / 2);
+        Arrive(start + duration);
+        Assert.True(space.IsInvulnerable(session));
+        Assert.Equal(1, timers.Count);
+        Assert.Equal(new[] { "OnRestoringInvulnUpdated", "OnRestoringInvulnUpdated" }, Sequence.Of(session));
+
+        sim.Say(new SimAccepted(7, SimCommands.GotoDirection, start + 1));
+        sim.Say(new SimAccepted(7, SimCommands.Stop, start + 2));
+        Assert.False(space.IsInvulnerable(session));
+        Assert.Equal(0, timers.Count);
+        var cancel = Assert.Single(Events.Of(session));
+        Assert.Equal(("OnInvulnCancelled", "shipid"), (cancel.Name, cancel.IdType));
+        Assert.Equal(9, Events.Number(Assert.Single(cancel.Args)));
+
+        Arrive(start - 1);
+        Assert.Empty(Sequence.Of(session));
+        Arrive(start + duration);
+        Assert.True(space.IsInvulnerable(session));
+        sim.Say(new SimAccepted(7, SimCommands.Stop, start + 3));
+        Assert.Equal(new[] { "OnRestoringInvulnUpdated", "OnInvulnCancelled" }, Sequence.Of(session));
+        Assert.Equal(0, timers.Count);
+    }
+
     private static async Task<(Rig Rig, Eve.Characters.Created Character, ClientSession Session)> InSpaceAsync(Eve.Scheduler.LocalTimers? localTimers = null)
     {
         var rig = await Rig.CreateAsync(localTimers: localTimers);

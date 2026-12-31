@@ -421,6 +421,23 @@ internal sealed partial class CharacterServicesComposition
 
             spaceSovHubs.LiveCommandNodesOf = async (systemId, token) =>
                 entosisCaptureService is null ? [] : (await entosisCaptureService.LiveNodesAsync(systemId, token)).Select(node => node.NodeId).ToList();
+            foundations.Events.Subscribe("eve.host.space.claim-loss",
+                [WarSovereigntyEvents.Topic, SovHubSelfDestruct.ChangedTopic], (context, _) =>
+                {
+                    if (context.Event.Topic == WarSovereigntyEvents.Topic)
+                    {
+                        var owners = context.Event.Payload<WarSovereigntyEvents.OwnersChanged>()!;
+                        if (owners.LostClaims is { Length: > 0 } losses)
+                            context.AfterCommit(token => PublishClaimLossesAsync(losses, token));
+                    }
+                    else if (context.Event.Payload<SovHubSelfDestruct.Change>() is { NotificationType: SovHubSelfDestruct.Finished } change)
+                    {
+                        var timer = change.Timer;
+                        context.AfterCommit(token => PublishClaimLossesAsync(
+                            [new WarSovereigntyEvents.ClaimLost(timer.SystemId, timer.CorporationId, timer.AllianceId)], token));
+                    }
+                    return Task.CompletedTask;
+                });
             foundations.Events.Subscribe("eve.host.space.command-nodes",
                 [
                     Eve.Services.Space.Entosis.EntosisCaptureService.NodeSpawnedTopic,

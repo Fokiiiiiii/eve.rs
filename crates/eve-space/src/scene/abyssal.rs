@@ -461,11 +461,30 @@ impl Scene {
         told.extend(destination.announce_arrival(session, now));
         if let Some(departing_balls) = departing_balls {
             told.push(destination.abyssal_room_update(session, departing_balls, now));
+            told.extend(destination.abyssal_protection_notice(session, now));
         }
         if kept_ballpark {
             told.extend(destination.abyssal_environment_fx(session, None, now, true));
         }
         Ok(told)
+    }
+
+    pub(super) fn abyssal_protection_notice(&self, session: SessionId, now: i64) -> Option<Out> {
+        let pilot = self.pilots.get(&session)?;
+        if self.abyssal.is_none() || pilot.protected_until <= now {
+            return None;
+        }
+        Some(Out::Notify {
+            session,
+            name: "OnRestoringInvulnUpdated",
+            id_type: "shipid",
+            args: vec![
+                id(pilot.ship.spec.ship_id),
+                filetime(pilot.protected_until),
+                filetime(ABYSSAL_ROOM_PROTECTION),
+            ]
+            .into(),
+        })
     }
 
     fn take_departing_abyssal_balls(&mut self, session: SessionId) -> Vec<i64> {
@@ -623,6 +642,9 @@ impl Scene {
 
         self.settle_pilot(old_session, now);
         let mut pilot = self.pilots.remove(&old_session).expect("resident pilot checked above");
+        for module in pilot.heat.modules.values_mut() {
+            module.reported_source = None;
+        }
         pilot.bound = false;
         pilot.login_visuals_sent = false;
         pilot.sees.clear();

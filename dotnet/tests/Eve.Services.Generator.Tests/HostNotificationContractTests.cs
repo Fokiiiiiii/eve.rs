@@ -73,6 +73,11 @@ public sealed class HostNotificationContractTests
             session.SendNotificationIfCorporation(owner, "OnCorporateUpdate", "clientID", new PyInt(1));
             session.SendServiceNotification("achievementTrackerMgr", "Reset", []);
             session.SendNotification("OnSwitch", "clientID", [one, .. other]);
+            NotifyFleetMembers(roster, session, "OnFleetTest", new PyLong(id));
+            sendNotification(characterId, "OnPilotTest", "charid", []);
+            sendNotification("DirectDelegate", "clientID", new PyInt(1));
+            _space.Tell(characterId, "OnRoomTest", "shipid", one, two);
+            ClientNotification.Prepared implicitNotice = new("OnImplicit", "clientID", one, two);
             var notice = new ClientNotification.Prepared("OnPrepared", "clientID", 1, 2, 3);
             var name = accepted ? "OnAccepted" : "OnRejected";
             // session.SendNotification("OnComment", "clientID");
@@ -83,6 +88,11 @@ public sealed class HostNotificationContractTests
         Assert.Contains(sends, send => send.Name == "OnCorporateUpdate" && send.ArgumentCount == 1);
         Assert.Contains(sends, send => send.Name == "Reset" && send.ArgumentCount == 0);
         Assert.Contains(sends, send => send.Name == "OnSwitch" && send.ArgumentCount is null);
+        Assert.Contains(sends, send => send.Name == "OnFleetTest" && send.ArgumentCount == 1);
+        Assert.Contains(sends, send => send.Name == "DirectDelegate" && send.ArgumentCount == 1);
+        Assert.Contains(sends, send => send.Name == "OnPilotTest" && send.ArgumentCount == 0);
+        Assert.Contains(sends, send => send.Name == "OnRoomTest" && send.ArgumentCount == 2);
+        Assert.Contains(sends, send => send.Name == "OnImplicit" && send.ArgumentCount == 2);
         Assert.Contains(sends, send => send.Name == "OnPrepared" && send.ArgumentCount == 3);
         Assert.Contains(sends, send => send.Name == "OnAccepted");
         Assert.Contains(sends, send => send.Name == "OnRejected");
@@ -91,6 +101,7 @@ public sealed class HostNotificationContractTests
         const string rust = """
             Self::notify_charid(session, "NewSimEvent", vec![id(station), word("docked")]);
             Self::dogma_notify(recipient, "ClearThing", Vec::new());
+            action(stamp, "OnLocal", [id(target), state]);
             payload::action(stamp, "OnNested", [id(target), state]);
             Out::ServiceNotify { session, service: "target", method: "FailLockTarget", args: vec![id(target)] }
             Out::ServiceNotify { session, service: "homefront", method: "TrafficCharge", args: payload }
@@ -98,13 +109,14 @@ public sealed class HostNotificationContractTests
         var rustSends = FindRustSends(rust, "source.rs").ToArray();
         Assert.Contains(rustSends, send => send.Name == "NewSimEvent" && send.ArgumentCount == 2);
         Assert.Contains(rustSends, send => send.Name == "ClearThing" && send.ArgumentCount == 0);
+        Assert.Contains(rustSends, send => send.Name == "OnLocal" && send.ArgumentCount == 2);
         Assert.Contains(rustSends, send => send.Name == "OnNested" && send.ArgumentCount == 2);
         Assert.Contains(rustSends, send => send.Name == "FailLockTarget" && send.ArgumentCount == 1);
         Assert.DoesNotContain(rustSends, send => send.Name == "TrafficCharge");
     }
 
     private static readonly Regex RustSend = new(
-        """\b(?:(?:Self|Scene)::(?:notify(?:_charid)?|dogma_notify|broadcast_notification)\(\s*[^,\r\n]+,\s*"(?<name>[A-Za-z_]\w*)"|Out::Notify\s*\{\s*[^,\r\n]+,\s*name:\s*"(?<name>[A-Za-z_]\w*)"|Out::ServiceNotify\s*\{\s*[^,\r\n]+,\s*service:\s*"(?<service>[A-Za-z_]\w*)",\s*method:\s*"(?<name>[A-Za-z_]\w*)"|payload::action\(\s*[^,\r\n]+,\s*"(?<name>On[A-Z]\w*)")""",
+        """\b(?:(?:Self|Scene)::(?:notify(?:_charid)?|dogma_notify|broadcast_notification)\(\s*[^,\r\n]+,\s*"(?<name>[A-Za-z_]\w*)"|Out::Notify\s*\{\s*[^,\r\n]+,\s*name:\s*"(?<name>[A-Za-z_]\w*)"|Out::ServiceNotify\s*\{\s*[^,\r\n]+,\s*service:\s*"(?<service>[A-Za-z_]\w*)",\s*method:\s*"(?<name>[A-Za-z_]\w*)"|(?:payload::)?action\(\s*[^,\r\n]+,\s*"(?<name>On[A-Z]\w*)")""",
         RegexOptions.CultureInvariant);
     private static readonly Regex RustLiteralArguments = new(
         """\G\s*,\s*(?:id_type:\s*"\w+",\s*)?(?:args:\s*)?(?:Vec::new\(\)|(?:vec!\s*)?(?<vector>\[))""",
@@ -152,8 +164,12 @@ public sealed class HostNotificationContractTests
             };
             var nameIndex = method switch
             {
-                "SendNotification" or "sendNotification" => 0,
-                "SendNotificationIfCorporation" or "SendServiceNotification" => 1,
+                "SendNotification" => 0,
+                "sendNotification" when invocation.ArgumentList.Arguments.FirstOrDefault()?.Expression is LiteralExpressionSyntax { Token.Value: string } => 0,
+                "sendNotification" or "SendNotificationIfCorporation" or "SendServiceNotification" => 1,
+                "NotifyFleetMembers" => 2,
+                "Tell" when invocation.Expression is MemberAccessExpressionSyntax
+                    { Expression: IdentifierNameSyntax { Identifier.ValueText: "_space" } } => 1,
                 _ => -1,
             };
             var arguments = invocation.ArgumentList.Arguments;
@@ -167,16 +183,20 @@ public sealed class HostNotificationContractTests
             }
             if (nameIndex >= 0 && arguments.Count >= nameIndex + 2)
             {
-                // Service-addressed events have no idType argument following the name.
-                var firstPayload = method == "SendServiceNotification" ? nameIndex + 1 : nameIndex + 2;
+                var firstPayload = method is "SendServiceNotification" or "NotifyFleetMembers"
+                    ? nameIndex + 1 : nameIndex + 2;
                 foreach (var name in Names(arguments[nameIndex].Expression))
                     yield return new(name, Count(arguments.Skip(firstPayload).Select(arg => arg.Expression)), path, Line(invocation));
             }
         }
 
-        foreach (var creation in root.DescendantNodes().OfType<ObjectCreationExpressionSyntax>())
+        foreach (var creation in root.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
         {
-            if (creation.Type.ToString() != "ClientNotification.Prepared" || creation.ArgumentList is not { Arguments: var args } || args.Count < 2)
+            if (creation.ArgumentList is not { Arguments: var args } || args.Count < 2)
+                continue;
+            if (creation is ObjectCreationExpressionSyntax typed
+                ? typed.Type.ToString() != "ClientNotification.Prepared"
+                : args[1].Expression is not LiteralExpressionSyntax { Token.ValueText: "clientID" or "charid" or "fleetid" })
                 continue;
             foreach (var name in Names(args[0].Expression))
                 yield return new(name, Count(args.Skip(2).Select(arg => arg.Expression)), path, Line(creation));

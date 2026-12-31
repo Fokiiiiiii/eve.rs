@@ -43,7 +43,7 @@ internal sealed class FleetInviteTargetAlreadyInFleetException(long inviterId)
 }
 
 internal sealed record FleetDeparture(FleetMemberSnapshot Member,
-    IReadOnlyList<FleetMemberSnapshot> Before, IReadOnlyList<FleetMemberSnapshot> After);
+    IReadOnlyList<FleetMemberSnapshot> Before, IReadOnlyList<FleetMemberSnapshot> After, bool RemovedAdvert);
 
 internal sealed record FleetArrival(FleetMemberSnapshot Member, IReadOnlyList<FleetMemberSnapshot> Roster);
 
@@ -1000,11 +1000,12 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
             $"DELETE FROM {_schema}.fleet_members WHERE fleet_id = $1 AND character_id = $2", fleetId, characterId))
             await command.ExecuteNonQueryAsync(cancellationToken);
 
+        var removedAdvert = false;
         if (closesFleet)
         {
-            await using var close = Command(connection, transaction,
-                $"DELETE FROM {_schema}.fleets WHERE fleet_id = $1", fleetId);
-            if (await close.ExecuteNonQueryAsync(cancellationToken) != 1) return null;
+            if (await DeleteFleetAsync(connection, transaction, fleetId, cancellationToken) is not bool advertised)
+                return null;
+            removedAdvert = advertised;
         }
 
         if (successorId is { } nextBoss)
@@ -1022,25 +1023,32 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
 
         await transaction.CommitAsync(cancellationToken);
         if (closesFleet) ClearTargetTags(fleetId);
-        return new FleetDeparture(member, before, remaining);
+        return new FleetDeparture(member, before, remaining, removedAdvert);
     }
 
-    public async Task<bool> DisbandAsync(long fleetId, long issuerId, CancellationToken cancellationToken = default)
+    public async Task<bool> DisbandAsync(long fleetId, long issuerId, CancellationToken cancellationToken = default) =>
+        await DisbandWithChangesAsync(fleetId, issuerId, cancellationToken) is not null;
+
+    internal async Task<FleetDeparture?> DisbandWithChangesAsync(long fleetId, long issuerId, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        var member = await MemberAsync(connection, transaction, fleetId, issuerId, cancellationToken);
-        if (member is null || !HasBossJob(member.Job)) return false;
-        await using var command = Command(connection, transaction,
-            $"DELETE FROM {_schema}.fleets WHERE fleet_id = $1", fleetId);
-        var deleted = await command.ExecuteNonQueryAsync(cancellationToken) > 0;
-        if (deleted)
-        {
-            await transaction.CommitAsync(cancellationToken);
-            ClearTargetTags(fleetId);
-        }
-        return deleted;
+        if (await MemberLimitAsync(connection, transaction, fleetId, lockFleet: true, cancellationToken) is null)
+            return null;
+        var members = await MembersAsync(connection, transaction, fleetId, cancellationToken);
+        var boss = members.FirstOrDefault(member => member.CharacterId == issuerId && HasBossJob(member.Job));
+        if (boss is null) return null;
+        if (await DeleteFleetAsync(connection, transaction, fleetId, cancellationToken) is not bool advertised)
+            return null;
+        await transaction.CommitAsync(cancellationToken);
+        ClearTargetTags(fleetId);
+        return new FleetDeparture(boss, members, [], advertised);
     }
+
+    private async Task<bool?> DeleteFleetAsync(System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
+        long fleetId, CancellationToken cancellationToken) =>
+        await ScalarAsync(connection, transaction,
+            $"DELETE FROM {_schema}.fleets WHERE fleet_id = $1 RETURNING advert_active", cancellationToken, fleetId) as bool?;
 
     public async Task<long> CreateWingAsync(long fleetId, long issuerId, CancellationToken cancellationToken = default) =>
         (await CreateWingWithResultAsync(fleetId, issuerId, cancellationToken)).UnitId;

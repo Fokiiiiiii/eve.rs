@@ -317,6 +317,7 @@ impl Scene {
     /// The client bound the system's ballpark: it is told the time, and given the ships in view (its own among them, in the order they came into
     /// the scene) and then everything around them.
     pub fn bind(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+        let first_bind = !self.is_bound(session);
         let fresh_undock = self.pilots.get(&session).is_some_and(|pilot| !pilot.jumped_in && !pilot.bound);
         // Nothing may be told to this session ahead of its SetState: the client drops a SetState that follows another update of its stamp.
         if let Some(pilot) = self.pilots.get_mut(&session) {
@@ -386,6 +387,9 @@ impl Scene {
         told.push(Self::notify(session, "DoDestinyUpdate", payload::destiny_update(initial_state, false)));
         if let Some(added) = added {
             told.push(update(added));
+        }
+        if first_bind {
+            told.extend(self.abyssal_protection_notice(session, now));
         }
         self.with_backlog(told)
     }

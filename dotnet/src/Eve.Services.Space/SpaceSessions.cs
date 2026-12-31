@@ -78,13 +78,13 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public IReadOnlyList<double>? StructureControlCapsuleDirection { get; set; }
 
         /// <summary>A FILETIME: until when the ship cannot be hurt, unless a command of its pilot breaks it first.</summary>
-        public long InvulnerableUntil { get; } = invulnerableUntil;
+        public long InvulnerableUntil { get; private set; } = invulnerableUntil;
 
         /// <summary>The station the ship undocked from (the reference keeps saying so in the custom info of the ship's item).</summary>
         public long UndockedFrom { get; } = undockedFrom;
 
         /// <summary>Whether the protection is the cloak of a ship that has come through a stargate (its end is told with one more notification).</summary>
-        public bool JumpCloak { get; } = jumpCloak;
+        public bool JumpCloak { get; private set; } = jumpCloak;
 
         /// <summary>Marks the protection ended; false when it had ended already (each ending is told once).</summary>
         public bool ProtectionEnded;
@@ -151,6 +151,15 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
 
         /// <summary>Module IDs activated on a controlled structure; cleared when structure control is released.</summary>
         public ConcurrentDictionary<long, byte> StructureModuleIds { get; } = new();
+
+        public void RestoreProtection(long deadline)
+        {
+            CancelExpiry?.Invoke();
+            InvulnerableUntil = deadline;
+            JumpCloak = false;
+            ProtectionEnded = false;
+            Interlocked.Exchange(ref _ended, 0);
+        }
 
         public bool End()
         {
@@ -1494,6 +1503,11 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimNotify notify when _pilots.TryGetValue(notify.SessionId, out var pilot):
                     var args = MarshalCodec.Decode(notify.Args) as PyTuple;
+                    if (notify.Name == "OnRestoringInvulnUpdated")
+                    {
+                        RestoreInvulnerability(pilot, notify, args);
+                        break;
+                    }
                     TrackWarpArrival(notify, pilot, args);
                     RecordHeatDamage(notify, pilot, args);
                     RecordKillmailDamage(notify, pilot, args);

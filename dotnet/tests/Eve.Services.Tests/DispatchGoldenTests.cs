@@ -115,6 +115,12 @@ public class DispatchGoldenTests
                 // EveJS emits six synthetic samples. V24 preserves the received list and appends one local sample.
                 AssertV24PingResponse(packet, capture.Sent);
             }
+            else if ((id, note) is ("errors:wrapped", "user error with values" or "user error without values")
+                or ("errors:alias", "user error via alias")
+                or ("packets:tail", "trace fields set on an error"))
+            {
+                AssertUnknownUserErrorNotice(Assert.Single(expected), Assert.Single(capture.Sent));
+            }
             else if (ErrorAnswers.Contains((id, note)))
             {
                 // V24 rejects these request shapes with a wrapped error; the EveJS recordings differ for them.
@@ -139,6 +145,26 @@ public class DispatchGoldenTests
             Assert.Equal((string?)state["currentBoundObjectID"], session.CurrentBoundObjectId);
             Assert.Equal((string?)state["lastBoundObjectID"], session.LastBoundObjectId);
         }
+    }
+
+    private static void AssertUnknownUserErrorNotice(string recorded, string outgoing)
+    {
+        var capturedPacket = Assert.IsType<PyObject>(MarshalCodec.Decode(Convert.FromHexString(recorded)));
+        var noticePacket = Assert.IsType<PyObject>(MarshalCodec.Decode(Convert.FromHexString(outgoing)));
+        var capturedFields = Assert.IsType<PyTuple>(capturedPacket.Args).Items;
+        var noticeFields = Assert.IsType<PyTuple>(noticePacket.Args).Items;
+        Assert.Equal(capturedPacket.Name, noticePacket.Name);
+        Assert.Equal(capturedFields.Count, noticeFields.Count);
+        for (var index = 0; index < capturedFields.Count; index++)
+        {
+            if (index != 4)
+                Assert.Equal(MarshalCodec.Encode(capturedFields[index]), MarshalCodec.Encode(noticeFields[index]));
+        }
+        var payload = Assert.IsType<PyTuple>(noticeFields[4]).Items;
+        Assert.Equal(new PyInt(MachoMessage.CallReq), payload[0]);
+        Assert.Equal(new PyInt(MachoErrorType.WrappedException), payload[1]);
+        var wrapped = Assert.IsType<PySubStream>(Assert.Single(Assert.IsType<PyTuple>(payload[2]).Items));
+        UserErrorContractTests.AssertSmallNotice(Assert.IsType<PyObjectEx>(wrapped.Decoded));
     }
 
     private static void AssertV24PingResponse(PyValue rawRequest, IReadOnlyCollection<string> capturedResponses)
@@ -456,7 +482,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(16, contractService.Calls);
         Assert.Equal(ErrorResponseCommand, CommandOf(abusiveCapture.Sent[^1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(abusiveCapture.Sent[^1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(abusiveCapture.Sent[^1])));
     }
 
     [Fact]
@@ -481,7 +507,7 @@ public class DispatchGoldenTests
         Assert.Equal(47, capture.Sent.Count);
         Assert.All(capture.Sent.Take(46), packet => Assert.Equal(7, CommandOf(packet)));
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
         Assert.Equal(0, service.WalletWrites);
         Assert.Equal(0, service.InventoryWrites);
         Assert.Equal(0, service.OrderWrites);
@@ -537,7 +563,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -557,7 +583,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.NestedSearches);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -586,7 +612,7 @@ public class DispatchGoldenTests
         Assert.Equal(7, capture.Sent.Count);
         Assert.All(capture.Sent.Take(6), packet => Assert.Equal(7, CommandOf(packet)));
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[6]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[6])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[6])));
     }
 
     [Fact]
@@ -628,7 +654,7 @@ public class DispatchGoldenTests
         Assert.All(capture.Sent.Skip(4), packet =>
         {
             Assert.Equal(ErrorResponseCommand, CommandOf(packet));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(packet)));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(packet)));
         });
     }
 
@@ -669,13 +695,13 @@ public class DispatchGoldenTests
         await dispatcher.DispatchAsync(CallRequestPacket("fleetObject", "SendBroadcast"), fleetSession);
         Assert.Equal(1, fleetService.Calls);
         Assert.Equal(ErrorResponseCommand, CommandOf(fleetCapture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(fleetCapture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(fleetCapture.Sent[1])));
         Assert.Equal(1, service.Calls);
         Assert.Equal(3, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[2]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[2])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[2])));
 
         var historyCapture = new Capture();
         var historySession = new ClientSession(historyCapture) { SessionId = 903 };
@@ -683,7 +709,7 @@ public class DispatchGoldenTests
         await dispatcher.DispatchAsync(CallRequestPacket("marketProxy", "GetHistoryForManyTypeIDs"), historySession);
         Assert.Equal(2, service.Calls);
         Assert.Equal(ErrorResponseCommand, CommandOf(historyCapture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(historyCapture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(historyCapture.Sent[1])));
 
         var boundCapture = new Capture();
         var boundSession = new ClientSession(boundCapture) { SessionId = 904 };
@@ -694,7 +720,7 @@ public class DispatchGoldenTests
         Assert.Equal(3, service.Calls);
         Assert.Equal(2, boundCapture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(boundCapture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(boundCapture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(boundCapture.Sent[1])));
 
         var recruitmentCapture = new Capture();
         var recruitmentSession = new ClientSession(recruitmentCapture) { SessionId = 907 };
@@ -702,7 +728,7 @@ public class DispatchGoldenTests
         await dispatcher.DispatchAsync(CallRequestPacket("corpRecProxy", "SearchCorpAds"), recruitmentSession);
         Assert.Equal(1, recruitmentService.Calls);
         Assert.Equal(ErrorResponseCommand, CommandOf(recruitmentCapture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(recruitmentCapture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(recruitmentCapture.Sent[1])));
 
         var warCapture = new Capture();
         var warSession = new ClientSession(warCapture) { SessionId = 909 };
@@ -710,7 +736,7 @@ public class DispatchGoldenTests
         await dispatcher.DispatchAsync(CallRequestPacket("warRegistry","GetWars"),warSession);
         Assert.Equal(1,warService.Calls);
         Assert.Equal(ErrorResponseCommand,CommandOf(warCapture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded",System.Text.Encoding.Latin1.GetString(Convert.FromHexString(warCapture.Sent[1])));
+        Assert.Contains("ThrottleGeneric",System.Text.Encoding.Latin1.GetString(Convert.FromHexString(warCapture.Sent[1])));
 
         var characterCapture = new Capture();
         var characterSession = new ClientSession(characterCapture) { SessionId = 906 };
@@ -722,7 +748,7 @@ public class DispatchGoldenTests
         foreach (var refused in characterCapture.Sent.Skip(1))
         {
             Assert.Equal(ErrorResponseCommand, CommandOf(refused));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(refused)));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(refused)));
         }
 
         var personalWriteCapture = new Capture();
@@ -732,7 +758,7 @@ public class DispatchGoldenTests
         Assert.Equal(2, characterService.Calls);
         Assert.Equal(2, personalWriteCapture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(personalWriteCapture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(personalWriteCapture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(personalWriteCapture.Sent[1])));
 
         var corporationCapture = new Capture();
         var corporationSession = new ClientSession(corporationCapture) { SessionId = 905 };
@@ -745,7 +771,7 @@ public class DispatchGoldenTests
         foreach (var (refused, index) in corporationCapture.Sent.Skip(1).Select((packet, index) => (packet, index + 1)))
         {
             Assert.Equal(ErrorResponseCommand, CommandOf(refused));
-            Assert.True(System.Text.Encoding.Latin1.GetString(Convert.FromHexString(refused)).Contains("SessionRpcBudgetExceeded"),
+            Assert.True(System.Text.Encoding.Latin1.GetString(Convert.FromHexString(refused)).Contains("ThrottleGeneric"),
                 $"Budget refusal was missing from corporation RPC response {index}.");
         }
 
@@ -763,7 +789,7 @@ public class DispatchGoldenTests
         foreach (var capacity in inventoryCapture.Sent.Skip(1).Take(4))
             Assert.Equal(7, CommandOf(capacity));
         Assert.Equal(ErrorResponseCommand, CommandOf(inventoryCapture.Sent[5]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(inventoryCapture.Sent[5])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(inventoryCapture.Sent[5])));
 
         now += 60_000;
         await dispatcher.DispatchAsync(CallRequestPacket("marketProxy", "GetOrders"), session);
@@ -843,7 +869,7 @@ public class DispatchGoldenTests
             await Call("eventLog", "LogClientStats");
         await dispatcher.DispatchAsync(CallRequestPacket("eventLog", "LogClientStats"), session);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
     }
 
     [Fact]
@@ -862,7 +888,7 @@ public class DispatchGoldenTests
         Assert.Equal(6000, service.Calls);
         Assert.All(capture.Sent.Take(6000), packet => Assert.Equal(7, CommandOf(packet)));
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
     }
 
     [Theory]
@@ -883,7 +909,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(600, service.Calls);
         Assert.All(capture.Sent.Take(600), packet => Assert.Equal(7, CommandOf(packet)));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
     }
 
     [Theory]
@@ -935,7 +961,7 @@ public class DispatchGoldenTests
         Assert.Equal(7, CommandOf(capture.Sent[0]));
         Assert.Equal(7, CommandOf(capture.Sent[1]));
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[2]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[2])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[2])));
     }
 
     [Fact]
@@ -954,7 +980,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -983,7 +1009,7 @@ public class DispatchGoldenTests
 
             Assert.Equal(index + 1, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -1002,7 +1028,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1022,7 +1048,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1043,7 +1069,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1067,7 +1093,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1092,7 +1118,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1110,7 +1136,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1136,7 +1162,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1167,7 +1193,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1197,7 +1223,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1223,7 +1249,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1249,7 +1275,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1270,7 +1296,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1307,7 +1333,7 @@ public class DispatchGoldenTests
 
             Assert.Equal(index + 1, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -1326,7 +1352,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1346,7 +1372,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1364,7 +1390,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1382,7 +1408,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1400,7 +1426,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1421,7 +1447,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1439,7 +1465,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1457,7 +1483,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1475,7 +1501,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1499,7 +1525,7 @@ public class DispatchGoldenTests
 
             Assert.Equal(1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -1518,7 +1544,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1536,7 +1562,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1554,7 +1580,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1572,7 +1598,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1599,7 +1625,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, industryService.Calls);
         Assert.Equal(3, capture.Sent.Count);
         Assert.NotEqual(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[2])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[2])));
     }
 
     [Fact]
@@ -1617,7 +1643,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1639,7 +1665,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(5, capture.Sent.Count);
         for (var index = 1; index < capture.Sent.Count; index++)
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[index])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[index])));
     }
 
     [Fact]
@@ -1658,7 +1684,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Theory]
@@ -1683,7 +1709,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
 
@@ -1703,7 +1729,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1722,7 +1748,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1740,7 +1766,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1762,7 +1788,7 @@ public class DispatchGoldenTests
 
             Assert.Equal(1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -1781,7 +1807,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1799,7 +1825,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1817,7 +1843,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1836,7 +1862,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1855,7 +1881,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -1877,7 +1903,7 @@ public class DispatchGoldenTests
             Assert.Equal(1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -1900,7 +1926,7 @@ public class DispatchGoldenTests
             Assert.Equal(1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -1923,7 +1949,7 @@ public class DispatchGoldenTests
             Assert.Equal(1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -1946,7 +1972,7 @@ public class DispatchGoldenTests
             Assert.Equal(1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -1969,7 +1995,7 @@ public class DispatchGoldenTests
             Assert.Equal(1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -1996,7 +2022,7 @@ public class DispatchGoldenTests
             Assert.Equal(1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -2019,7 +2045,7 @@ public class DispatchGoldenTests
             Assert.Equal(1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -2039,7 +2065,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2060,7 +2086,7 @@ public class DispatchGoldenTests
 
             Assert.Equal(1, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -2083,7 +2109,7 @@ public class DispatchGoldenTests
 
             Assert.Equal(2, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[2]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[2])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[2])));
         }
     }
 
@@ -2105,7 +2131,7 @@ public class DispatchGoldenTests
 
             Assert.Equal(1, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -2128,7 +2154,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2146,7 +2172,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2164,7 +2190,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2182,7 +2208,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2200,7 +2226,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2218,7 +2244,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2235,7 +2261,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2253,7 +2279,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2275,7 +2301,7 @@ public class DispatchGoldenTests
             Assert.Equal(1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -2298,7 +2324,7 @@ public class DispatchGoldenTests
             Assert.Equal(1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -2323,7 +2349,7 @@ public class DispatchGoldenTests
             Assert.Equal(callsBefore + 1, service.Calls);
             Assert.Equal(2, capture.Sent.Count);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
         }
     }
 
@@ -2343,7 +2369,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2362,7 +2388,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2381,7 +2407,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2400,7 +2426,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2419,7 +2445,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2438,7 +2464,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2457,7 +2483,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2475,7 +2501,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2494,7 +2520,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2513,7 +2539,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2532,7 +2558,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2551,7 +2577,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2573,7 +2599,7 @@ public class DispatchGoldenTests
                 await dispatcher.DispatchAsync(CallRequestPacket("bannedwords", method), session);
             Assert.Equal(previousCalls + allowedCalls, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
         }
     }
 
@@ -2596,7 +2622,7 @@ public class DispatchGoldenTests
                 await dispatcher.DispatchAsync(CallRequestPacket("air_npe", method), session);
             Assert.Equal(previousCalls + allowedCalls, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
         }
     }
 
@@ -2619,7 +2645,7 @@ public class DispatchGoldenTests
                 await dispatcher.DispatchAsync(CallRequestPacket("authentication", method), session);
             Assert.Equal(previousCalls + allowedCalls, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
         }
     }
 
@@ -2642,7 +2668,7 @@ public class DispatchGoldenTests
                 await dispatcher.DispatchAsync(CallRequestPacket("infoGatheringMgr", method), session);
             Assert.Equal(previousCalls + allowedCalls, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
         }
     }
 
@@ -2664,7 +2690,7 @@ public class DispatchGoldenTests
             await dispatcher.DispatchAsync(CallRequestPacket("browserLockdownSvc", method), session);
             Assert.Equal(previousCalls + 1, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
         }
     }
 
@@ -2683,7 +2709,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2703,7 +2729,7 @@ public class DispatchGoldenTests
                 await dispatcher.DispatchAsync(CallRequestPacket("custom_agency_provider", method), session);
             Assert.Equal(previousCalls + allowedCalls, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
         }
     }
 
@@ -2725,7 +2751,7 @@ public class DispatchGoldenTests
             await dispatcher.DispatchAsync(CallRequestPacket("communityTrackMgr", method), session);
             Assert.Equal(previousCalls + 1, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
         }
     }
 
@@ -2757,7 +2783,7 @@ public class DispatchGoldenTests
             await dispatcher.DispatchAsync(CallRequestPacket(serviceName, method), session);
             Assert.Equal(previousCalls + 1, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
         }
     }
 
@@ -2776,7 +2802,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2794,7 +2820,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -2812,7 +2838,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     private sealed class AbyssalSpawnReportBudgetService : IService
@@ -2965,7 +2991,7 @@ public class DispatchGoldenTests
             await dispatcher.DispatchAsync(CallRequestPacket("RWManager", method), session);
             Assert.Equal(previousCalls + 1, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
         }
     }
 
@@ -3021,7 +3047,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -3040,7 +3066,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -3060,7 +3086,7 @@ public class DispatchGoldenTests
         Assert.Equal(2, service.Calls);
         Assert.Equal(3, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[2]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[2])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[2])));
     }
 
     [Fact]
@@ -3079,7 +3105,7 @@ public class DispatchGoldenTests
         Assert.Equal(1, service.Calls);
         Assert.Equal(2, capture.Sent.Count);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -3103,7 +3129,7 @@ public class DispatchGoldenTests
             await dispatcher.DispatchAsync(CallRequestPacket("abyssalMgr", method), session);
             Assert.Equal(previousCalls + 1, service.Calls);
             Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
-            Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+            Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
         }
     }
 
@@ -3219,7 +3245,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     [Fact]
@@ -3237,7 +3263,7 @@ public class DispatchGoldenTests
 
         Assert.Equal(1, service.Calls);
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[1]));
-        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
+        Assert.Contains("ThrottleGeneric", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[1])));
     }
 
     private sealed class MailingListBudgetService : IService

@@ -147,7 +147,7 @@ public partial class HostServerTests
                 shipId, initialCondition with { Charge = 0.95 });
             var concurrentChange = await SwitchAsync(3, online: true);
             Assert.Equal(MachoMessage.ErrorResponse, concurrentChange.Reply.Type);
-            Assert.Equal("DeniedShipChanged", CapacitorErrorMessage(concurrentChange.Reply));
+            Assert.Equal("CustomNotify", CapacitorErrorMessage(concurrentChange.Reply));
             Assert.Equal(["OnOnlineCapacitorRefresh"], concurrentChange.Notifications.Select(packet => packet.Dest.BroadcastId));
             Assert.Equal(ItemState.Offline, (await moduleStates.StatesAsync([moduleId]))[moduleId]);
             Assert.Equal(initialCondition with { Charge = 0.95 }, await moduleStates.ShipConditionAsync(shipId));

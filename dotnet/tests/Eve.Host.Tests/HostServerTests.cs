@@ -955,7 +955,7 @@ public partial class HostServerTests : IAsyncLifetime
             MarshalCodec.Encode(Packets.Call(open, 17, "billMgr", "GetCorporationBills"))));
         var refused = Assert.IsType<Send>(await front.ReceiveAsync());
         Assert.Equal(MachoMessage.ErrorResponse, Message(refused));
-        Assert.Contains("SessionRpcBudgetExceeded", Encoding.Latin1.GetString(refused.Payload.Span));
+        Assert.Contains("ThrottleGeneric", Encoding.Latin1.GetString(refused.Payload.Span));
         Assert.Equal(16, billMgr.Calls);
 
         // No character is selected; the production handler returns its empty map before storage access.

@@ -226,12 +226,8 @@ public partial class HostServerTests
             "ActivateSoulboundMultiTraining",
             [new PyLong(42), soulboundTokens],
             ("trainingID", new PyInt(3)));
-        var failedPacket = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(failedActivation.Payload)));
-        Assert.Equal(MachoMessage.ErrorResponse, failedPacket.Type);
-        var failedPayload = System.Text.Encoding.ASCII.GetString(failedActivation.Payload.Span);
-        Assert.Contains("CustomInfo", failedPayload);
-        Assert.Contains("info", failedPayload);
-        Assert.Contains("Omega is required", failedPayload);
+        AssertWrappedError(failedActivation, MachoErrors.RuntimeErrorClass, "userSvc.ActivateSoulboundMultiTraining");
+        Assert.DoesNotContain("Omega is required", System.Text.Encoding.ASCII.GetString(failedActivation.Payload.Span));
 
         openedSession!.Set("accountRole", new PyLong(GameMasterRoles.Qa));
         Assert.Equal(PyBool.False, await Call("CreateRedeemTokenQA", [],

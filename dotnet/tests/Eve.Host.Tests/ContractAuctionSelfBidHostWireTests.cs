@@ -120,7 +120,7 @@ public sealed partial class HostServerTests
                     new PyTuple([new PyInt(expiredContractId), new PyInt(1000), PyBool.False]),
                     Eve.Services.Py.Dict(("machoVersion", new PyInt(1)))))));
             var expiredResponse = Assert.IsType<Send>(await front.ReceiveAsync());
-            Assert.Equal("ConContractNotAvailable", UserErrorKey(expiredResponse));
+            Assert.Equal("ConContractNotOutstanding", UserErrorKey(expiredResponse));
             Assert.Equal(bidderBalanceBeforeExpiredAttempt, await wallets.AccountBalanceAsync(
                 new WalletAccount(bidderId), CancellationToken.None));
             await using var expiredBids = source.CreateCommand(
@@ -222,21 +222,21 @@ public sealed partial class HostServerTests
                     Eve.Services.Py.Dict(("machoVersion", new PyInt(1)))))));
 
             var failure = Assert.IsType<Send>(await front.ReceiveAsync());
-            Assert.Equal("ConCannotAcceptOwnContract", UserErrorKey(failure));
+            Assert.Equal("ConContractSameIssuerAndAcceptor", UserErrorKey(failure));
 
             await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
                 Packets.CallWithKwargs(open, 2, "contractProxy", "AcceptContract",
                     new PyTuple([new PyInt(itemExchangeId), PyBool.False]),
                     Eve.Services.Py.Dict(("machoVersion", new PyInt(1)))))));
             failure = Assert.IsType<Send>(await front.ReceiveAsync());
-            Assert.Equal("ConCannotAcceptOwnContract", UserErrorKey(failure));
+            Assert.Equal("ConContractSameIssuerAndAcceptor", UserErrorKey(failure));
 
             await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
                 Packets.CallWithKwargs(open, 3, "contractProxy", "AcceptContract",
                     new PyTuple([new PyInt(courierId), PyBool.False]),
                     Eve.Services.Py.Dict(("machoVersion", new PyInt(1)))))));
             failure = Assert.IsType<Send>(await front.ReceiveAsync());
-            Assert.Equal("ConCannotAcceptOwnContract", UserErrorKey(failure));
+            Assert.Equal("ConContractSameIssuerAndAcceptor", UserErrorKey(failure));
             Assert.Equal(100000m, await wallets.AccountBalanceAsync(new WalletAccount(issuerId), CancellationToken.None));
             await using var bids = source.CreateCommand($"SELECT count(*) FROM {contractsSchema}.contract_bids WHERE contract_id = $1");
             bids.Parameters.AddWithValue(contractId);

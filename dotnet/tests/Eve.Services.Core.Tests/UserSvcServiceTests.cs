@@ -132,7 +132,7 @@ public sealed class RedeemUserSvcCompatibilityTests
         AssertSlots(Assert.IsType<PyDict>(await Call(service, session, "GetMultiCharactersTrainingSlots")), (2, SlotEndsAt), (3, SlotEndsAt));
 
         // The item activation is refused: nothing is consumed and no queue is granted.
-        await Assert.ThrowsAsync<MachoWrappedException>(() => Call(service, session, "ActivateMultiTraining", new PyLong(90000003), new PyInt(34)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Call(service, session, "ActivateMultiTraining", new PyLong(90000003), new PyInt(34)));
         Assert.Equal(3, store.Activations.Count);
         AssertSlots(Assert.IsType<PyDict>(await Call(service, session, "GetMultiCharactersTrainingSlots")), (2, SlotEndsAt), (3, SlotEndsAt));
 

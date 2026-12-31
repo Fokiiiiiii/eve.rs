@@ -159,7 +159,7 @@ public sealed class BountyProxyKillRightService(
         if (right is null)
             throw Eve.Services.MachoErrors.ThrowUserError("NoValidKillRight");
         if (right.ExpiresAtUnixMs <= now)
-            throw Eve.Services.MachoErrors.ThrowUserError("KillRightExpired");
+            throw Eve.Services.MachoErrors.ThrowUserError("NoValidKillRight");
         if (!await store.SetKillRightSaleAsync(
                 ownerCharacterId, killRightId, price, restrictedTo, now, call.Cancellation))
             throw Eve.Services.MachoErrors.ThrowUserError("NoValidKillRight");

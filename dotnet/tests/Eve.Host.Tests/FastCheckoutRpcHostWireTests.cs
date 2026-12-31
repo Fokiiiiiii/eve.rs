@@ -70,8 +70,6 @@ public partial class HostServerTests
         var wrapped = Assert.IsType<PyTuple>(errorHeader.Items[2]);
         var userError = Assert.IsType<PyObjectEx>(
             Assert.IsType<PySubStream>(Assert.Single(wrapped.Items)).Decoded);
-        var expected = Assert.IsType<PyObjectEx>(MachoErrors.UserErrorPayload("FAST_CHECKOUT_UNAVAILABLE", []));
-        Assert.Equal(Assert.IsType<PyTuple>(expected.Header).Items[0],
-            Assert.IsType<PyTuple>(userError.Header).Items[0]);
+        Assert.Equal("CustomNotify", new MachoError(MachoErrorType.WrappedException, userError).UserErrorMessage);
     }
 }

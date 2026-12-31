@@ -430,7 +430,7 @@ public static SkillAugmentationReader CreateAugmentationReader(
 
         if (!activation.Accepted)
         {
-            throw MachoErrors.ThrowUserError("OnlyOneBoosterActiveBody",
+            throw MachoErrors.ThrowUserError("OnlyOneBoosterActive",
                 ("typeName", new PyStr(candidateType.Name)),
                 ("typeName2", new PyStr(activation.ExistingTypeName!)));
         }

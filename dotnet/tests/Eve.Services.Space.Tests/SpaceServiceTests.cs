@@ -3918,6 +3918,39 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task A_player_final_blow_during_a_concord_response_keeps_the_player_loss_cause_for_insurance()
+    {
+        using var timers = new Eve.Scheduler.LocalTimers(delay: (_, token) =>
+            Task.Delay(Timeout.InfiniteTimeSpan, token));
+        var rig = await Rig.CreateAsync(localTimers: timers, npcAuthority: Eve.Npc.NpcAuthority.Load());
+        await using var _ = rig;
+        var offender = await rig.NewCharacterAsync();
+        var offenderSession = await rig.SessionAsync(offender);
+        await InSpaceAsync(rig, offenderSession);
+        var attacker = await rig.NewCharacterAsync(nameof(FakeSim), account: 2);
+        var attackerSession = await rig.SessionAsync(attacker, id: 2);
+        await InSpaceAsync(rig, attackerSession);
+        var systemId = offenderSession.GetInt("solarsystemid")!.Value;
+        rig.Sim.PositionAnswers[offender.ShipId] = [0, 0, 0];
+        ShipLoss? settlement = null;
+        rig.Space.QueueInsuranceSettlementAsync = (_, _, loss, _) =>
+        {
+            settlement = loss;
+            return Task.CompletedTask;
+        };
+
+        Assert.True(await rig.Space.RespondToCriminalAsync(offender.CharacterId, systemId, offender.ShipId));
+        Assert.Equal(2, rig.Sim.Heard.OfType<SimSpawn>().Count());
+        rig.Sim.Say(new SimDestroyed((ulong)offenderSession.SessionId, offender.ShipId, 0,
+            [0, 0, 0], [1, 0, 0], 47, attacker.ShipId));
+        await rig.Space.QuiesceAsync();
+
+        Assert.NotNull(settlement);
+        Assert.Equal(ShipLossCause.Player, settlement.Cause);
+        Assert.Equal(attacker.CharacterId, settlement.KillerCharacterId);
+    }
+
+    [PgFact]
     public async Task Concord_punishment_retries_after_a_temporary_spawn_refusal()
     {
         var waits = new List<(TimeSpan After, TaskCompletionSource Done)>();

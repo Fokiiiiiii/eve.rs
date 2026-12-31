@@ -95,6 +95,6 @@ public partial class HostServerTests
             open, 1, "ProjectDiscovery", "fix_task_id", Py.Tuple(new PyLong(123)), ClientKwargs()))));
         var response = MarshalCodec.Decode(Assert.IsType<Send>(await front.ReceiveAsync()).Payload);
         Assert.Equal(MachoMessage.ErrorResponse, Assert.IsType<MachoPacket>(MachoPacket.Decode(response)).Type);
-        Assert.Contains("PROJECT_DISCOVERY_TASK_FIX_UNAVAILABLE", Encoding.ASCII.GetString(MarshalCodec.Encode(response)));
+        Assert.Contains("CustomNotify", Encoding.ASCII.GetString(MarshalCodec.Encode(response)));
     }
 }

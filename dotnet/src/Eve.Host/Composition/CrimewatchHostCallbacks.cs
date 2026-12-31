@@ -8,20 +8,25 @@ internal sealed partial class CharacterServicesComposition
             return;
 
         spaceSessions.ShipLost += loss => ConsumeKillRightAfterLoss(
-            loss.CharacterId, loss.ShipId, loss.KillerCharacterId);
+            loss.CharacterId, loss.ShipId, loss.KillerCharacterId, loss.OccurredAtFiletime);
         spaceSessions.PodLost += loss => ConsumeKillRightAfterLoss(
-            loss.CharacterId, loss.CapsuleId, loss.KillerCharacterId);
+            loss.CharacterId, loss.CapsuleId, loss.KillerCharacterId, loss.OccurredAtFiletime);
     }
 
-    private void ConsumeKillRightAfterLoss(long targetCharacterId, long lostItemId, long finalAttackerCharacterId)
+    private void ConsumeKillRightAfterLoss(
+        long targetCharacterId, long lostItemId, long finalAttackerCharacterId, long occurredAtFiletime)
     {
         if (targetCharacterId <= 0 || lostItemId <= 0)
             return;
 
+        var occurredAtMs = occurredAtFiletime > 0
+            ? DateTimeOffset.FromFileTime(occurredAtFiletime).ToUnixTimeMilliseconds()
+            : now();
         var activation = crimewatchStore.ConsumeKillRightAfterKillAsync(
-            targetCharacterId, finalAttackerCharacterId, lostItemId, now(), CancellationToken.None)
+            targetCharacterId, finalAttackerCharacterId, lostItemId, occurredAtMs, CancellationToken.None)
             .GetAwaiter().GetResult();
-        if (activation is null)
+        if (activation is null || !crimewatchStore.TryClaimKillRightUsedNotificationAsync(
+                lostItemId, activation.ActivationId).GetAwaiter().GetResult())
             return;
 
         foreach (var session in characterSessions.All())

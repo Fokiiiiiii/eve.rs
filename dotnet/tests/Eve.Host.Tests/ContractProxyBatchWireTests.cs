@@ -277,8 +277,12 @@ public partial class HostServerTests
             var header = Assert.IsType<PyTuple>(payload.Header);
             Assert.Equal(new PyToken(MachoErrors.UserErrorClass), header.Items[0]);
             var errorArgs = Assert.IsType<PyTuple>(header.Items[1]);
-            Assert.Equal("ConContractNotAvailable", System.Text.Encoding.UTF8.GetString(
-                Assert.IsType<PyBytes>(errorArgs.Items[0]).Value.Span));
+            Assert.Equal("CustomNotify", JsSemantics.StringValue(errorArgs.Items[0]));
+            var entry = Assert.Single(Assert.IsType<PyDict>(errorArgs.Items[1]).Entries);
+            Assert.Equal("notify", JsSemantics.StringValue(entry.Key));
+            var localized = Assert.IsType<PyTuple>(entry.Value);
+            Assert.Equal(new PyInt(102), localized.Items[0]);
+            Assert.Equal(new PyInt(259707), localized.Items[1]);
         }
 
         await AssertUserError(1, "DeleteNotification", 5004, false);

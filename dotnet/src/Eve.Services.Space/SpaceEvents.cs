@@ -91,7 +91,10 @@ public sealed record ShipKillmailEvent(
 /// <param name="KillerCharacterId">The character of that pilot (0 unless <see cref="Cause"/> is <see cref="ShipLossCause.Player"/>).</param>
 /// <param name="Contents">The implants destroyed with the capsule; non-destructible implants are not included.</param>
 public sealed record PodLoss(long CharacterId, long CapsuleId, int SolarSystemId, ShipLossCause Cause, long KillerCharacterId,
-    IReadOnlyList<ShipLossItem>? Contents = null);
+    IReadOnlyList<ShipLossItem>? Contents = null)
+{
+    public long OccurredAtFiletime { get; init; }
+}
 
 /// <summary>
 /// The topics a module of a ship announces its start and stop on, and the siege mode (a siege module's start and stop). Nothing subscribes yet; the names are

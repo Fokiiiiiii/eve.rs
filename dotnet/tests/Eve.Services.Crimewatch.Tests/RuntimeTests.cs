@@ -203,7 +203,10 @@ public class RuntimeTests : IAsyncLifetime
             session.Set("stationid", new PyInt(60015249));
             session.Set("solarsystemid2", new PyInt(system));
         }
-        session.Set("solarsystemid", new PyInt(system));   // a docked pilot is in the system too: it is not in space
+        else
+        {
+            session.Set("solarsystemid", new PyInt(system));
+        }
         _sessions.Enter(character, session);
         _sinks[character] = sink;
     }
@@ -215,9 +218,8 @@ public class RuntimeTests : IAsyncLifetime
 
     private static long FileTime(long unixMs) => Py.FileTimeFromUnixMs(unixMs);
 
-    private static long Number(PyValue value) => value switch { PyInt i => i.Value, PyLong l => l.Value, _ => throw new InvalidOperationException(value.ToString()) };
-
-    private static long[] Ids(PyValue value) => [.. ((PyTuple)value).Items.Select(Number)];
+    private static void AssertFlagSets(Notes.Note note, params long[][] expected) =>
+        Assert.Equal(expected.Select(ids => InventoryWire.Set(ids.Select(InventoryWire.Id))), note.Args);
 
     private static async Task Settle(Func<bool> condition)
     {
@@ -247,19 +249,27 @@ public class RuntimeTests : IAsyncLifetime
         Assert.Equal([new PyInt(202), new PyLong(FileTime(Start + 900_000))], attacker[1].Args);
         Assert.Equal([new PyInt(303), new PyLong(FileTime(Start + 900_000))], attacker[2].Args);
         Assert.Equal("solarsystemid2", attacker[3].IdType);
-        Assert.Equal([[], [], [1L]], attacker[3].Args.Select(Ids));
-        // the pilot attacked gets a PvP timer but no weapons timer; nobody elsewhere or docked is told anything
+        AssertFlagSets(attacker[3], [], [], [1]);
+        // The attacked pilot gets a PvP timer without a weapons timer.
         var victim = Told(2);
         Assert.Equal(["OnSystemCriminalFlagUpdates", "OnPvpTimerUpdate"], victim.Select(n => n.Name));
         Assert.Equal(["solarsystemid2", "charid"], victim.Select(n => n.IdType));
-        Assert.Equal([[], [], [1L]], victim[0].Args.Select(Ids));
+        AssertFlagSets(victim[0], [], [], [1]);
         Assert.Equal([new PyInt(202), new PyLong(FileTime(Start + 900_000))], victim[1].Args);
         var victimState = await Store.StateOfAsync(2);
         Assert.Equal(Start + 900_000, victimState.PvpUntilMs);
         Assert.Equal(0, victimState.WeaponsUntilMs);
         Assert.Empty(Told(3));
-          Assert.Empty(Told(4));
-      }
+        var docked = Assert.Single(Told(4));
+        Assert.Equal("OnSystemCriminalFlagUpdates", docked.Name);
+        Assert.Equal("solarsystemid2", docked.IdType);
+        AssertFlagSets(docked, [], [], [1]);
+
+        _now = Start + 900_000;
+        await runtime.SyncAsync(1);
+        AssertFlagSets(Assert.Single(Told(4)), [1], [], []);
+        Assert.Empty(Told(3));
+    }
 
       [PgFact]
       public async Task High_security_assistance_to_a_suspect_inherits_timers_flags_the_assistant_and_notifies_in_client_order()
@@ -269,38 +279,41 @@ public class RuntimeTests : IAsyncLifetime
           Pilot(3, System);
           using var runtime = Runtime();
 
+          var offenseAt = _now;
           var offense = await runtime.RecordAggressionAsync(Attack(2, 3, SecurityClass.LowSec, System, capsule: false));
           Assert.Equal(AggressionReason.Suspect, offense.Outcome.Reason);
           Told(1);
           Told(2);
           Told(3);
 
+          _now += 30_000;
           var assistance = await runtime.RecordRemoteAssistanceAsync(Attack(1, 2, SecurityClass.HighSec, System, capsule: false));
 
           Assert.Equal(Eve.Crimewatch.PolicyAction.RemoteAssistance, assistance.Action);
           Assert.Equal(AggressionReason.Suspect, assistance.Outcome.Reason);
           var assistant = await Store.StateOfAsync(1);
           Assert.Equal(Flag.Suspect, assistant.FlagAt(_now));
-          Assert.Equal(_now + 60_000, assistant.WeaponsUntilMs);
-          Assert.Equal(_now + 900_000, assistant.PvpUntilMs);
+          Assert.Equal(offenseAt + 60_000, assistant.WeaponsUntilMs);
+          Assert.Equal(offenseAt + 900_000, assistant.PvpUntilMs);
+          Assert.Equal(offenseAt + 900_000, assistant.FlagUntilMs);
 
           var attackerNotes = Told(1);
           Assert.Equal(["OnWeaponsTimerUpdate", "OnPvpTimerUpdate", "OnCriminalTimerUpdate", "OnSystemCriminalFlagUpdates"], attackerNotes.Select(note => note.Name));
           Assert.Equal("charid", attackerNotes[0].IdType);
-          Assert.Equal([new PyInt(102), new PyLong(FileTime(_now + 60_000))], attackerNotes[0].Args);
+          Assert.Equal([new PyInt(102), new PyLong(FileTime(offenseAt + 60_000))], attackerNotes[0].Args);
           Assert.Equal("charid", attackerNotes[1].IdType);
-          Assert.Equal([new PyInt(202), new PyLong(FileTime(_now + 900_000))], attackerNotes[1].Args);
+          Assert.Equal([new PyInt(202), new PyLong(FileTime(offenseAt + 900_000))], attackerNotes[1].Args);
           Assert.Equal("charid", attackerNotes[2].IdType);
-          Assert.Equal([new PyInt(304), new PyLong(FileTime(_now + 900_000))], attackerNotes[2].Args);
+          Assert.Equal([new PyInt(304), new PyLong(FileTime(offenseAt + 900_000))], attackerNotes[2].Args);
           Assert.Equal("solarsystemid2", attackerNotes[3].IdType);
-          Assert.Equal([[], [1L], []], attackerNotes[3].Args.Select(Ids));
+          AssertFlagSets(attackerNotes[3], [], [1], []);
           foreach (var character in new long[] { 2, 3 })
           {
               var observerNotes = Told(character);
               var flagUpdate = Assert.Single(observerNotes);
               Assert.Equal("OnSystemCriminalFlagUpdates", flagUpdate.Name);
               Assert.Equal("solarsystemid2", flagUpdate.IdType);
-              Assert.Equal([[], [1L], []], flagUpdate.Args.Select(Ids));
+              AssertFlagSets(flagUpdate, [], [1], []);
           }
           Assert.DoesNotContain(_waits.Made, wait => wait.After == TimeSpan.FromMilliseconds(10_005));
       }
@@ -598,7 +611,7 @@ public class RuntimeTests : IAsyncLifetime
         Assert.Equal(["OnPvpTimerUpdate", "OnCriminalTimerUpdate", "OnSystemCriminalFlagUpdates"], rest.Select(n => n.Name));
         Assert.Equal([new PyInt(200), PyNone.Instance], rest[0].Args);
         Assert.Equal([new PyInt(300), PyNone.Instance], rest[1].Args);
-        Assert.Equal([[1L], [], []], rest[2].Args.Select(Ids));   // the pilots that went idle
+        AssertFlagSets(rest[2], [1], [], []);
         var victimRest = Told(2);
         Assert.Contains(victimRest, note => note.Name == "OnPvpTimerUpdate" &&
             note.Args.SequenceEqual([new PyInt(200), PyNone.Instance]));
@@ -615,7 +628,7 @@ public class RuntimeTests : IAsyncLifetime
         await runtime.RecordAggressionAsync(Attack(1, 2, SecurityClass.LowSec, System, false));
         var suspect = Told(1);
         Assert.Equal([new PyInt(304), new PyLong(FileTime(Start + 900_000))], suspect.Single(n => n.Name == "OnCriminalTimerUpdate").Args);
-        Assert.Equal([[], [1L], []], suspect.Single(n => n.Name == "OnSystemCriminalFlagUpdates").Args.Select(Ids));
+        AssertFlagSets(suspect.Single(n => n.Name == "OnSystemCriminalFlagUpdates"), [], [1], []);
 
         // pilot 3 shoots in null security: both pilots get a pvp timer, only the attacker gets a weapons timer
         Pilot(3, OtherSystem);
@@ -649,6 +662,31 @@ public class RuntimeTests : IAsyncLifetime
         Assert.Equal([new PyInt(202), new PyLong(FileTime(Start + 900_000))], victim[0].Args);
         var one = Assert.Single(heard);
         Assert.Equal((1L, 2L, AggressionReason.Legal), (one.Request.Attacker, one.Request.Target, one.Outcome.Reason));
+    }
+
+    [PgFact]
+    public async Task Neutral_assistance_to_a_war_participant_requires_an_active_pvp_timer_for_a_crime()
+    {
+        Pilot(1, System);
+        Pilot(2, System);
+        Pilot(3, System);
+        using var runtime = Runtime();
+        runtime.Legal = (_, _, _, _) => Task.FromResult(true);
+        runtime.WarAssistanceFactsOf = (_, _, _, _) =>
+            Task.FromResult(new RelationWars.AssistanceFacts(TargetInWar: true, HelperInWar: false, SameSide: false));
+        var assist = Attack(1, 2, SecurityClass.HighSec, System, capsule: false);
+
+        Assert.True((await runtime.EvaluateRemoteAssistanceAsync(assist, SafetyLevel.Full)).Allowed);
+        Assert.Equal(AggressionReason.Legal, (await runtime.RecordRemoteAssistanceAsync(assist)).Outcome.Reason);
+        Assert.Equal(Flag.None, (await Store.StateOfAsync(1)).FlagAt(_now));
+
+        await runtime.RecordAggressionAsync(Attack(3, 2, SecurityClass.HighSec, System, capsule: false));
+        var duringCombat = await runtime.EvaluateRemoteAssistanceAsync(assist, SafetyLevel.Full);
+        Assert.False(duringCombat.Allowed);
+        Assert.Equal(Flag.Criminal, duringCombat.Consequence);
+
+        _now = Start + CombatState.PvpDurationMs;
+        Assert.True((await runtime.EvaluateRemoteAssistanceAsync(assist, SafetyLevel.Full)).Allowed);
     }
 
     [PgFact]
@@ -1644,6 +1682,7 @@ public class RuntimeTests : IAsyncLifetime
         Assert.True(secondPurchase.Success);
 
         const long lostShipId = 9_988_400_003_315;
+        Assert.Null(await store.ConsumeKillRightAfterKillAsync(2, 3, lostShipId - 1, _now - 1));
         var concurrentReceipts = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
             store.ConsumeKillRightAfterKillAsync(2, 3, lostShipId, _now + 3)));
         Assert.All(concurrentReceipts, receipt =>
@@ -1652,6 +1691,11 @@ public class RuntimeTests : IAsyncLifetime
         var restartedStore = new PgCrimewatchStore(_source!, _schema);
         var retried = await restartedStore.ConsumeKillRightAfterKillAsync(2, 3, lostShipId, _now + 4);
         Assert.Equal(buyerPurchase.Activation!.ActivationId, retried?.ActivationId);
+        var notificationClaims = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
+            store.TryClaimKillRightUsedNotificationAsync(lostShipId, buyerPurchase.Activation!.ActivationId)));
+        Assert.Single(notificationClaims, claimed => claimed);
+        Assert.False(await restartedStore.TryClaimKillRightUsedNotificationAsync(
+            lostShipId, buyerPurchase.Activation!.ActivationId));
         Assert.Equal([secondPurchase.Activation!.ActivationId],
             (await store.ActiveKillRightActivationsForTargetAsync(2, _now + 4))
             .Select(activation => activation.ActivationId));
@@ -1661,6 +1705,48 @@ public class RuntimeTests : IAsyncLifetime
         Assert.Equal(secondPurchase.Activation!.ActivationId,
             (await store.ConsumeKillRightAfterKillAsync(2, 3, lostShipId + 1, _now + 5))?.ActivationId);
         Assert.Empty(await store.ActiveKillRightActivationsForTargetAsync(2, _now + 5));
+    }
+
+    [PgFact]
+    public async Task An_expired_kill_right_cannot_be_listed_activated_or_bought()
+    {
+        Pilot(1, System);
+        Pilot(2, System);
+        Pilot(3, System);
+        var store = Store;
+        var right = await store.CreateKillRightAsync(1, 2, System, _now);
+        Assert.NotNull(right);
+        Assert.True(await store.SetKillRightSaleAsync(1, right.Value, 0m, null, _now));
+        _now += (long)TimeSpan.FromDays(30).TotalMilliseconds;
+
+        using var runtime = Runtime();
+        var bounty = new BountyProxyKillRightService(store: store, nowUnixMs: () => _now);
+        var manager = new KillRightMgrService(store, runtime, nowUnixMs: () => _now);
+        var session = _sessions.Of(1)!;
+        var list = await Assert.ThrowsAsync<MachoWrappedException>(() => bounty.CallAsync(new ServiceCall
+        {
+            Method = "SellKillRight",
+            Args = [new PyLong(right.Value), new PyReal(50), PyNone.Instance],
+            Session = session,
+        }).AsTask());
+        var activate = await Assert.ThrowsAsync<MachoWrappedException>(() => manager.ActivateKillRight(new ServiceCall
+        {
+            Method = "ActivateKillRight",
+            Args = [new PyLong(right.Value)],
+            Session = session,
+        }).AsTask());
+
+        var buy = await Assert.ThrowsAsync<MachoWrappedException>(() => manager.BuyKillRight(new ServiceCall
+        {
+            Method = "BuyKillRight",
+            Args = [new PyLong(right.Value), new PyReal(0)],
+            Session = _sessions.Of(3)!,
+        }).AsTask());
+
+        Assert.Equal("NoValidKillRight", list.Error.UserErrorMessage);
+        Assert.Equal("KillRightExpired", activate.Error.UserErrorMessage);
+        Assert.Equal("KillRightExpired", buy.Error.UserErrorMessage);
+        Assert.Empty(await store.ActiveKillRightActivationsForTargetAsync(2, _now));
     }
 
     [PgFact]
@@ -2068,7 +2154,7 @@ public class PenaltyTests : IAsyncLifetime
         Assert.Equal(["OnModuleAttributeChanges", "OnSecurityStatusUpdate", "OnWeaponsTimerUpdate", "OnPvpTimerUpdate", "OnCriminalTimerUpdate", "OnSystemCriminalFlagUpdates"], told.Select(n => n.Name));
         Assert.Equal([Py.Number(-0.075)], told[1].Args);
         Assert.Equal(new PyInt(304), told[4].Args[0]);
-        Assert.Equal([Py.Tuple(), Py.Tuple(new PyInt(1)), Py.Tuple()], told[5].Args);
+        Assert.Equal([InventoryWire.EmptySet(), InventoryWire.Set([new PyInt(1)]), InventoryWire.EmptySet()], told[5].Args);
     }
 
     [PgFact]

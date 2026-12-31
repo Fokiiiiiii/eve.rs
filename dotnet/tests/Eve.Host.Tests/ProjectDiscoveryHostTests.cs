@@ -473,7 +473,7 @@ public sealed class ProjectDiscoveryHostTests : IAsyncLifetime
                 await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(Request(id, "post_classification", [answer, timing], PyNone.Instance))), session);
                 var packet = Assert.Single(sink.Packets);
                 Assert.Equal(MachoMessage.ErrorResponse, MachoPacket.Decode(packet)!.Type);
-                Assert.Contains("PROJECT_DISCOVERY_TASK_UNAVAILABLE", System.Text.Encoding.Latin1.GetString(MarshalCodec.Encode(packet)));
+                Assert.Contains("CustomNotify", System.Text.Encoding.Latin1.GetString(MarshalCodec.Encode(packet)));
             }
 
             static PyValue Field(PyValue value, string key) => Assert.Single(

@@ -278,6 +278,12 @@ public sealed class PgCrimewatchStore
             ALTER TABLE player_bounty_payouts
                 ADD COLUMN owner_id2 bigint NOT NULL DEFAULT 0 CHECK (owner_id2 >= 0);
             """),
+        new Migration("0013_kill_right_used_notification", """
+            ALTER TABLE kill_right_death_receipts
+                ADD COLUMN used_notification_claimed boolean NOT NULL DEFAULT true;
+            ALTER TABLE kill_right_death_receipts
+                ALTER COLUMN used_notification_claimed SET DEFAULT false;
+            """),
     ];
 
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
@@ -925,7 +931,8 @@ public sealed class PgCrimewatchStore
                    a.activator_character_id, a.activated_at_ms, a.expires_at_ms, a.price_paid, a.activation_kind
             FROM {schema}.kill_right_activations a
             JOIN {schema}.kill_rights r ON r.kill_right_id = a.kill_right_id
-            WHERE a.target_character_id = $1 AND a.used_at_ms IS NULL AND a.expires_at_ms > $2
+            WHERE a.target_character_id = $1 AND a.used_at_ms IS NULL
+              AND a.activated_at_ms <= $2 AND a.expires_at_ms > $2
               AND r.used_at_ms IS NULL AND r.expires_at_ms > $2
             ORDER BY (a.activator_character_id = $3 AND $3 > 0) DESC, a.activated_at_ms, a.activation_id
             LIMIT 1
@@ -958,6 +965,17 @@ public sealed class PgCrimewatchStore
             selected?.ActivationId);
         await transaction.CommitAsync(cancellationToken);
         return selected;
+    }
+
+    public async Task<bool> TryClaimKillRightUsedNotificationAsync(
+        long lostItemId, long activationId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        var changed = await Sql.ExecuteAsync(connection, null, Q("""
+            UPDATE {schema}.kill_right_death_receipts SET used_notification_claimed = true
+            WHERE lost_item_id = $1 AND activation_id = $2 AND NOT used_notification_claimed
+            """), cancellationToken, lostItemId, activationId);
+        return changed == 1;
     }
 
     private async Task<KillRightActivation?> KillRightActivationByIdAsync(

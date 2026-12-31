@@ -663,7 +663,14 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
                     await customs.ImportExportAsync(session, officeId, padId,
                         new Dictionary<long, long> { [stockId] = 1 }, new Dictionary<int, long> { [waterType] = 1 },
                         expectedRate, CancellationToken.None));
-                Assert.Equal("CustomsOfficeAccessDenied", denied.Error.UserErrorMessage);
+                Assert.Equal("PortStandingCheckFail", denied.Error.UserErrorMessage);
+                var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(denied.Error.Payload).Header);
+                var args = Assert.IsType<PyTuple>(header.Items[1]);
+                var corporation = Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries);
+                Assert.Equal("corpName", Assert.IsType<PyStr>(corporation.Key).Value);
+                var formatted = Assert.IsType<PyTuple>(corporation.Value);
+                Assert.Equal(1, Assert.IsType<PyInt>(formatted.Items[0]).Value);
+                Assert.Equal(ownerCorporation.Id, Assert.IsType<PyLong>(formatted.Items[1]).Value);
                 Assert.Equal(quantity, await StockQuantityAsync());
                 Assert.Equal(colony, await ColonyDocumentAsync());
                 Assert.Equal(characterBalance, await CharacterBalanceAsync());

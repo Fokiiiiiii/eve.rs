@@ -219,9 +219,7 @@ public sealed class LoginInitializationRpcTests
         var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             Call(new VoidSpaceMgrService(), new ClientSession(), "VoidSpacePlayerJump", new PyInt(123), new PyInt(456)));
         var errorList = new PyList([new PyList([new PyInt(22), new PyList([])])]);
-        var values = new[] { new KeyValuePair<PyValue, PyValue>(new PyStr("errors"), errorList) };
-
-        Assert.Equal(MachoErrors.UserErrorPayload("VoidSpaceJumpError", values), error.Error.Payload);
+        Assert.Equal(MachoErrors.UserError("VoidSpaceJumpError", ("errors", errorList)).Payload, error.Error.Payload);
     }
 
     private static ClientSession Session(long characterId) => new() { CharacterId = characterId };

@@ -281,6 +281,11 @@ public class AggressionTests
         Assert.Equal(Flag.Criminal, PolicyEngine.Evaluate(new PolicyRequest(PolicyAction.RemoteAssistance, SecurityClass.HighSec, interference)).Consequence);
         Assert.Equal(Flag.Suspect, PolicyEngine.Evaluate(new PolicyRequest(PolicyAction.RemoteAssistance, SecurityClass.LowSec, interference)).Consequence);
         Assert.Equal(Flag.None, PolicyEngine.Evaluate(new PolicyRequest(PolicyAction.RemoteAssistance, SecurityClass.HighSec, authorizedFight)).Consequence);
+
+        var suspectAlly = authorizedFight with { TargetFlag = Flag.Suspect };
+        var helpingAlly = PolicyEngine.Evaluate(new PolicyRequest(PolicyAction.RemoteAssistance, SecurityClass.HighSec, suspectAlly));
+        Assert.Equal(Flag.Suspect, helpingAlly.Consequence);
+        Assert.False(helpingAlly.Allowed);
     }
 
     [Fact]
@@ -324,8 +329,9 @@ public class AggressionTests
         Assert.Equal(Now + 10_000, outcome.Attacker.WeaponsUntilMs);
         Assert.Equal(Now + 20_000, outcome.Attacker.PvpUntilMs);
         Assert.Equal(Now + 30_000, outcome.Attacker.NpcUntilMs);
-        Assert.Equal(Now + 40_000, outcome.Attacker.DisapprovalUntilMs);
-              Assert.Equal(Flag.Suspect, outcome.Attacker.FlagAt(Now));
+        Assert.Equal(0, outcome.Attacker.DisapprovalUntilMs);
+        Assert.Equal(Flag.Suspect, outcome.Attacker.FlagAt(Now));
+        Assert.Equal(Now + 60_000, outcome.Attacker.FlagUntilMs);
     }
 
     [Fact]

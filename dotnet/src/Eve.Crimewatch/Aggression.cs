@@ -99,14 +99,22 @@ public static class Aggression
             WeaponsUntilMs = Math.Max(assistant.WeaponsUntilMs, recipient.WeaponsUntilMs),
             PvpUntilMs = Math.Max(assistant.PvpUntilMs, recipient.PvpUntilMs),
             NpcUntilMs = Math.Max(assistant.NpcUntilMs, recipient.NpcUntilMs),
-            DisapprovalUntilMs = Math.Max(assistant.DisapprovalUntilMs, recipient.DisapprovalUntilMs),
             SolarSystemId = solarSystemId,
         };
         if (decision.Consequence == Flag.None)
         {
             return new AggressionOutcome(timed, decision.Lawful ? AggressionReason.Legal : AggressionReason.NoCrime);
         }
-        return new AggressionOutcome(timed.Flagged(decision.Consequence, nowMs),
+        var expiresAt = nowMs + CombatState.FlagDurationMs;
+        if (decision.Consequence == facts.TargetFlag)
+        {
+            var independentOffense = PolicyEngine.Evaluate(new PolicyRequest(
+                PolicyAction.RemoteAssistance, where, facts with { TargetFlag = Flag.None }, SafetyLevel.None));
+            expiresAt = independentOffense.Consequence == Flag.None
+                ? recipient.FlagUntilMs
+                : Math.Max(expiresAt, recipient.FlagUntilMs);
+        }
+        return new AggressionOutcome(timed.Flagged(decision.Consequence, nowMs, expiresAt),
             decision.Consequence == Flag.Criminal ? AggressionReason.Criminal : AggressionReason.Suspect);
     }
 }
@@ -190,7 +198,7 @@ public static class PolicyEngine
         var interference = (facts.LimitedEngagementInterference || facts.WarInterference)
             && !facts.OtherLegalPermission;
         var criminalTarget = facts.TargetFlag == Flag.Criminal;
-        var suspectTarget = facts.TargetFlag == Flag.Suspect && !facts.OtherLegalPermission;
+        var suspectTarget = facts.TargetFlag == Flag.Suspect;
         var outlawTarget = facts.TargetIsOutlaw && !facts.OtherLegalPermission;
         var consequence = !playerAssistance ? Flag.None
             : Security.IsHighSecOrHigher(request.SecurityClass)

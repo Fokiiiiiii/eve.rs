@@ -89,12 +89,14 @@ public sealed record CombatState(long WeaponsUntilMs, long PvpUntilMs, long NpcU
     }
 
     /// <summary>Keeps an active criminal flag from being downgraded and extends it to the later expiry.</summary>
-    internal CombatState Flagged(Flag flag, long nowMs)
+    internal CombatState Flagged(Flag flag, long nowMs) => Flagged(flag, nowMs, nowMs + FlagDurationMs);
+
+    internal CombatState Flagged(Flag flag, long nowMs, long expiresAtMs)
     {
         var active = FlagAt(nowMs);
         var kept = active == Flag.None ? 0 : FlagUntilMs;
         var strongest = active == Flag.Criminal || flag == Flag.Criminal ? Flag.Criminal : flag;
-        return this with { Flag = strongest, FlagUntilMs = Math.Max(kept, nowMs + FlagDurationMs) };
+        return this with { Flag = strongest, FlagUntilMs = Math.Max(kept, expiresAtMs) };
     }
 
     /// <summary>Sets the suspect flag for a kill-right activation, preserving any longer active flag timer.</summary>

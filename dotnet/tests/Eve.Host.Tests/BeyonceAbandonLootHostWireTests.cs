@@ -73,7 +73,7 @@ public partial class HostServerTests
         var failure = Assert.IsType<Send>(await front.ReceiveAsync()).Payload;
         var error = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(failure)));
         Assert.Equal(MachoMessage.ErrorResponse, error.Type);
-        Assert.Contains("SafetyActivated", Encoding.ASCII.GetString(failure.Span));
+        Assert.Contains("AbandonWreckNotOwner", Encoding.ASCII.GetString(failure.Span));
     }
 
     private sealed class AbandonLootContainers : ISpaceContainers
@@ -97,7 +97,7 @@ public partial class HostServerTests
             CharacterId = session.CharacterId;
             ContainerIds = containerIds;
             if (RefuseId is { } refused && containerIds.Contains(refused))
-                throw MachoErrors.ThrowUserError("SafetyActivated");
+                throw MachoErrors.ThrowUserError("AbandonWreckNotOwner");
             return Task.CompletedTask;
         }
     }

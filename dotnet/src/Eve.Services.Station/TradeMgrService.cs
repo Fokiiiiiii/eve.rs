@@ -345,8 +345,8 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         "PeopleAboardShip" => MachoErrors.ThrowUserError("PeopleAboardShip"),
         "CannotTradeAssetSafety" => MachoErrors.ThrowUserError("CannotTradeAssetSafety"),
         "SCGeneralPasswordRequired" => MachoErrors.ThrowUserError("SCGeneralPasswordRequired"),
-        "ItemCannotBeTraded" => MachoErrors.ThrowUserError("ItemCannotBeTraded",
-            ("type_ids", PyValue.PythonSet(refused.TypeIds.Order().Select(id => (PyValue)new PyInt(id))))),
+        "ItemCannotBeTraded" => MachoErrors.ThrowUserError("CannotTradeNonTradable",
+            ("itemList", Py.Tuple(new PyInt(29), new PyList([.. refused.TypeIds.Order().Select(id => (PyValue)new PyInt(id))])))),
         _ => Notify(refused.Message),
     };
 

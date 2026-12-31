@@ -40,6 +40,25 @@ public class StrictRpcTests
         public ValueTask<PyValue> CallAsync(ServiceCall call) => throw new InvalidOperationException("boom went the handler");
     }
 
+    private sealed class RefusingService(Exception exception) : IService
+    {
+        public string Name => "refusingSvc";
+
+        public bool HasMethod(string method) => method is "Refuse";
+
+        public ValueTask<PyValue> CallAsync(ServiceCall call) => throw exception;
+    }
+
+    private sealed class BatchService : IService
+    {
+        public string Name => "batchSvc";
+
+        public bool HasMethod(string method) => method is "Batch";
+
+        public ValueTask<PyValue> CallAsync(ServiceCall call) =>
+            new(new PyList([MachoErrors.UserErrorPayload("MISSING_BATCH_DIALOG")]));
+    }
+
     private static async Task<(Sink Sink, string Log)> Dispatch(bool strict, string service, string method, params IService[] services)
     {
         var registry = new ServiceRegistry();
@@ -155,6 +174,46 @@ public class StrictRpcTests
         Assert.Equal(ErrorResponse, KindOf(sink.Sent.Single()));
         Assert.Contains("UnMachoDestination", Ascii(sink.Sent.Single()));
         Assert.Contains("unregistered bound object", log);
+    }
+
+    [Fact]
+    public async Task An_unknown_user_error_is_logged_and_leaves_as_a_notice()
+    {
+        var failure = MachoErrors.ThrowUserError("MISSING_TEST_DIALOG", ("detail", new PyStr("private argument")));
+        var (sink, log) = await Dispatch(strict: false, "refusingSvc", "Refuse", new RefusingService(failure));
+
+        var packet = Assert.Single(sink.Sent);
+        Assert.Equal(ErrorResponse, KindOf(packet));
+        Assert.Contains("CustomNotify", Ascii(packet));
+        Assert.DoesNotContain("MISSING_TEST_DIALOG", Ascii(packet));
+        Assert.DoesNotContain("private argument", Ascii(packet));
+        Assert.Contains("MISSING_TEST_DIALOG", log);
+    }
+
+    [Fact]
+    public async Task A_batch_reply_carries_a_notice_for_an_unknown_user_error()
+    {
+        var (sink, log) = await Dispatch(strict: false, "batchSvc", "Batch", new BatchService());
+
+        var packet = Assert.Single(sink.Sent);
+        Assert.Equal(MachoMessage.CallRsp, KindOf(packet));
+        var result = Assert.IsType<PyList>(ResultOf(packet));
+        UserErrorContractTests.AssertSmallNotice(Assert.Single(result.Items));
+        Assert.DoesNotContain("MISSING_BATCH_DIALOG", Ascii(packet));
+        Assert.Contains("MISSING_BATCH_DIALOG", log);
+    }
+
+    [Fact]
+    public async Task An_argument_exception_does_not_send_its_diagnostic_text()
+    {
+        var failure = new RpcArgumentException("private diagnostic");
+        var (sink, log) = await Dispatch(strict: true, "refusingSvc", "Refuse", new RefusingService(failure));
+
+        var packet = Assert.Single(sink.Sent);
+        Assert.Equal(ErrorResponse, KindOf(packet));
+        Assert.Contains("CustomNotify", Ascii(packet));
+        Assert.DoesNotContain("private diagnostic", Ascii(packet));
+        Assert.Contains("private diagnostic", log);
     }
 
     [Theory]

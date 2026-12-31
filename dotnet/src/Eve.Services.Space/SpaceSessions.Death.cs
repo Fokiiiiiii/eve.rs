@@ -296,7 +296,7 @@ public sealed partial class SpaceSessions
                         await PublishShipKillmailAsync(connection, transaction,
                             new ShipKillmailEvent(
                                 character.Id, character.CorporationId, character.AllianceId ?? 0, character.FactionId ?? 0,
-                                lost.Ship.Id, lost.Ship.TypeId, abandoned.SolarSystemId, _nowUnixMs(), damageTaken,
+                                lost.Ship.Id, lost.Ship.TypeId, abandoned.SolarSystemId, DestructionTime(destroyed), damageTaken,
                                 destroyed.KillerShipId, killmailAttackers, lost.KillmailItems,
                                 VictimWarFactionId: abandoned.OwnerWarFactionId, BountySharers: bountySharers),
                             cancellationToken).ConfigureAwait(false);
@@ -640,7 +640,7 @@ public sealed partial class SpaceSessions
                               new ShipKillmailEvent(
                                   lost.Character.Id, lost.Character.CorporationId, lost.Character.AllianceId ?? 0,
                                   lost.Character.FactionId ?? 0, lost.Ship.Id, lost.Ship.TypeId,
-                                  pilot.SolarSystemId, _nowUnixMs(), killmailDamageTaken,
+                                  pilot.SolarSystemId, DestructionTime(destroyed), killmailDamageTaken,
                                   destroyed.KillerShipId, killmailAttackers, lost.KillmailItems,
                                   VictimWarFactionId: WarFactionOf(pilot.Session), BountySharers: bountySharers,
                                   SelfDestructed: loss.Cause == ShipLossCause.SelfDestruct && destroyed.KillerShipId == 0),
@@ -812,11 +812,11 @@ public sealed partial class SpaceSessions
     private (ShipLossCause Cause, long KillerCharacterId) ClassifyShipLoss(long shipId, long killerShipId, bool selfDestruct)
     {
         var killer = killerShipId == 0 ? null : _pilots.Values.FirstOrDefault(other => other.ShipId == killerShipId);
-        var concord = _concordDestroyed.ContainsKey(shipId)
-            || (killerShipId != 0
-                && _npcShips.TryGetValue(killerShipId, out var npc)
-                  && (npc.Profile?.EntityType.Equals("concord", StringComparison.OrdinalIgnoreCase) == true
-                      || npc.Profile?.Id.Contains("concord_response", StringComparison.OrdinalIgnoreCase) == true));
+        var concord = killerShipId == 0
+            ? _concordDestroyed.ContainsKey(shipId)
+            : _npcShips.TryGetValue(killerShipId, out var npc) &&
+                (npc.Profile?.EntityType.Equals("concord", StringComparison.OrdinalIgnoreCase) == true
+                 || npc.Profile?.Id.Contains("concord_response", StringComparison.OrdinalIgnoreCase) == true);
         var cause = selfDestruct ? ShipLossCause.SelfDestruct
             : concord ? ShipLossCause.Concord
             : killer is not null ? ShipLossCause.Player
@@ -835,7 +835,10 @@ public sealed partial class SpaceSessions
             ? null
             : implants.Select(implant => new ShipLossItem(implant.TypeId, implant.Quantity)).ToArray();
         Raise(PodLost, new PodLoss(characterId, capsule.Id, solarSystemId, cause,
-            cause == ShipLossCause.Player ? killer!.CharacterId : 0, contents), nameof(PodLost));
+            cause == ShipLossCause.Player ? killer!.CharacterId : 0, contents)
+        {
+            OccurredAtFiletime = destroyed.OccurredAtFiletime,
+        }, nameof(PodLost));
     }
 
     /// <summary>The corpse of a pilot whose capsule was destroyed: <c>resolveCorpseTypeID</c> of EVE.js (the client's <c>genderFemale = 0</c>; anything else leaves the male one).</summary>
@@ -884,7 +887,7 @@ public sealed partial class SpaceSessions
     {
         var killmailAttackers = TakeKillmailAttackers(destroyed.ShipId, destroyed.KillerShipId, out var damageTaken, out _);
         var bountySharers = await CaptureBountySharersAsync(destroyed.KillerShipId, killmailAttackers);
-        var killedAt = _nowUnixMs();
+        var killedAt = DestructionTime(destroyed);
         return await _ships.DestroyCapsuleAsync(
             characterId, destroyed.ShipId, destination.CorpseTypeId, destination.Name, destination.RookieShipTypeId,
             destination.Home, cancellationToken,

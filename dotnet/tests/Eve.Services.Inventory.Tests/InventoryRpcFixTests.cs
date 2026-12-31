@@ -699,7 +699,7 @@ public class InventoryRpcFixTests
         sink.Packets.Clear();
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await rig.CallAsync(session, "SetLabel", null, InventoryWire.Id(foreign), new PyStr("Denied")));
-        Assert.Equal("ItemNotYours", refused.Error.UserErrorMessage);
+        Assert.Equal("SetNameNotYourStuff", refused.Error.UserErrorMessage);
         var missing = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await rig.CallAsync(session, "SetLabel", null, InventoryWire.Id(long.MaxValue), new PyStr("Missing")));
         Assert.Equal("FakeItemNotFound", missing.Error.UserErrorMessage);

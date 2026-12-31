@@ -723,7 +723,14 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         var restrictedError = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await TradeBoundCallAsync(context, context.Alice, trade.TradeId, "Add",
                 [new PyLong(restricted), new PyLong(context.Station.Id)]));
-        Assert.Equal("ItemCannotBeTraded", restrictedError.Error.UserErrorMessage);
+        Assert.Equal("CannotTradeNonTradable", restrictedError.Error.UserErrorMessage);
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(restrictedError.Error.Payload).Header);
+        var args = Assert.IsType<PyTuple>(header.Items[1]);
+        var itemList = Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries);
+        Assert.Equal("itemList", Assert.IsType<PyStr>(itemList.Key).Value);
+        var formatted = Assert.IsType<PyTuple>(itemList.Value);
+        Assert.Equal(29, Assert.IsType<PyInt>(formatted.Items[0]).Value);
+        Assert.Equal(restrictedType, Assert.IsType<PyInt>(Assert.Single(Assert.IsType<PyList>(formatted.Items[1]).Items)).Value);
 
         var wrongSourceItem = await CreateTradeItemAsync(context,
             new NewItem(34, context.AliceId, context.Station.Id, ItemFlags.Hangar));

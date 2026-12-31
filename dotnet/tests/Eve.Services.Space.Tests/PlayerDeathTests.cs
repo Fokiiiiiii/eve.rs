@@ -617,7 +617,12 @@ public class PlayerDeathTests
         await using var _ = rig;
         await rig.UseBusAsync();
 
-        rig.Sim.Say(new SimDestroyed((ulong)session.SessionId, capsule, 0, Place, Facing, 47, 0, null));
+        var destroyedAt = rig.Now - 2_000;
+        var destroyed = new SimDestroyed((ulong)session.SessionId, capsule, 0, Place, Facing, 47, 0, null)
+        {
+            OccurredAtFiletime = Py.FileTimeFromUnixMs(destroyedAt),
+        };
+        rig.Sim.Say(destroyed);
         await rig.Space.QuiesceAsync();
         await Rig.UntilAsync(() => !rig.Space.IsInSpace(session));
         await rig.Bus!.PumpAsync();
@@ -626,6 +631,7 @@ public class PlayerDeathTests
         var kill = System.Text.Json.JsonSerializer.Deserialize<ShipKillmailEvent>(announced.Json,
             new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
         Assert.Equal((c.CharacterId, capsule, 670), (kill.CharacterId, kill.ShipId, kill.ShipTypeId));
+        Assert.Equal(destroyedAt, kill.OccurredAtMs);
     }
 
     [PgTheory]

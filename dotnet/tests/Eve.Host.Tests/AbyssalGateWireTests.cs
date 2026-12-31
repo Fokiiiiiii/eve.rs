@@ -45,12 +45,15 @@ public sealed class AbyssalGateWireTests
             var responsePayload = Assert.IsType<PyTuple>(fields[4]);
             var error = Assert.IsType<PySubStream>(
                 Assert.IsType<PyTuple>(responsePayload.Items[2]).Items[0]).Decoded;
-            Assert.Equal(MachoErrors.UserErrorPayload("AbyssError",
-            [
-                new KeyValuePair<PyValue, PyValue>(new PyStr("errors"), new PyList([
-                    new PyTuple([new PyInt(30), new PyTuple([])]),
-                ])),
-            ]), error);
+            var notice = Assert.IsType<PyObjectEx>(error);
+            var header = Assert.IsType<PyTuple>(notice.Header);
+            var arguments = Assert.IsType<PyTuple>(header.Items[1]);
+            Assert.Equal(new PyStr("CustomNotify"), arguments.Items[0]);
+            var entry = Assert.Single(Assert.IsType<PyDict>(arguments.Items[1]).Entries);
+            Assert.Equal(new PyStr("notify"), entry.Key);
+            var localized = Assert.IsType<PyTuple>(entry.Value);
+            Assert.Equal(new PyInt(102), localized.Items[0]);
+            Assert.Equal(new PyInt(259707), localized.Items[1]);
         }
     }
 

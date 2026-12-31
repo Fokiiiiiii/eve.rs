@@ -4,6 +4,7 @@
     <ProjectReference Include="../Eve.Macho/Eve.Macho.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="ClientDialogKeys.txt" LogicalName="Eve.Services.ClientDialogKeys" />
     <InternalsVisibleTo Include="Eve.Services.Tests" />
   </ItemGroup>
 </Project>

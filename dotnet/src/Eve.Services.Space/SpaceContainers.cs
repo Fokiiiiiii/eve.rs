@@ -337,7 +337,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             ? system : null;
 
     private async Task<Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>?> SpaceLootTheftAsync(
-        ClientSession session, long characterId, Item container, CancellationToken cancellationToken, bool inventoryMove = false)
+        ClientSession session, long characterId, Item container, CancellationToken cancellationToken)
     {
         if (container.RunSpaceProvenance is { Role: RunSpaceItemRole.RewardWreck, Scope: var scope })
         {
@@ -349,10 +349,15 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return null;
         if (SpaceLootTheftSystem(session, container) is not { } system || CrimewatchStore is not { } crimewatch)
             throw MachoErrors.ThrowUserError("SafetyActivated");
+        if (_space.WeaponTargetContextOf is { } readTarget &&
+            await _spaceItems.GetAsync(container.Id, cancellationToken) is { CharacterId: > 0 } rights &&
+            rights.CharacterId == container.OwnerId &&
+            await readTarget(characterId, rights.CharacterId, cancellationToken) is { TargetIsPlayerProperty: true } target &&
+            (target.TargetIsCriminal || target.TargetIsSuspect || target.TargetIsOutlaw ||
+             target.ActiveLimitedEngagement || target.ActiveWar))
+            return null;
         if (await crimewatch.SafetyOfAsync(characterId, cancellationToken) > SafetyLevel.Partial)
         {
-            if (!inventoryMove)
-                throw MachoErrors.ThrowUserError("SafetyActivated");
             const int typeIdKind = 4; // UE_TYPEID
             throw MachoErrors.ThrowUserError("LootTheftDeniedSafetyPreventsSuspect",
                 ("containerName", Py.Tuple(new PyInt(typeIdKind), new PyInt(container.TypeId))));
@@ -429,7 +434,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             var rights = await _spaceItems.GetAsync(containerId, cancellationToken);
             if (!IsFreeSpaceLoot(session, container) && !await MayTakeFromAsync(characterId, container, cancellationToken, rights))
             {
-                throw MachoErrors.ThrowUserError("SafetyActivated");
+                throw MachoErrors.ThrowUserError("AbandonWreckNotOwner");
             }
             targets.Add((container, rights));
         }
@@ -525,7 +530,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                     throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
             }
             else if (!site)
-                theft = await SpaceLootTheftAsync(session, characterId, container, cancellationToken, inventoryMove: true);
+                theft = await SpaceLootTheftAsync(session, characterId, container, cancellationToken);
         }
         else if (!toShip)
         {
@@ -672,7 +677,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                     throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
             }
             else if (!site)
-                theft = await SpaceLootTheftAsync(session, characterId, container, cancellationToken, inventoryMove: true);
+                theft = await SpaceLootTheftAsync(session, characterId, container, cancellationToken);
         }
         switch (await _ships.MoveAllInSpaceAsync(characterId, itemIds, sourceId, flag, cancellationToken, quantity,
             personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: ExtendAnchoredContainerLife(container, theft)))

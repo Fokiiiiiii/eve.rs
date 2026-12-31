@@ -40,7 +40,7 @@ public sealed class NpcFactionStandingTests
             var stored = await relations.ValueAsync(RelationKinds.Standing.Name, Faction, Pilot, 0);
             Assert.Null(first.OldValue);
             Assert.Equal(stored, first.NewValue);
-            Assert.True(stored < 0);
+            Assert.Equal(-0.0006875, stored, 10);
             var history = await relations.HistoryAsync(RelationKinds.Standing.Name, Faction, Pilot);
             using (var reason = global::System.Text.Json.JsonDocument.Parse(Assert.Single(history).Reason!))
             {
@@ -80,8 +80,11 @@ public sealed class NpcFactionStandingTests
         }
     }
 
-    [PgFact]
-    public async Task Concurrent_kills_in_different_systems_apply_each_loss_to_the_latest_standing()
+    [PgTheory]
+    [InlineData(false, -0.0006875, 2)]
+    [InlineData(true, -0.001374952734375, 3)]
+    public async Task Concurrent_kills_apply_once_per_system(
+        bool differentSystem, double expectedStanding, int expectedHistoryCount)
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         var applicationName = "nfs_" + Guid.NewGuid().ToString("N")[..10];
@@ -124,13 +127,13 @@ public sealed class NpcFactionStandingTests
             var firstKill = standing.ApplyAsync(Pilot, Faction, System);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await WaitForStandingUpdateAsync(source, applicationName, schemas[2], timeout.Token);
-            var secondKill = standing.ApplyAsync(Pilot, Faction, System + 1);
+            var secondKill = standing.ApplyAsync(Pilot, Faction, differentSystem ? System + 1 : System);
             await Task.WhenAll(firstKill, secondKill);
 
-            var afterOne = UndockContraband.StandingAfter(0, NpcFactionStanding.LossPerKillRaw);
-            var afterTwo = UndockContraband.StandingAfter(afterOne, NpcFactionStanding.LossPerKillRaw);
-            Assert.Equal(afterTwo, await relations.ValueAsync(RelationKinds.Standing.Name, Faction, Pilot), 8);
-            Assert.Equal(3, (await relations.HistoryAsync(RelationKinds.Standing.Name, Faction, Pilot)).Count);
+            Assert.NotNull(await firstKill);
+            Assert.Equal(differentSystem, await secondKill is not null);
+            Assert.Equal(expectedStanding, await relations.ValueAsync(RelationKinds.Standing.Name, Faction, Pilot), 10);
+            Assert.Equal(expectedHistoryCount, (await relations.HistoryAsync(RelationKinds.Standing.Name, Faction, Pilot)).Count);
         }
         finally
         {

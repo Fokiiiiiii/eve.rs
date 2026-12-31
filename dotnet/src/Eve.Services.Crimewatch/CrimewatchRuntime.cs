@@ -726,7 +726,8 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
             ActiveLimitedEngagement = assistantEngagements.ContainsKey(request.Target),
             LimitedEngagementInterference = facts.LimitedEngagementInterference
                 || (recipientEngagements.Count != 0 && !sharedEngagements),
-            WarInterference = facts.WarInterference || (war.TargetInWar && !war.HelperInWar),
+            WarInterference = recipient.PvpUntilMs > now
+                && (facts.WarInterference || (war.TargetInWar && !war.HelperInWar)),
             OtherLegalPermission = facts.OtherLegalPermission || sharedEngagements || war.SameSide,
         });
     }
@@ -1150,13 +1151,13 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
         {
             return;
         }
-        foreach (var session in sessions.InSpace(solarSystemId))
+        foreach (var session in sessions.InSolarSystem(solarSystemId))
         {
             session.SendNotification("OnSystemCriminalFlagUpdates", "solarsystemid2", Ids(idle), Ids(newSuspects), Ids(newCriminals));
         }
     }
 
-    private static PyValue Ids(IEnumerable<long> ids) => Py.Tuple([.. ids.Select(InventoryWire.Id)]);
+    private static PyValue Ids(IEnumerable<long> ids) => InventoryWire.Set(ids.Select(InventoryWire.Id));
 
     public void Dispose()
     {

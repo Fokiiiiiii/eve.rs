@@ -17,9 +17,8 @@ public sealed class AbyssalDeploymentEligibilityTests
         new(41, SimSceneKey.SolarSystem(30000142), [10, 20, 30], [0, 0, 1], null) { Deployment = snapshot };
 
     private static void AssertError(int code, MachoWrappedException error, params PyValue[] args) =>
-        Assert.Equal(MachoErrors.UserErrorPayload("AbyssError",
-            [new KeyValuePair<PyValue, PyValue>(new PyStr("errors"),
-                new PyList([new PyTuple([new PyInt(code), new PyTuple(args)])]))]), error.Error.Payload);
+        Assert.Equal(MachoErrors.UserError("AbyssError",
+            ("errors", new PyList([new PyTuple([new PyInt(code), new PyTuple(args)])]))).Payload, error.Error.Payload);
 
     [PgFact]
     public async Task Official_type_list_uses_center_boundary_real_blocker_type_and_self_exclusion()

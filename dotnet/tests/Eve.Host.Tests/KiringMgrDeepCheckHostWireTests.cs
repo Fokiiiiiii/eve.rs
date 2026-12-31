@@ -42,12 +42,12 @@ public partial class HostServerTests
             new PyStr("code"), new PyStr("account"), new PyInt(42), new PyStr("user"),
             new PyStr("Pilot"), new PyStr("192.0.2.1"), new PyStr("device")));
 
-        Assert.Equal("KIRING_AUTH_UNAVAILABLE", KiringUserError(await KiringCallAsync(front, open, 7,
+        Assert.Equal("CustomNotify", KiringUserError(await KiringCallAsync(front, open, 7,
             "PerformKiringServerSideAuthenticationFromCode", new PyStr("code"),
             new PyStr("device"), new PyStr("client-id"))));
-        Assert.Equal("KIRING_AUTH_UNAVAILABLE", KiringUserError(await KiringCallAsync(front, open, 8,
+        Assert.Equal("CustomNotify", KiringUserError(await KiringCallAsync(front, open, 8,
             "GetSAuthAid", new PyStr("user"), new PyStr("account"), new PyStr("device"))));
-        Assert.Equal("KIRING_PURCHASE_UNAVAILABLE", KiringUserError(await KiringCallAsync(front, open, 9,
+        Assert.Equal("CustomNotify", KiringUserError(await KiringCallAsync(front, open, 9,
             "PlaceKiringOrder", new PyStr("device"), new PyStr("client-id"), new PyInt(42),
             new PyInt(700001), new PyInt(1), new PyStr("user"), new PyStr("netease-token"),
             new PyStr("https://billing.example/"), new PyStr("app"), new PyStr("pay"),

@@ -336,7 +336,7 @@ public sealed partial class SpaceSessions
         if (npc.Objective is not null && Events is { } events)
         {
             var report = new ShipKillmailEvent(null, destroyed.CorporationId, 0, 0, destroyed.ShipId, npc.TypeId, npc.SolarSystemId,
-                NpcDeathTime(destroyed), damageTaken, destroyed.KillerShipId, attackers, []);
+                DestructionTime(destroyed), damageTaken, destroyed.KillerShipId, attackers, []);
             await CaptureNpcDeathAsync(events, ShipKillmailEvent.Topic, $"ship:{destroyed.ShipId}", _ => Task.FromResult(report));
             return;
         }
@@ -377,7 +377,7 @@ public sealed partial class SpaceSessions
         }
         var profile = npc.Profile ?? throw new InvalidOperationException("A non-Abyssal NPC has no catalog profile.");
         var kill = new NpcKill(killer?.CharacterId ?? 0, npc.TypeId, profile, npc.SolarSystemId, destroyed.ShipId);
-        var now = NpcDeathTime(destroyed);
+        var now = DestructionTime(destroyed);
         var death = new NpcDeath(kill, npc.SiteId, destroyed, now, attackers, damageTaken)
         {
             OnGrid = NpcDeathSettlingAsync is null ? null : GridPilots(destroyed.OnGridCharacterIds, npc.SolarSystemId),
@@ -431,7 +431,7 @@ public sealed partial class SpaceSessions
             .ToList();
     }
 
-    private long NpcDeathTime(SimDestroyed destroyed) =>
+    private long DestructionTime(SimDestroyed destroyed) =>
         destroyed.OccurredAtFiletime > 0
             ? DateTimeOffset.FromFileTime(destroyed.OccurredAtFiletime).ToUnixTimeMilliseconds()
             : _nowUnixMs();
@@ -550,7 +550,7 @@ public sealed partial class SpaceSessions
             return;
 
         var report = new ShipKillmailEvent(null, destroyed.CorporationId, 0, 0, destroyed.ShipId, destroyed.ShipTypeId,
-            solarSystemId, NpcDeathTime(destroyed), damageTaken, destroyed.KillerShipId, attackers, []);
+            solarSystemId, DestructionTime(destroyed), damageTaken, destroyed.KillerShipId, attackers, []);
         var reusable = destroyed is { SimulationOwned: true, OccurredAtFiletime: > 0 };
         var key = reusable
             ? FormattableString.Invariant($"resident:{solarSystemId}:{destroyed.ShipId}:{destroyed.OccurredAtFiletime}")
@@ -585,7 +585,7 @@ public sealed partial class SpaceSessions
             destroyed.SolarSystemId, null, destroyed, context, token);
         await context.PublishOnceAsync(ShipKillmailEvent.Topic,
             new ShipKillmailEvent(null, destroyed.CorporationId, 0, Pochven.PochvenRules.TriglavianFactionId, destroyed.ShipId,
-                destroyed.ShipTypeId, destroyed.SolarSystemId, NpcDeathTime(destroyed), death.DamageTaken,
+                destroyed.ShipTypeId, destroyed.SolarSystemId, DestructionTime(destroyed), death.DamageTaken,
                 destroyed.KillerShipId, death.Attackers, items, null), PochvenWreckKey(destroyed), token);
     }
 
@@ -1259,12 +1259,6 @@ public sealed partial class SpaceSessions
             return false;
         }
 
-        var markedShip = shipId;
-        _concordDestroyed[markedShip] = 0;
-        _timers.Set($"space:concord:mark:{markedShip}", TimeSpan.FromMinutes(2), () =>
-        {
-            _concordDestroyed.TryRemove(markedShip, out _);
-        });
         var creditProfile = profileGroups[1][0];
         _timers.Set(
             $"space:concord:punishment:{attackerCharacterId}:{solarSystemId}",
@@ -1379,19 +1373,26 @@ public sealed partial class SpaceSessions
                 && pair.Value.SolarSystemId == solarSystemId);
             if (offline.Value is not null)
             {
-                _concordDestroyed[offline.Key] = 0;
-                _sim.Destroy(offline.Key, credit);
+                DestroyWithConcordCredit(offline.Key, credit);
                 return;
             }
             if (await FindOfflineCombatLogoffShipAsync(characterId, solarSystemId, 0, CancellationToken.None).ConfigureAwait(false) is { } persisted)
             {
-                _concordDestroyed[persisted.ItemId] = 0;
-                _sim.Destroy(persisted.ItemId, credit);
+                DestroyWithConcordCredit(persisted.ItemId, credit);
             }
             return;
         }
-        _concordDestroyed[current.ShipId] = 0;
-        _sim.Destroy(current.ShipId, credit);
+        DestroyWithConcordCredit(current.ShipId, credit);
+    }
+
+    private void DestroyWithConcordCredit(long shipId, SimCredit credit)
+    {
+        _concordDestroyed[shipId] = 0;
+        _timers.Set($"space:concord:mark:{shipId}", TimeSpan.FromMinutes(2), () =>
+        {
+            _concordDestroyed.TryRemove(shipId, out _);
+        });
+        _sim.Destroy(shipId, credit);
     }
 
     /// <summary>Rehydrates an offline combat ship's Host ownership after restart from its durable in-space item.</summary>

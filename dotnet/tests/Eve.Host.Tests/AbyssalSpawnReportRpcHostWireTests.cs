@@ -20,6 +20,6 @@ public partial class HostServerTests
 
         var response = MarshalCodec.Decode(Assert.IsType<Send>(await front.ReceiveAsync()).Payload);
         Assert.Equal(MachoMessage.ErrorResponse, Assert.IsType<MachoPacket>(MachoPacket.Decode(response)).Type);
-        Assert.Contains("ABYSSAL_SPAWN_REPORT_UNAVAILABLE", Encoding.ASCII.GetString(MarshalCodec.Encode(response)));
+        Assert.Contains("CustomNotify", Encoding.ASCII.GetString(MarshalCodec.Encode(response)));
     }
 }

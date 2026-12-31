@@ -123,7 +123,10 @@ public sealed partial class CrimewatchKillRightHostTests
             var handlers = (Action<ShipLoss>?)typeof(SpaceSessions)
                 .GetField("ShipLost", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(space);
-            var loss = new ShipLoss(target, ship, 587, ShipLossCause.Player, (int)solarSystem, finalAttacker);
+            var loss = new ShipLoss(target, ship, 587, ShipLossCause.Player, (int)solarSystem, finalAttacker)
+            {
+                OccurredAtFiletime = Py.FileTimeFromUnixMs(now + 3),
+            };
             handlers?.Invoke(loss);
             handlers?.Invoke(loss);
             Assert.Empty(spaceLogs);
@@ -131,26 +134,22 @@ public sealed partial class CrimewatchKillRightHostTests
             Assert.Empty(await store.KillRightsOfAsync(ownerForFinalBlow));
             Assert.Single(await store.KillRightsOfAsync(ownerWithoutFinalBlow));
             Assert.Equal(5, sessions.All().Count);
-            var consumedReceipt = await store.ConsumeKillRightAfterKillAsync(target, finalAttacker, ship, now + 1);
+            var consumedReceipt = await store.ConsumeKillRightAfterKillAsync(target, finalAttacker, ship, now + 4);
             Assert.Equal(ownerForFinalBlow, consumedReceipt?.OwnerCharacterId);
             Assert.Equal(target, consumedReceipt?.TargetCharacterId);
             Assert.Equal(finalAttacker, consumedReceipt?.ActivatorCharacterId);
             Assert.Equal([activationWithoutFinalBlow.Activation!.ActivationId],
-                (await store.ActiveKillRightActivationsForTargetAsync(target, now + 1))
+                (await store.ActiveKillRightActivationsForTargetAsync(target, now + 4))
                 .Select(value => value.ActivationId));
 
             foreach (var characterId in new[] { ownerForFinalBlow, target, finalAttacker })
             {
                 Assert.Same(sinks[characterId], sessions.Of(characterId)?.Sink);
-                Assert.Equal(2, sinks[characterId].Packets.Count);
-                var notes = NotificationsOf(sinks[characterId]);
-                Assert.Equal(2, notes.Count);
-                Assert.All(notes, note =>
-                {
-                    Assert.Equal("OnKillRightUsed", note.Name);
-                    Assert.Equal("clientID", note.IdType);
-                    Assert.Equal([InventoryWire.Id(rightForFinalBlowId!.Value), InventoryWire.Id(target)], note.Arguments);
-                });
+                Assert.Single(sinks[characterId].Packets);
+                var note = Assert.Single(NotificationsOf(sinks[characterId]));
+                Assert.Equal("OnKillRightUsed", note.Name);
+                Assert.Equal("clientID", note.IdType);
+                Assert.Equal([InventoryWire.Id(rightForFinalBlowId!.Value), InventoryWire.Id(target)], note.Arguments);
             }
             Assert.Empty(NotificationsOf(sinks[activator]));
             Assert.Empty(NotificationsOf(sinks[ownerWithoutFinalBlow]));
@@ -195,14 +194,17 @@ public sealed partial class CrimewatchKillRightHostTests
             SetField(composition, "spaceSessions", space);
             SetField(composition, "crimewatchStore", store);
             SetField(composition, "characterSessions", sessions);
-            SetField(composition, "now", (Func<long>)(() => now));
+            SetField(composition, "now", (Func<long>)(() => now + CombatState.FlagDurationMs));
             typeof(CharacterServicesComposition).GetMethod("WireKillRightCallbacks", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(composition, null);
 
             var handlers = (Action<PodLoss>?)typeof(SpaceSessions)
                 .GetField("PodLost", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(space);
-            handlers?.Invoke(new PodLoss(target, capsule, (int)solarSystem, ShipLossCause.Npc, 0));
+            handlers?.Invoke(new PodLoss(target, capsule, (int)solarSystem, ShipLossCause.Npc, 0)
+            {
+                OccurredAtFiletime = Py.FileTimeFromUnixMs(now + 1),
+            });
             Assert.Empty(spaceLogs);
 
             Assert.Empty(await store.KillRightsOfAsync(owner));

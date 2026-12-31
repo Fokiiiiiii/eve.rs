@@ -1,3 +1,5 @@
+using System.Collections.Frozen;
+using System.Text.Json;
 using Eve.Macho;
 using Eve.Marshal;
 
@@ -49,6 +51,23 @@ public static class MachoErrors
     public const string CacheOkClass = "carbon.common.script.net.objectCaching.CacheOK";
     public const string RuntimeErrorClass = "exceptions.RuntimeError";
 
+    // V24.01 dialogs used by the host. CCP's dialog data is unavailable on a standalone server.
+    private static readonly FrozenSet<string> ClientDialogKeys = LoadClientDialogKeys();
+
+    private static FrozenSet<string> LoadClientDialogKeys()
+    {
+        using var stream = typeof(MachoErrors).Assembly.GetManifestResourceStream("Eve.Services.ClientDialogKeys")
+            ?? throw new InvalidOperationException("The client dialog keys resource is missing.");
+        using var reader = new StreamReader(stream);
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        while (reader.ReadLine() is { Length: > 0 } line)
+        {
+            keys.Add(line);
+        }
+
+        return keys.ToFrozenSet(StringComparer.Ordinal);
+    }
+
     /// <summary>A wrapped exception object: <c>ObjectEx1((Token(className), args[, state]), [], {})</c>.</summary>
     public static PyValue WrappedObject(string className, IReadOnlyList<PyValue> args, IReadOnlyList<KeyValuePair<PyValue, PyValue>>? state = null)
     {
@@ -65,10 +84,16 @@ public static class MachoErrors
     /// <summary>A <c>UserError</c> the client shows as the message <paramref name="message"/>, with substitution values.</summary>
     public static PyValue UserErrorPayload(string message, IReadOnlyList<KeyValuePair<PyValue, PyValue>>? values = null)
     {
-        // the client shows a key it has no text for as a full-screen error: a sentence goes as its small notice
+        // Some RPCs return UserError objects inside successful replies, without an ERRORRESPONSE.
+        return ForClient(new MachoError(MachoErrorType.WrappedException, BuildUserErrorPayload(message, values))).Payload;
+    }
+
+    private static PyValue BuildUserErrorPayload(string message, IReadOnlyList<KeyValuePair<PyValue, PyValue>>? values)
+    {
+        // A deliberate service notice uses the client's CustomNotify template.
         if (message.Contains(' '))
         {
-            return UserErrorPayload("CustomNotify", [Entry("notify", new PyStr(message))]);
+            return BuildUserErrorPayload("CustomNotify", [Entry("notify", new PyStr(message))]);
         }
         var entries = values ?? [];
         return new PyObjectEx(
@@ -83,7 +108,40 @@ public static class MachoErrors
     }
 
     public static MachoError UserError(string message, params (string Name, PyValue Value)[] values) =>
-        new(MachoErrorType.WrappedException, UserErrorPayload(message, [.. values.Select(v => Entry(v.Name, v.Value))]));
+        new(MachoErrorType.WrappedException, BuildUserErrorPayload(message, [.. values.Select(v => Entry(v.Name, v.Value))]));
+
+    internal static MachoError ForClient(MachoError error, string? method = null)
+    {
+        if (!error.IsUserError)
+            return error;
+
+        var key = error.UserErrorMessage;
+        if (IsClientErrorKey(key, method))
+            return error.Detail is null ? error : error with { Detail = null };
+
+        Console.Error.WriteLine($"[rpc] unknown user error key {JsonSerializer.Serialize(key)}");
+        return SmallFailureNotice();
+    }
+
+    internal static bool IsClientErrorKey(string key, string? method = null) =>
+        ClientDialogKeys.Contains(key) || ((method, key) switch
+        {
+            // These keys are handled by the named caller and never looked up as dialog names there.
+            ("AbyssalEntranceDeployment" or "AbyssalEntranceGateActivation", "AbyssError") => true,
+            ("ActivateRandomJumpFilament" or "CallComponentFromClient", "RandomJumpError") => true,
+            ("JoinPVPQueue", "PVPJumpError") => true,
+            ("VoidSpacePlayerJump", "VoidSpaceJumpError") => true,
+            ("ImportExportWithPlanet", "TaxChanged") => true,
+            ("AddTarget", "DeniedShipChanged" or "TargetingAttemptCancelled") => true,
+            // bountySvc removes the expired right from the client's cache before forwarding the error.
+            ("ActivateKillRight" or "BuyKillRight", "KillRightExpired") => true,
+            _ => false,
+        });
+
+    internal static MachoError SmallFailureNotice() =>
+        // cfg.py:125-126 and 287-306, UE_MESSAGEID. ErrSystemError's existing title (259707)
+        // is rendered inside the CustomNotify dialog, whose type is notify.
+        UserError("CustomNotify", ("notify", Py.Tuple(new PyInt(102), new PyInt(259707))));
 
     public static MachoError CustomNotify(string message) => UserError("CustomNotify", ("notify", new PyStr(message)));
 

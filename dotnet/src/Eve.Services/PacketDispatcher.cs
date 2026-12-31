@@ -224,7 +224,7 @@ public sealed class PacketDispatcher
                 .TryConsume(_nowUnixMs(), cost, budgetLimit, out var used))
         {
             Console.Error.WriteLine($"[rpc-budget] refused service={service.Name} method={call.Method} cost={cost} group={budgetGroup} used={used} limit={budgetLimit}");
-            SendError(packet, MachoErrors.UserError("SessionRpcBudgetExceeded"), session, serviceName);
+            SendError(packet, MachoErrors.UserError("ThrottleGeneric"), session, serviceName);
             return true;
         }
 
@@ -298,7 +298,7 @@ public sealed class PacketDispatcher
             {
                 OnProblem?.Invoke($"{service.Name}.{call.Method}: wrapped exception {wrapped.Error.ClassName}", wrapped);
             }
-            SendError(packet, wrapped.Error, session, service.Name);
+            SendError(packet, wrapped.Error, session, service.Name, call.Method);
             return true;
         }
         catch (RpcFailureWithReplyException failure)
@@ -327,15 +327,18 @@ public sealed class PacketDispatcher
             if (service is IServiceExceptionMapper mapper && mapper.MapException(ex) is { } mappedError)
             {
                 OnProblem?.Invoke($"{service.Name}.{call.Method}: {ex.GetType().Name}: {ex.Message}", ex);
-                SendError(packet, mappedError, session, service.Name);
+                SendError(packet, mappedError, session, service.Name, call.Method);
                 return true;
             }
-            var refusal = ex is RpcArgumentException argument
-                ? MachoErrors.CustomNotify(argument.Message)
-                : MapDomainException?.Invoke(ex);
-            if (refusal is not null)
+            if (ex is RpcArgumentException)
             {
-                SendError(packet, refusal, session, service.Name);
+                _ = ReportUnexpectedFailure(session, service.Name, call, ex);
+                SendError(packet, MachoErrors.SmallFailureNotice(), session, service.Name);
+                return true;
+            }
+            if (MapDomainException?.Invoke(ex) is { } refusal)
+            {
+                SendError(packet, refusal, session, service.Name, call.Method);
                 return true;
             }
             // ExceptionWrapper.CallUp reports the correlation ID and keeps the exception details in server logs.
@@ -642,8 +645,13 @@ public sealed class PacketDispatcher
         return errorId;
     }
 
-    private static void SendError(MachoPacket packet, MachoError error, ClientSession session, string? serviceName) =>
-        session.Send(ResponseBuilder.ErrorResponse(packet, error.ErrorCode, error.Payload, session.Get("userid"), serviceName, error.Detail));
+    private static void SendError(MachoPacket packet, MachoError error, ClientSession session, string? serviceName,
+        string? method = null)
+    {
+        var clientError = MachoErrors.ForClient(error, method);
+        session.Send(ResponseBuilder.ErrorResponse(packet, clientError.ErrorCode, clientError.Payload, session.Get("userid"),
+            serviceName, clientError.Detail));
+    }
 
     /// <summary>
     /// A result that hands out a bound object (<c>[substruct(substream((oid, refID))), callResult]</c>, or the

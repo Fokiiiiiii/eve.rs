@@ -137,7 +137,7 @@ public sealed class PersistenceWeaponTargetContextReadModel(
             TargetIsPlayerProperty: true,
             TargetIsCriminal: targetState.IsCriminal(now),
             TargetIsSuspect: targetState.IsSuspect(now),
-            TargetIsOutlaw: targetSecurity <= -5.0,
+            TargetIsOutlaw: targetSecurity <= -4.95,
             ActiveWar: activeWarState,
             LegalFriendlyFire: legalFriendlyFire);
     }

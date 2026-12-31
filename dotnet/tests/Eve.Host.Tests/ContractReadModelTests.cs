@@ -1726,7 +1726,7 @@ public sealed class ContractReadModelTests
 
             var rejected = await AuctionAsync();
             Assert.True(await RejectAsync(rejected.ContractId));
-            Assert.Equal("ConContractNotAvailable",
+            Assert.Equal("ConContractNotOutstanding",
                 (await Assert.ThrowsAsync<ContractUserErrorException>(() => BidAsync(rejected.ContractId))).Message);
             Assert.Equal(5000m, await wallets.AccountBalanceAsync(new WalletAccount(bidder), CancellationToken.None));
 
@@ -2176,7 +2176,7 @@ public sealed class ContractReadModelTests
             await rowLock.RollbackAsync();
 
             var error = await Assert.ThrowsAsync<ContractUserErrorException>(() => attempt);
-            Assert.Equal(deleteWithBid ? "ConContractNotOutstanding" : "ConContractNotAvailable", error.Message);
+            Assert.Equal(contractType != 2 && reject ? "ConContractNotAvailable" : "ConContractNotOutstanding", error.Message);
             await using var unchanged = source.CreateCommand($"""
                 SELECT status=0 AND acceptor_id=0 AND collateral_escrow=0 AND
                     (SELECT count(*) FROM {contractsSchema}.contract_bids WHERE contract_id=$1 AND NOT is_refunded)=$2

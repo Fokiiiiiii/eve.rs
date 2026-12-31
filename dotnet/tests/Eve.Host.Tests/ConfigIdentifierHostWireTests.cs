@@ -57,7 +57,7 @@ public partial class HostServerTests
         foreach (var method in multiMethods)
             Assert.Equal(MachoMessage.CallRsp, MachoPacket.Decode(await Call(method, new PyList([PyNone.Instance])))!.Type);
 
-        Assert.Equal("CONFIG_IDENTIFIER_LIST_INVALID",
+        Assert.Equal("CustomNotify",
             UserErrorCode(await Call("GetMultiOwnersEx", new PyInt(42))));
 
         string[] singleMethods =

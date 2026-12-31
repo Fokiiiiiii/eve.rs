@@ -149,7 +149,13 @@ public class LootAllTests
         await crimewatch.SetSafetyAsync(characterId, Eve.Crimewatch.SafetyLevel.Full, rig.Now);
         var blocked = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(f.Session, source.Id, hull.Id, default));
-        Assert.Equal("SafetyActivated", UserError(blocked).Name);
+        var error = UserError(blocked);
+        Assert.Equal("LootTheftDeniedSafetyPreventsSuspect", error.Name);
+        var container = Assert.Single(error.Values);
+        Assert.Equal("containerName", container.Key);
+        var formatted = Assert.IsType<PyTuple>(container.Value);
+        Assert.Equal(new PyInt(4), formatted.Items[0]);
+        Assert.Equal(new PyInt(source.TypeId), formatted.Items[1]);
         var stored = (await rig.Items.GetAsync(hull.Id))!;
         Assert.Equal(source.Id, stored.LocationId);
         Assert.Equal(singleton, stored.Singleton);
@@ -576,6 +582,39 @@ public class LootAllTests
         Assert.Equal(new[] { character, character }, synced);
     }
 
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Taking_loot_from_a_legal_target_does_not_require_lowering_safety(bool limitedEngagement)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var f = await WithACanAsync(rig);
+        var character = f.Character.CharacterId;
+        var schema = $"cwl_{Guid.NewGuid():N}"[..16];
+        rig.KeepSchemas(schema);
+        await Eve.Crimewatch.PgCrimewatchStore.MigrateAsync(rig.Source, schema);
+        var store = new Eve.Crimewatch.PgCrimewatchStore(rig.Source, schema);
+        rig.Containers.CrimewatchStore = store;
+        var wreck = await ForeignWreckAsync(f, 777_000_002, 0, f.First, f.Second);
+        rig.Space.WeaponTargetContextOf = (looter, owner, _) =>
+        {
+            Assert.Equal(character, looter);
+            Assert.Equal(WreckOwner, owner);
+            return Task.FromResult(new WeaponTargetContext(
+                AttackerIsPlayer: true, TargetIsPlayerProperty: true,
+                TargetIsSuspect: !limitedEngagement, ActiveLimitedEngagement: limitedEngagement));
+        };
+
+        Assert.Equal(Eve.Crimewatch.SafetyLevel.Full, await store.SafetyOfAsync(character));
+        Assert.Equal(f.First, await rig.Containers.MoveAsync(
+            f.Session, f.First, wreck.Id, f.Character.ShipId, null, CancellationToken.None));
+        Assert.True(await rig.Containers.MoveAllAsync(
+            f.Session, [f.Second], wreck.Id, f.Character.ShipId, CancellationToken.None));
+        Assert.Equal(f.Character.ShipId, (await rig.Items.GetAsync(f.First))!.LocationId);
+        Assert.Equal(f.Character.ShipId, (await rig.Items.GetAsync(f.Second))!.LocationId);
+        Assert.Equal(Eve.Crimewatch.Flag.None, (await store.StateOfAsync(character)).FlagAt(rig.Now));
+    }
+
     [PgFact]
     public async Task Abandon_all_releases_near_and_far_loot_without_extending_the_range_for_taking_it()
     {
@@ -647,7 +686,7 @@ public class LootAllTests
 
         await SetContainerOwnerAsync(777_000_001);
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(async () => await entity.CmdAbandonLoot(call));
-        Assert.Equal("SafetyActivated", UserError(refused).Name);
+        Assert.Equal("AbandonWreckNotOwner", UserError(refused).Name);
         Assert.Equal(f.Can, (await rig.Items.GetAsync(f.First))!.LocationId);
 
         await SetContainerOwnerAsync(f.Character.CharacterId);

@@ -186,7 +186,8 @@ public sealed partial class PlanetMgrService
     var skill = await skills.LevelAsync(connection, transaction, owner, Customs.CustomsCodeExpertise, cancellationToken);
     var policy = await CustomsPolicyAsync(connection, transaction, officeId, office.OwnerId, cancellationToken);
     var ownerRate = await OwnerTaxRateAsync(connection, transaction, policy, owner, cancellationToken);
-    if (ownerRate is null) throw MachoErrors.ThrowUserError("CustomsOfficeAccessDenied");
+    if (ownerRate is null)
+        throw MachoErrors.ThrowUserError("PortStandingCheckFail", ("corpName", Py.Tuple(new PyInt(1), new PyLong(office.OwnerId))));
     var npcRate = office.OwnerId == CustomsOfficeOwner
         ? Customs.Rate(security, skill)
         : security >= Customs.HighSecurity ? Math.Max(0, Customs.NpcRateHighSecurity - 0.01 * Math.Clamp(skill, 0, 5)) : 0;

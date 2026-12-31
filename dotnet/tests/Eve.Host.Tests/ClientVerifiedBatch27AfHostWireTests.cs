@@ -105,13 +105,13 @@ public partial class HostServerTests
         var error = Assert.IsType<PyObjectEx>(await HostErrorRpcAsync(front, open, 4, "achievementTrackerMgr",
             "UpdateClientAchievmentsAndCounters", new PyDict([]), invalidEventUpdate));
         var errorArgs = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(error.Header).Items[1]).Items;
-        Assert.Equal("ACHIEVEMENT_STATE_INVALID", WireText(errorArgs[0]));
+        Assert.Equal("CustomNotify", WireText(errorArgs[0]));
 
         var overflow = new PyDict([Entry(15, new PyBigUnsigned(BitConverter.GetBytes(ulong.MaxValue)))]);
         var overflowError = Assert.IsType<PyObjectEx>(await HostErrorRpcAsync(front, open, 5, "achievementTrackerMgr",
             "UpdateClientAchievmentsAndCounters", overflow, eventUpdate));
         var overflowArgs = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(overflowError.Header).Items[1]).Items;
-        Assert.Equal("ACHIEVEMENT_STATE_INVALID", WireText(overflowArgs[0]));
+        Assert.Equal("CustomNotify", WireText(overflowArgs[0]));
         Assert.Equal(1, writeCount);
     }
 

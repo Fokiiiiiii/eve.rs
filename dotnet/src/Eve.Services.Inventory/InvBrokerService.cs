@@ -1682,7 +1682,7 @@ public sealed partial class InvBrokerService(
         if (owner != character)
         {
             if (owner != CorporationIdOf(call.Session))
-                throw MachoErrors.ThrowUserError("ItemNotYours");
+                throw MachoErrors.ThrowUserError("SetNameNotYourStuff");
             if (await CorporationDivisionOfItemAsync(call.Session, item, owner, call.Cancellation) is not { } division
                 || division.StationId != station)
                 return None;

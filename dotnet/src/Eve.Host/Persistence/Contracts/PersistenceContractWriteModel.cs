@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
 using Eve.Inventory;
+using Eve.Marshal;
+using Eve.Services;
 using Eve.Services.Core;
 using Eve.Events;
 using Eve.Wallet;
@@ -302,11 +304,11 @@ public sealed partial class PersistenceContractWriteModel(
             return new AcceptedContract(contractId, type, status, issuerId, issuerCorporationId, isCorporationIssued,
                 existingAcceptorId, startStationId, endStationId, existingAcceptedAt, numDays);
         }
-        if (status != 0 || expired < nowFileTime) throw new ContractUserErrorException("ConContractNotAvailable");
+        if (status != 0 || expired < nowFileTime) throw new ContractUserErrorException("ConContractNotOutstanding");
         if (availability != 0 && assigneeId != characterId && assigneeId != corporationId && (allianceId == 0 || assigneeId != allianceId))
             throw new ContractUserErrorException("ConContractNotAvailable");
         if (issuerId == characterId || isCorporationIssued && acceptForCorporation && issuerCorporationId == acceptorId)
-            throw new ContractUserErrorException("ConCannotAcceptOwnContract");
+            throw new ContractUserErrorException("ConContractSameIssuerAndAcceptor");
 
         var requested = new List<(int TypeId, long Quantity)>();
         await using (var command = new NpgsqlCommand($"SELECT type_id, quantity FROM {_schema}.contract_requested_items WHERE contract_id = $1 ORDER BY type_id", connection, transaction))
@@ -339,7 +341,11 @@ public sealed partial class PersistenceContractWriteModel(
                 requestedMoves.Add((item, quantity));
                 remaining[item.TypeId] = need - quantity;
             }
-            if (remaining.Values.Any(quantity => quantity > 0)) throw new ContractUserErrorException("ConNotEnoughItems");
+            var missing = remaining.FirstOrDefault(entry => entry.Value > 0);
+            if (missing.Value > 0)
+                throw new ContractUserErrorException("ConReturnItemsMissingNonSingleton",
+                    ("example", Py.Tuple(new PyInt(4), new PyInt(missing.Key))),
+                    ("station", new PyLong(startStationId)));
             var issuerOwner = isCorporationIssued ? issuerCorporationId : issuerId;
             foreach (var (item, quantity) in requestedMoves)
             {
@@ -496,11 +502,11 @@ public sealed partial class PersistenceContractWriteModel(
             return new AcceptedContract(contractId, type, status, issuerId, issuerCorporationId, isCorporationIssued,
                 existingAcceptorId, startStationId, endStationId, existingAcceptedAt, 0);
         }
-        if (status != 0 || expired < nowFileTime) throw new ContractUserErrorException("ConContractNotAvailable");
+        if (status != 0 || expired < nowFileTime) throw new ContractUserErrorException("ConContractNotOutstanding");
         if (availability != 0 && assigneeId != characterId && assigneeId != corporationId && (allianceId == 0 || assigneeId != allianceId))
             throw new ContractUserErrorException("ConContractNotAvailable");
         if (issuerId == characterId || isCorporationIssued && acceptForCorporation && issuerCorporationId == acceptorId)
-            throw new ContractUserErrorException("ConCannotAcceptOwnContract");
+            throw new ContractUserErrorException("ConContractSameIssuerAndAcceptor");
         if (wrapItemId <= 0) throw new ContractUserErrorException("ConContractNotAvailable");
         var wrap = await items.LockAndGetAsync(connection, transaction, wrapItemId, cancellationToken);
         var escrowLocationId = checked(EscrowLocationBase + contractId);
@@ -960,11 +966,11 @@ public sealed partial class PersistenceContractWriteModel(
         var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         if (type != 2) throw new ContractUserErrorException("ConIllegalType");
         if (status == 4 && currentAcceptor == bidderId) return true;
-        if (status != 0 || expired <= nowFileTime) throw new ContractUserErrorException("ConContractNotAvailable");
+        if (status != 0 || expired <= nowFileTime) throw new ContractUserErrorException("ConContractNotOutstanding");
         if (availability != 0 && assigneeId != characterId && assigneeId != corporationId && (allianceId == 0 || assigneeId != allianceId))
             throw new ContractUserErrorException("ConContractNotAvailable");
         if (issuerId == characterId || isCorporationIssued && bidForCorporation && issuerCorporationId == bidderId)
-            throw new ContractUserErrorException("ConCannotAcceptOwnContract");
+            throw new ContractUserErrorException("ConContractSameIssuerAndAcceptor");
 
         long previousBidId = 0, previousBidderId = 0;
         decimal previousAmount = 0;

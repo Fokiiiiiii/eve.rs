@@ -1778,7 +1778,20 @@ public class SkillHandlerTests
 
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             rig.Handler.UseBoosterAsync(character, first, station, station, null));
-        Assert.Equal("OnlyOneBoosterActiveBody", refused.Error.UserErrorMessage);
+        Assert.Equal("OnlyOneBoosterActive", refused.Error.UserErrorMessage);
+        var arguments = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(refused.Error.Payload).Header);
+        var values = Assert.IsType<PyDict>(Assert.IsType<PyTuple>(arguments.Items[1]).Items[1]);
+        Assert.Collection(values.Entries,
+            value =>
+            {
+                Assert.Equal("typeName", Assert.IsType<PyStr>(value.Key).Value);
+                Assert.NotEmpty(Assert.IsType<PyStr>(value.Value).Value);
+            },
+            value =>
+            {
+                Assert.Equal("typeName2", Assert.IsType<PyStr>(value.Key).Value);
+                Assert.Equal(values.Entries[0].Value, value.Value);
+            });
         Assert.Equal(trainingStart, (await rig.Training.ViewAsync(character, 34)).State.ActiveStart);
 
         await rig.Handler.UseBoosterAsync(character, second, station, station, null);

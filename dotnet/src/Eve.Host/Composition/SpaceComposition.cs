@@ -424,9 +424,14 @@ internal sealed partial class CharacterServicesComposition
             crimewatchRuntime.Aggressed += result =>
             {
                 const string pvpTimer = "UI/Inflight/SafeLogoff/SafeLogoffCantHavePvpTimerBody";
-                foreach (var characterId in new[] { result.Request.Attacker, result.Request.Target }.Distinct())
-                    if (characterSessions.Of(characterId) is { } activeSession)
-                        spaceSessions.CancelSafeLogoff(activeSession, reasonCode: null, failedConditions: [pvpTimer]);
+                var currentTime = now();
+                if (result.Outcome.Attacker.PvpUntilMs > currentTime &&
+                    characterSessions.Of(result.Request.Attacker) is { } attacker)
+                    spaceSessions.CancelSafeLogoff(attacker, reasonCode: null, failedConditions: [pvpTimer]);
+                if (result.Outcome.Target is { } target && target.PvpUntilMs > currentTime &&
+                    result.Request.Target != result.Request.Attacker &&
+                    characterSessions.Of(result.Request.Target) is { } recipient)
+                    spaceSessions.CancelSafeLogoff(recipient, reasonCode: null, failedConditions: [pvpTimer]);
                 return Task.CompletedTask;
             };
             var weaponSafetyReadModel = new PersistenceWeaponTargetContextReadModel(

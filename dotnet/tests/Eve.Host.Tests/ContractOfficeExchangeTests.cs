@@ -2,6 +2,7 @@ using Eve.Corporations;
 using Eve.Data;
 using Eve.Host.Persistence;
 using Eve.Inventory;
+using Eve.Marshal;
 using Eve.Services.Core;
 using Eve.Wallet;
 using Npgsql;
@@ -66,7 +67,7 @@ public sealed class ContractOfficeExchangeTests
             var created = await writer.CreateContractAsync(request, default);
             var denied = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
                 writer.AcceptItemExchangeAsync(created.ContractId, 300, 200, 0, true, 1000, default).AsTask());
-            Assert.Equal("ConCannotAcceptOwnContract", denied.Message);
+            Assert.Equal("ConContractSameIssuerAndAcceptor", denied.Message);
             Assert.Equal(1L, (await items.GetAsync(cargo, default))!.OwnerId);
             await writer.AcceptItemExchangeAsync(created.ContractId, 300, 200, 0, false, 1000, default);
             var detail = (await new PersistenceContractReadModel(source, schema, schema, schema)
@@ -126,7 +127,20 @@ public sealed class ContractOfficeExchangeTests
         var contract = await writer.CreateContractAsync(request, default);
         var refused = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
             writer.AcceptItemExchangeAsync(contract.ContractId, acceptor, corporation, 0, true, 1000, default).AsTask());
-        Assert.Equal("ConNotEnoughItems", refused.Message);
+        Assert.Equal("ConReturnItemsMissingNonSingleton", refused.Message);
+        Assert.Collection(refused.Values,
+            argument =>
+            {
+                Assert.Equal("example", argument.Name);
+                var formatted = Assert.IsType<PyTuple>(argument.Value);
+                Assert.Equal(new PyInt(4), formatted.Items[0]);
+                Assert.Equal(new PyInt(requestedType), formatted.Items[1]);
+            },
+            argument =>
+            {
+                Assert.Equal("station", argument.Name);
+                Assert.Equal(rig.Station, Assert.IsType<PyLong>(argument.Value).Value);
+            });
 
         long spare, cargo;
         await using (var connection = await rig.Source.OpenConnectionAsync())

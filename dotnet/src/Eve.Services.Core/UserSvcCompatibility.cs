@@ -37,15 +37,8 @@ public sealed partial class RedeemService
         if (_multipleTraining is null)
             throw new InvalidOperationException("The multiple character training provider is missing.");
         var itemId = call.Arg(0) switch { PyInt i => i.Value, PyLong l => l.Value, _ => 0L };
-        try
-        {
-            var slots = await _multipleTraining.ActivateItemAsync(AuthenticatedUserId(call), itemId, TrainingSlotArgument(requestedTraining), call.Cancellation);
-            return new PyList([.. slots.Select(slot => (PyValue)Py.Tuple(new PyInt(slot.Slot), Py.FileTimeLong(slot.EndsAt)))]);
-        }
-        catch (InvalidOperationException error)
-        {
-            throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(error.Message)));
-        }
+        var slots = await _multipleTraining.ActivateItemAsync(AuthenticatedUserId(call), itemId, TrainingSlotArgument(requestedTraining), call.Cancellation);
+        return new PyList([.. slots.Select(slot => (PyValue)Py.Tuple(new PyInt(slot.Slot), Py.FileTimeLong(slot.EndsAt)))]);
     }
 
     /// <summary>Activates the soulbound certificates in the tokens (<c>ActivateSoulboundMultiTraining(charID, tokens, trainingID)</c>).</summary>
@@ -56,16 +49,9 @@ public sealed partial class RedeemService
         var requestedTraining = call.Args.Count > 2 ? call.Arg(2) : call.Kwarg("trainingID") ?? PyNone.Instance;
         if (_multipleTraining is null)
             throw new InvalidOperationException("The multiple character training provider is missing.");
-        try
-        {
-            var slots = await _multipleTraining.ActivateCertificatesAsync(
-                AuthenticatedUserId(call), call.Arg(1), TrainingSlotArgument(requestedTraining), call.Cancellation);
-            return new PyList([.. slots.Select(slot => (PyValue)Py.Tuple(new PyInt(slot.Slot), Py.FileTimeLong(slot.EndsAt)))]);
-        }
-        catch (InvalidOperationException error)
-        {
-            throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(error.Message)));
-        }
+        var slots = await _multipleTraining.ActivateCertificatesAsync(
+            AuthenticatedUserId(call), call.Arg(1), TrainingSlotArgument(requestedTraining), call.Cancellation);
+        return new PyList([.. slots.Select(slot => (PyValue)Py.Tuple(new PyInt(slot.Slot), Py.FileTimeLong(slot.EndsAt)))]);
     }
 
     /// <summary>

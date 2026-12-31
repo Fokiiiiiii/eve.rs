@@ -39,9 +39,7 @@ public static class DeathOutcome
     private const int SubsystemFlagMin = 125;
     private const int SubsystemFlagMax = 132;
 
-    /// <summary>
-    /// microsecond, and a hold full of tritanium is tens of millions of units).
-    /// </summary>
+    /// <summary>Stacks above this size use the reference distribution: a rounded, clamped normal draw.</summary>
     public const long PerUnitDropRollLimit = 100;
 
     /// <summary>Whether the flag is a slot of rigs or subsystems: what is fitted there never survives.</summary>

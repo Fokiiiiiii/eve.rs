@@ -96,6 +96,8 @@ public sealed class GateRules
     /// <summary>The solar system containing a stargate, from the SDE, or null for an unknown gate.</summary>
     public int? SolarSystemOf(long gateId) => _systemOfGate.TryGetValue(gateId, out var systemId) ? systemId : null;
 
+    internal int? TypeOf(long gateId) => _typeOfGate.TryGetValue(gateId, out var type) ? type : null;
+
     /// <summary>The alignment toll of a gate's type, or null when the type has none.</summary>
     public AlignmentToll? TollOf(long gateId) =>
         _typeOfGate.TryGetValue(gateId, out var type) && _tollOfType.TryGetValue(type, out var toll) ? toll : null;

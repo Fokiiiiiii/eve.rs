@@ -100,6 +100,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public bool CynoArrival;
         public long TetherDelayUntilMs;
         public long TetherStructureId;
+        public long TetherOfferVersion;
         public long TetherPolicyExpiresMs;
         public long TetherPolicyBlockedUntilMs;
         public IReadOnlyList<SimTetherCandidate> TetherAllowedCandidates = [];
@@ -130,6 +131,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public ConcurrentDictionary<(long ModuleId, int EffectId), ActiveModuleEffect> EffectCycles { get; } = new();
         public volatile IReadOnlyDictionary<long, PyTuple>? GuidanceChargeKeys;
         public object ModuleLifecycleSync { get; } = new();
+        public Task IncomingNpcCombatWork = Task.CompletedTask;
         public SemaphoreSlim DogmaRefresh { get; } = new(1, 1);
 
         /// <summary>The module repairs under way (nanite paste): what each began with. Ended by a stop, or by the pilot leaving the ship (<see cref="CancelRepairsAsync"/>).</summary>
@@ -1366,6 +1368,41 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         return targetId > 0;
     }
 
+    private void TrackIncomingNpcCombat(SimServiceNotify notify, Pilot pilot)
+    {
+        if (MarshalCodec.Decode(notify.Args.ToArray()) is not PyTuple { Items.Count: 2 } args
+            || !TryTargetId(args.Items[0], out var target) || target != pilot.ShipId
+            || !TryTargetId(args.Items[1], out var nonce))
+            return;
+
+        lock (pilot.ModuleLifecycleSync)
+        {
+            var previous = pilot.IncomingNpcCombatWork;
+            var handled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            pilot.IncomingNpcCombatWork = handled.Task;
+            Background(async () =>
+            {
+                try
+                {
+                    await previous;
+                    if (!_pilots.TryGetValue(notify.SessionId, out var current) || !ReferenceEquals(current, pilot)
+                        || pilot.ShipId != target)
+                        return;
+                    // Negative keys distinguish simulation activations from fitted module IDs.
+                    if (notify.Method == "NpcCombatEnded" && ModuleCombatActivityEnded is { } end)
+                        await end(pilot.CharacterId, -nonce, CancellationToken.None);
+                    else if (notify.Method == "NpcCombatActive" && NpcModuleAggression is { } record)
+                    {
+                        var request = new AggressionRequest(pilot.CharacterId, 0, target, pilot.SolarSystemId, 0,
+                            SecurityClass.ZeroSec, false);
+                        await record(request, -nonce, Flag.None, CancellationToken.None);
+                    }
+                }
+                finally { handled.SetResult(); }
+            });
+        }
+    }
+
     private void RecordNpcCombatTimer(SimNotify notify, Pilot pilot, PyTuple? args)
     {
         if (notify.Name != "OnDamageMessage" || (_npcShips.IsEmpty && _simDamageableEntities.IsEmpty)
@@ -1497,11 +1534,15 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 case SimServiceNotify { Service: "npc", Method: "BeltOccupied" } occupied:
                     CheckOccupiedBelt(occupied);
                     break;
+                case SimServiceNotify { Service: "crimewatch", Method: "NpcCombatActive" or "NpcCombatEnded" } npcCombat:
+                    if (_pilots.TryGetValue(npcCombat.SessionId, out var npcCombatPilot))
+                        TrackIncomingNpcCombat(npcCombat, npcCombatPilot);
+                    break;
                 case SimServiceNotify serviceNotify when _pilots.TryGetValue(serviceNotify.SessionId, out var servicePilot):
                     TrackFailedLock(serviceNotify);
                     Forward(servicePilot.Session, serviceNotify);
                     break;
-                case SimAccepted accepted when accepted.Command is not (SimCommands.ControlStructure or SimCommands.DockingReady)
+                case SimAccepted accepted when accepted.Command is not (SimCommands.ControlStructure or SimCommands.DockingReady or SimCommands.ConfirmTether or SimCommands.ReuseConcord)
                     && _pilots.TryGetValue(accepted.SessionId, out var mover):
                     var isWarp = accepted.Command is SimCommands.WarpTo or SimCommands.WarpToPoint or SimCommands.AccelerationGateTransit;
                     if (isWarp)

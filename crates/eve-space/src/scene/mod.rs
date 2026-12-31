@@ -924,6 +924,7 @@ pub(crate) enum Objective {
 pub(crate) struct Pilot {
     pub(crate) objective: Option<Objective>,
     pub(crate) host_settles_npc: bool,
+    pub(crate) concord_target: Option<i64>,
     pub(crate) drones_aggressive: bool,
     /// Last Host snapshot for this pilot's HUD. Michelle replaces it on every SetState.
     pub(crate) dbuffs: Vec<payload::DisplayBuff>,
@@ -1002,6 +1003,7 @@ impl Pilot {
             dbuffs: Vec::new(),
             objective: None,
             host_settles_npc: false,
+            concord_target: None,
             settled_at: now,
             docking: None,
             docking_approach: None,

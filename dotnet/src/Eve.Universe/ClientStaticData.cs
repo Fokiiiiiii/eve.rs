@@ -1,15 +1,18 @@
 using System.IO.Compression;
 using System.Reflection;
+using System.Text.Json;
 
 namespace Eve.Universe;
 
 /// <summary>
-/// The V24.01 client's static data that the server reads. The embedded copies (<c>Data/client-*.jsonl.gz</c>, built by
-/// tools/dev/extract-client-sde.py) hold the export's rows with only the fields the server uses, in the export's own format.
+/// The client's static data that the server reads. The reduced JSONL copies hold only the fields the server uses.
+/// The NPC Crimewatch map records its own source build. Both formats can be refreshed by tools/dev/extract-client-sde.py.
 /// <c>EVE_CLIENT_SDE_DIR</c>, when it is set and holds the file, is read instead: an override, or a refresh from a newer export.
 /// </summary>
 public static class ClientStaticData
 {
+    private const string SpaceComponentsPath = "native/spacecomponentsbytype.jsonl.gz";
+
     /// <summary>The environment variable that names the client export directory (optional: without it the embedded copies are read).</summary>
     public const string DirectoryVariable = "EVE_CLIENT_SDE_DIR";
 
@@ -19,7 +22,34 @@ public static class ClientStaticData
 
     /// <summary>The space components by type (the alignment tolls and the deploy blockers) of the directory, or of the embedded copy.</summary>
     public static Stream OpenSpaceComponents(string? directory) =>
-        Open(typeof(ClientStaticData).Assembly, directory, "native/spacecomponentsbytype.jsonl.gz", "client-spacecomponentsbytype.jsonl.gz");
+        Open(typeof(ClientStaticData).Assembly, directory, SpaceComponentsPath, "client-spacecomponentsbytype.jsonl.gz");
+
+    /// <summary>Reads types requiring a criminal (true) or suspect (false) flag for offensive effects.</summary>
+    public static async Task<IReadOnlyDictionary<int, bool>> EnforcedNpcFlagsAsync(string? directory, CancellationToken token = default)
+    {
+        if (ExportPath(directory, SpaceComponentsPath) is not { } path)
+        {
+            using var embedded = Open(typeof(ClientStaticData).Assembly, null, SpaceComponentsPath, "client-npc-crimewatch.json");
+            using var document = await JsonDocument.ParseAsync(embedded, cancellationToken: token);
+            return document.RootElement.GetProperty("flags").Deserialize<Dictionary<int, bool>>()
+                ?? throw new JsonException("Missing NPC Crimewatch flags");
+        }
+
+        var flags = new Dictionary<int, bool>();
+        await using var file = File.OpenRead(path);
+        await foreach (var row in ClientGateRules.RowsAsync(file, token))
+        {
+            if (!row.TryGetProperty("_key", out var key) || key.ValueKind != JsonValueKind.Number
+                || !row.TryGetProperty("enforceCriminalFlag", out var component)
+                || component.ValueKind != JsonValueKind.Object)
+                continue;
+            if (component.TryGetProperty("enforceCriminalFlag", out var criminal) && criminal.ValueKind == JsonValueKind.True)
+                flags[key.GetInt32()] = true;
+            else if (component.TryGetProperty("enforceSuspectFlag", out var suspect) && suspect.ValueKind == JsonValueKind.True)
+                flags[key.GetInt32()] = false;
+        }
+        return flags;
+    }
 
     /// <summary>The wormhole class of each system of the directory, or of the embedded copy.</summary>
     public static Stream OpenSystems(string? directory) =>

@@ -102,7 +102,7 @@ public static class ClientGateRules
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetDouble() : 0d;
 
     /// <summary>The rows of a gzipped JSONL export, one at a time (each row is valid until the next one is read).</summary>
-    private static async IAsyncEnumerable<JsonElement> RowsAsync(Stream gzipped, [EnumeratorCancellation] CancellationToken cancellationToken)
+    internal static async IAsyncEnumerable<JsonElement> RowsAsync(Stream gzipped, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         using var reader = new StreamReader(new GZipStream(gzipped, CompressionMode.Decompress), leaveOpen: false);
         while (await reader.ReadLineAsync(cancellationToken) is { } line)

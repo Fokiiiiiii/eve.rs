@@ -43,6 +43,38 @@ fn near_the_player(scene: &mut Scene) -> NpcPlace {
     NpcPlace::at_rest(Vec3::new(position.x + 5_000.0, position.y, position.z))
 }
 
+#[test]
+fn idle_concord_retargets_nearby_and_departs_only_when_a_distant_response_is_due() {
+    for (distance, expected) in [(149_000.0, 1), (151_000.0, 2)] {
+        let mut scene = with_a_player();
+        let target = spec().ship_id;
+        let position = scene.ship(PLAYER, NOON).unwrap().position;
+        let target_pose = NpcPlace::at_rest(Vec3::new(position.x + distance, position.y, position.z));
+        let previous = target + 1;
+        let (responder, _) = scene
+            .spawn_npc_with_brain(
+                frigate(),
+                NpcIdentity::default(),
+                target_pose,
+                NpcBehavior::Concord(previous),
+                None,
+                NOON,
+            )
+            .unwrap();
+        if expected == 2 {
+            assert_eq!(scene.reuse_concord(target, false, NOON).0, 0);
+            assert!(scene.pilots.contains_key(&responder));
+        }
+        assert_eq!(scene.reuse_concord(target, expected == 2, NOON).0, expected);
+        if expected == 1 {
+            assert_eq!(scene.pilots[&responder].concord_target, Some(target));
+            assert_eq!(scene.reuse_concord(target, true, NOON).0, 3);
+        } else {
+            assert!(!scene.pilots.contains_key(&responder));
+        }
+    }
+}
+
 fn action_names(out: &Out) -> Vec<String> {
     let Out::Notify { args, .. } = out else { return Vec::new() };
     let Some(Value::List(actions)) = args.first() else { return Vec::new() };

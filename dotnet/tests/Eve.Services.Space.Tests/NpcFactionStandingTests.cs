@@ -16,7 +16,7 @@ public sealed class NpcFactionStandingTests
     private const int Faction = 500_010, System = 30_000_142;
 
     [PgFact]
-    public async Task A_kill_moves_the_standing_once_per_window_and_the_standing_survives_a_restart()
+    public async Task A_kill_moves_the_standing_once_per_window_and_restart_resets_the_window_only()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
@@ -69,6 +69,11 @@ public sealed class NpcFactionStandingTests
             var restarted = new NpcFactionStanding(new RelationStore(source, restartedScheduler, restartedEvents, schemas[2]), () => now);
             Assert.Equal(after.NewValue, await relations.ValueAsync(RelationKinds.Standing.Name, Faction, Pilot, 0));
             Assert.Null(await restarted.ApplyAsync(0, Faction, System));
+            Assert.Null(await standing.ApplyAsync(Pilot, Faction, System));
+            var afterRestart = await restarted.ApplyAsync(Pilot, Faction, System);
+            Assert.NotNull(afterRestart);
+            Assert.Equal(after.NewValue, afterRestart.OldValue);
+            Assert.True(afterRestart.NewValue < after.NewValue);
         }
         finally
         {

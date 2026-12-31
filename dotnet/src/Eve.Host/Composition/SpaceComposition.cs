@@ -312,6 +312,7 @@ internal sealed partial class CharacterServicesComposition
             // the stargate lists and tolls: the embedded client data, or the export named by EVE_CLIENT_SDE_DIR where it holds the file
             var clientDirectory = Env(Eve.Universe.ClientStaticData.DirectoryVariable, "");
             spaceSessions.GateRules = await Eve.Services.Space.Gates.GateRules.LoadAsync(sde, clientDirectory);
+            spaceSessions.EnforcedNpcFlags = await Eve.Universe.ClientStaticData.EnforcedNpcFlagsAsync(clientDirectory);
 
             var beaconEffects = await Eve.Universe.WormholeEffects.LoadAsync(sde);
             await dogma.EnsureTypesAsync(beaconEffects.Values.Select(beacon => beacon.TypeId));
@@ -375,6 +376,7 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.SafetyLevelOf = (character, token) => crimewatchStore.SafetyOfAsync(character, token);   // the ship safety the pilot has set
             spaceSessions.Aggression = async (request, token) => await crimewatchRuntime.RecordAggressionAsync(request, token);   // timers and flag changes for an attack
             spaceSessions.ModuleAggression = async (request, moduleId, token) => await crimewatchRuntime.RecordModuleAggressionAsync(request, moduleId, token);
+            spaceSessions.NpcModuleAggression = crimewatchRuntime.RecordNpcModuleAggressionAsync;
             spaceSessions.ModuleCombatActivityEnded = crimewatchRuntime.EndModuleCombatActivityAsync;
             spaceSessions.ModuleCombatActivityUpdated = crimewatchRuntime.RefreshModuleCombatActivityAsync;
             spaceSessions.PilotCombatActivitiesEnded = crimewatchRuntime.EndModuleCombatActivitiesOfAsync;
@@ -1010,6 +1012,9 @@ internal sealed partial class CharacterServicesComposition
         Eve.Services.Crimewatch.CrimewatchRuntime crimewatchRuntime,
         Eve.Services.Space.SpaceSessions? spaceSessions)
     {
+        if (spaceSessions is not null)
+            crimewatchRuntime.ReuseNearbyConcord = request => spaceSessions.TryReuseNearbyConcordAsync(
+                request.AttackerCharacterId, request.SolarSystemId, request.AttackerShipId);
         crimewatchRuntime.ConcordResponseDue += async request =>
             spaceSessions is not null && await spaceSessions.RespondToCriminalAsync(
                 request.AttackerCharacterId, request.SolarSystemId, request.AttackerShipId).ConfigureAwait(false);

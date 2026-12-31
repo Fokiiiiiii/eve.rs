@@ -21,13 +21,26 @@ public readonly record struct WeaponTargetContext(
 
 /// <summary>
 /// The targeted ship-weapon safety gate ported from EVE.js <c>evaluateOffensiveAggression</c>.
-/// Safety blocks only an unlawful player-on-player attack; legal flags, war, limited engagements,
-/// and attacks involving NPCs do not trigger this gate.
+/// Player attacks use the pilot's legal relationships. NPC authority targets use their owner and group.
 /// </summary>
 public static class WeaponSafety
 {
     /// <summary>The error of the activation the safety stops (the reference's <c>errorMsg</c>; the client is shown it in <c>Failed to activate …</c>).</summary>
     public const string Refusal = "SafetyActivated";
+
+    // crimewatchSvc._GetMinimumSafetyLevelForNpc and crimewatch.const.illegalTargetNpcOwnedGroups.
+    internal static Flag NpcOffense(SecurityClass security, long ownerId, int groupId, bool? enforcedCriminal)
+    {
+        if (!Security.IsLowSecOrHigher(security))
+            return Flag.None;
+        if (ownerId == 1_000_125)
+            return Flag.Criminal;
+        if (ownerId is <= 0 or >= 90_000_000)
+            return Flag.None;
+        if (groupId is 10 or 15)
+            return Security.IsHighSecOrHigher(security) ? Flag.Criminal : Flag.Suspect;
+        return enforcedCriminal switch { true => Flag.Criminal, false => Flag.Suspect, null => Flag.None };
+    }
 
     /// <summary>Converts the resolved space-side facts to the facts shared by policy and Crimewatch.</summary>
     public static PolicyFacts PolicyFactsOf(WeaponTargetContext target) => new(

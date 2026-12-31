@@ -1230,12 +1230,41 @@ public sealed partial class SpaceSessions
             : new NpcSpawnReport(null, [], selection.Name, composition, plan.Profiles.Count, unarmed);
     }
 
-    /// <summary>Spawns the authored response pool around an active high-sec criminal; its response timer guarantees the criminal ship is lost.</summary>
-    public async Task<bool> RespondToCriminalAsync(
-        long attackerCharacterId,
-        long solarSystemId,
-        long attackerShipId,
-        CancellationToken cancellationToken = default)
+    public async Task<bool> TryReuseNearbyConcordAsync(
+        long characterId, long systemId, long shipId, CancellationToken token = default)
+    {
+        if (shipId <= 0 || Npcs?.Authority.Profile("concord_police_battleship") is not { } credit)
+            return false;
+        var result = await ReuseConcordAsync(systemId, shipId, relocate: false, token);
+        if (result == 3)
+            return true;
+        if (result != 1)
+            return false;
+        ScheduleConcordPunishment(characterId, systemId,
+            () => FinishConcordPunishmentAsync(characterId, systemId, ConcordCredit(credit)));
+        return true;
+    }
+
+    private async Task<long> ReuseConcordAsync(long systemId, long shipId, bool relocate, CancellationToken token)
+    {
+        var reply = await _sim.CommandAsync(NextSpawnRequest(), SimCommands.ReuseConcord,
+            [systemId, shipId, relocate ? 1 : 0], token);
+        return reply.Accepted ? reply.At : 0;
+    }
+
+    private static SimCredit ConcordCredit(NpcProfile profile) =>
+        new(0, profile.CorporationId, profile.AllianceId, profile.FactionId);
+
+    private void ScheduleConcordPunishment(long characterId, long systemId, Func<Task> punish) =>
+        _timers.Set($"space:concord:punishment:{characterId}:{systemId}", TimeSpan.FromSeconds(15), punish);
+
+    /// <summary>Assigns a CONCORD squad to an active high-security criminal.</summary>
+    public Task<bool> RespondToCriminalAsync(
+        long attackerCharacterId, long solarSystemId, long attackerShipId, CancellationToken cancellationToken = default) =>
+        RespondToCriminalAsync(attackerCharacterId, solarSystemId, attackerShipId, allowRelocation: true, cancellationToken);
+
+    private async Task<bool> RespondToCriminalAsync(
+        long attackerCharacterId, long solarSystemId, long attackerShipId, bool allowRelocation, CancellationToken cancellationToken)
     {
         var pilot = _pilots.Values.FirstOrDefault(candidate =>
             candidate.CharacterId == attackerCharacterId
@@ -1266,6 +1295,30 @@ public sealed partial class SpaceSessions
             return false;
         }
 
+        var shipId = pilot?.ShipId ?? attackerShipId;
+        if (selector.Authority.Profile("concord_police_battleship") is { } reuseCredit)
+        {
+            var reused = await ReuseConcordAsync(solarSystemId, shipId, allowRelocation, cancellationToken);
+            if (reused == 3)
+                return true;
+            if (reused == 1)
+            {
+                ScheduleConcordPunishment(attackerCharacterId, solarSystemId,
+                    () => FinishConcordPunishmentAsync(attackerCharacterId, solarSystemId, ConcordCredit(reuseCredit)));
+                return true;
+            }
+            if (reused == 2)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(6), cancellationToken);
+                var state = CrimewatchStateOf is { } readState
+                    ? await readState(attackerCharacterId, cancellationToken) : null;
+                if (state is not null && (!state.IsCriminal(_nowUnixMs()) || state.SolarSystemId != solarSystemId))
+                    return false;
+                return await RespondToCriminalAsync(attackerCharacterId, solarSystemId, shipId,
+                    allowRelocation: false, cancellationToken);
+            }
+        }
+
         var profileGroups = new List<IReadOnlyList<NpcProfile>>(2);
         foreach (var (profileId, count) in new[]
         {
@@ -1289,7 +1342,6 @@ public sealed partial class SpaceSessions
             profileGroups.Add(plan.Profiles);
         }
 
-        var shipId = pilot?.ShipId ?? attackerShipId;
         IReadOnlyList<double>? targetPosition;
         if (pilot is not null)
         {
@@ -1326,14 +1378,8 @@ public sealed partial class SpaceSessions
         }
 
         var creditProfile = profileGroups[1][0];
-        _timers.Set(
-            $"space:concord:punishment:{attackerCharacterId}:{solarSystemId}",
-            TimeSpan.FromSeconds(15),
-            () => FinishConcordResponseAsync(
-                attackerCharacterId,
-                solarSystemId,
-                profileGroups[1],
-                new SimCredit(0, creditProfile.CorporationId, creditProfile.AllianceId, creditProfile.FactionId)));
+        ScheduleConcordPunishment(attackerCharacterId, solarSystemId,
+            () => FinishConcordResponseAsync(attackerCharacterId, solarSystemId, profileGroups[1], ConcordCredit(creditProfile)));
         return true;
     }
 

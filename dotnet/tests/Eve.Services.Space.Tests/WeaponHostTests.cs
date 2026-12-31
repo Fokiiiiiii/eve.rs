@@ -378,6 +378,44 @@ public class WeaponHostTests
         Assert.IsType<SimActivate>(rig.Sim.Heard.Last());
     }
 
+    [PgTheory]
+    [InlineData(587, 1_000_125, Eve.Crimewatch.SafetyLevel.None, Eve.Crimewatch.Flag.Criminal)]
+    [InlineData(46046, 1_000_026, Eve.Crimewatch.SafetyLevel.Partial, Eve.Crimewatch.Flag.Suspect)]
+    public async Task An_npc_offense_requires_safety_permission_and_an_accepted_activation(
+        int typeId, long ownerId, int allowedSafety, Eve.Crimewatch.Flag expectedOffense)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync();
+        var session = await InSpaceAsync(rig, pilot, 1);
+        var gun = await GunOfAsync(rig, pilot);
+        var system = checked((int)session.GetInt("solarsystemid")!.Value);
+        const long target = 980_050_000_105;
+        rig.Space.EnforcedNpcFlags = await Eve.Universe.ClientStaticData.EnforcedNpcFlagsAsync(null);
+        rig.Sim.Say(new SimDamageableEntityUpserted(system, target, typeId, ownerId, ownerId, 0, 0));
+        var safety = allowedSafety + 1;
+        rig.Space.SafetyLevelOf = (_, _) => Task.FromResult(safety);
+        var recorded = new List<(long Item, long Module, Eve.Crimewatch.Flag Offense)>();
+        rig.Space.NpcModuleAggression = (request, module, offense, _) =>
+        {
+            recorded.Add((request.TargetShipId, module, offense));
+            return Task.CompletedTask;
+        };
+
+        Task<ModuleResult?> Attack() => rig.Space.ActivateAsync(session, gun, "targetAttack", target, 1000, CancellationToken.None);
+
+        Assert.Equal("SafetyActivated", (await Attack())?.Reason);
+        Assert.Empty(rig.Sim.Heard.OfType<SimActivate>());
+        Assert.Empty(recorded);
+        safety = allowedSafety;
+        rig.Sim.ActivateAnswer = new CommandReply(false, 0, "TARGET_NOT_LOCKED");
+        Assert.False((await Attack())!.Ok);
+        Assert.Empty(recorded);
+
+        rig.Sim.ActivateAnswer = new CommandReply(true, 0, null);
+        Assert.Equal(ModuleResult.Done, await Attack());
+        Assert.Equal((target, gun, expectedOffense), Assert.Single(recorded));
+    }
+
     [PgFact]
     public async Task A_gun_the_simulation_accepts_at_the_ship_of_another_pilot_is_told_to_crimewatch_once_and_a_refused_one_or_one_at_a_ship_nobody_flies_is_not()
     {

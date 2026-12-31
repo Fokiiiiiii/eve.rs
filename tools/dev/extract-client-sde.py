@@ -9,12 +9,13 @@ call export_node_graphs(directory), or use --node-graphs <directory> there.
 The graph file is never embedded. The directory must be outside the checkout.
 
 Reads native/solarsystemcontent, native/spacecomponentsbytype, native/systems and native/missions (gzipped JSONL) and
-metadata/summary.json (clientBuild). Writes four gzipped JSONL files. Each has a first line {"_header": {...}} that records
-the build, the source file and this generator; then one row per line, sorted by key. A row keeps only the fields listed in
+metadata/summary.json (clientBuild). Writes an NPC flag map with its source build and four gzipped JSONL files. Each
+JSONL file has a first-line header with the build, source file and generator, then one row per line, sorted by key. A row keeps only the fields listed in
 its header, in the export's own shape, so the server's loaders read the embedded copy and the export the same way:
 
   dotnet/src/Eve.Universe/Data/client-solarsystemcontent.jsonl.gz     disallowCyno, disallowScanning, stargates (allowedShipsTypeListID)
   dotnet/src/Eve.Universe/Data/client-spacecomponentsbytype.jsonl.gz  alignmentBasedToll, deployBlocker (the two block ranges)
+  dotnet/src/Eve.Universe/Data/client-npc-crimewatch.json            enforceCriminalFlag and enforceSuspectFlag by type ID
   dotnet/src/Eve.Universe/Data/client-systems.jsonl.gz                solarSystemID, wormholeClassID
   dotnet/src/Eve.Services.Core/Data/client-missions.jsonl.gz          contentTemplate, messages (localization IDs only)
 
@@ -56,6 +57,7 @@ def solarsystemcontent(path):
 
 def spacecomponentsbytype(path):
     out = []
+    npc_flags = {}
     for row in rows(path):
         kept = {"_key": row["_key"]}
         toll = row.get("alignmentBasedToll")
@@ -65,9 +67,15 @@ def spacecomponentsbytype(path):
         if isinstance(blocker, dict):
             kept["deployBlocker"] = {name: {"range": blocker[name]["range"]} for name in BLOCK_FIELDS
                                      if isinstance(blocker.get(name), dict) and "range" in blocker[name]}
+        enforcement = row.get("enforceCriminalFlag")
+        if isinstance(enforcement, dict):
+            if enforcement.get("enforceCriminalFlag") is True:
+                npc_flags[row["_key"]] = True
+            elif enforcement.get("enforceSuspectFlag") is True:
+                npc_flags[row["_key"]] = False
         if len(kept) > 1:
             out.append(kept)
-    return sorted(out, key=lambda r: r["_key"])
+    return sorted(out, key=lambda r: r["_key"]), dict(sorted(npc_flags.items()))
 
 def systems(path):
     out = []
@@ -165,10 +173,13 @@ def main():
           "Per-system flags disallowCyno and disallowScanning (only the systems that set one), and the allowed-ship type list of each stargate that has one.",
           ["_key", "disallowCyno", "disallowScanning", "stargates[].allowedShipsTypeListID"], solar)
 
-    components = spacecomponentsbytype(os.path.join(native, "spacecomponentsbytype.jsonl.gz"))
+    components, npc_flags = spacecomponentsbytype(os.path.join(native, "spacecomponentsbytype.jsonl.gz"))
     write(os.path.join(universe, "client-spacecomponentsbytype.jsonl.gz"), build, "native/spacecomponentsbytype.jsonl.gz",
           "Stargate type alignment tolls (alignmentBasedToll) and deploy blockers (the range of blockAnchorWarpBubbles and blockStructures), by type ID.",
           ["_key", "alignmentBasedToll.*", "deployBlocker.blockAnchorWarpBubbles.range", "deployBlocker.blockStructures.range"], components)
+    with open(os.path.join(universe, "client-npc-crimewatch.json"), "w", encoding="utf-8", newline="\n") as handle:
+        json.dump({"build": build, "source": "res:/staticdata/spaceComponentsByType.fsdbinary", "flags": npc_flags}, handle, indent=2)
+        handle.write("\n")
 
     system_classes = systems(os.path.join(native, "systems.jsonl.gz"))
     write(os.path.join(universe, "client-systems.jsonl.gz"), build, "native/systems.jsonl.gz",

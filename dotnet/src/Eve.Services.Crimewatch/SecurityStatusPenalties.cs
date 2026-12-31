@@ -58,7 +58,8 @@ public sealed class SecurityStatusPenalties(
             var now = nowUnixMs();
             if (result.Action != PolicyAction.Attack ||
                 result.Outcome.Reason is not (AggressionReason.Criminal or AggressionReason.Suspect) ||
-                request.Attacker <= 0 || request.Target <= 0 || request.Attacker == request.Target)
+                request.Attacker <= 0 || (request.Target <= 0 && request.AuthorityOwnerId <= 0)
+                || request.Attacker == request.Target)
             {
                 return;
             }
@@ -76,7 +77,8 @@ public sealed class SecurityStatusPenalties(
                 async (connection, transaction, cancellationToken) =>
                 {
                     previous = SecurityPenalty.Clamp(await statusOf(request.Attacker, cancellationToken));
-                    var theirs = SecurityPenalty.Clamp(await statusOf(request.Target, cancellationToken));
+                    var theirs = request.AuthorityOwnerId > 0
+                        ? 0 : SecurityPenalty.Clamp(await statusOf(request.Target, cancellationToken));
                     next = SecurityPenalty.Next(previous, theirs, request.Security, request.TargetIsCapsule);
                     if (next == previous)
                         return;
@@ -84,14 +86,15 @@ public sealed class SecurityStatusPenalties(
                     var modification = (request.TargetIsCapsule ? SecurityPenalty.CapsuleModifier : SecurityPenalty.ShipModifier)
                         * SecurityPenalty.PseudoSecurity(request.Security)
                         * (1 + (theirs - previous) / 100);
-                    var typeId = await targetTypeIdOf(request, cancellationToken);
+                    var typeId = request.AuthorityOwnerId > 0 ? request.AuthorityTypeId
+                        : await targetTypeIdOf(request, cancellationToken);
                     await setStatus(new SecurityStatusPenaltyChange(
                         request.Attacker,
                         previous,
                         next,
                         Reason,
                         SecurityStatusEventTypeIds.IllegalAggression,
-                        request.Target,
+                        request.AuthorityOwnerId > 0 ? request.AuthorityOwnerId : request.Target,
                         typeId,
                         request.SolarSystemId,
                         modification,

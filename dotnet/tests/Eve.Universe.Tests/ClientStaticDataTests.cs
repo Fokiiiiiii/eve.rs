@@ -39,6 +39,16 @@ public sealed class ClientStaticDataTests
         Assert.Equal(expectedRows, rows);
     }
 
+    [Fact]
+    public async Task The_embedded_client_data_enforces_suspect_flags_for_the_recorded_npc_types()
+    {
+        var flags = await ClientStaticData.EnforcedNpcFlagsAsync(null);
+
+        Assert.Equal(new[] { 46046, 46047, 46048, 46049, 48134, 77019, 77126, 77183, 77184, 77185,
+            77287, 77290, 77292, 87232, 87243, 87244, 87245 }, flags.Keys.Order());
+        Assert.All(flags.Values, criminal => Assert.False(criminal));
+    }
+
     [ClientSdeFact]
     public async Task The_export_and_the_embedded_copies_give_the_same_answers()
     {

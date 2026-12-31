@@ -6486,7 +6486,13 @@ fn tether_changes(out: &[Out]) -> Vec<(SessionId, i64, i64, bool)> {
 }
 
 fn grant_tether(scene: &mut Scene, now: i64) -> Vec<Out> {
-    scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(1_000.0), now)
+    let mut out = scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(1_000.0), now);
+    if tether_changes(&out).iter().any(|change| change.2 == STRUCTURE) {
+        let (confirmed, repairs) = scene.confirm_tether(SESSION, spec().ship_id, STRUCTURE, now);
+        assert!(confirmed > 0);
+        out.extend(repairs);
+    }
+    out
 }
 
 fn tether_other(scene: &mut Scene, offset: f64) -> (SessionId, i64) {
@@ -6560,6 +6566,7 @@ fn tether_requires_host_permission_uses_surface_range_and_replaces_the_whole_lis
     assert!(scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(499.998), NOON).is_empty());
     let engaged = scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(499.999), NOON);
     assert_eq!(tether_changes(&engaged), [(SESSION, 0, STRUCTURE, false)]);
+    assert_eq!(scene.confirm_tether(SESSION, spec().ship_id, STRUCTURE, NOON).0, 1);
     assert!(scene.is_tethered(spec().ship_id, NOON));
     assert!(scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(500.0), NOON).is_empty());
 
@@ -6611,6 +6618,7 @@ fn tether_block_deadline_and_lease_expiry_fail_closed_at_the_boundary() {
     assert!(scene.set_tether_policy(SESSION, 1_000, 2_000, tether_candidates(1_000.0), NOON).is_empty());
     assert!(scene.tick_tethers(NOON + SECOND - 1).is_empty());
     assert_eq!(tether_changes(&scene.tick_tethers(NOON + SECOND)), [(SESSION, 0, STRUCTURE, false)]);
+    assert_eq!(scene.confirm_tether(SESSION, spec().ship_id, STRUCTURE, NOON + SECOND).0, 1);
     assert!(scene.is_tethered(spec().ship_id, NOON + 2 * SECOND - 1));
     assert!(!scene.is_tethered(spec().ship_id, NOON + 2 * SECOND));
     assert_eq!(tether_changes(&scene.tick_tethers(NOON + 2 * SECOND)), [(SESSION, STRUCTURE, 0, false)]);
@@ -6666,6 +6674,7 @@ fn tether_can_engage_at_warp_dropout_before_the_ship_finishes_coasting() {
     let changes = tether_changes(&events[exit + 1..]);
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].2, STRUCTURE);
+    assert_eq!(scene.confirm_tether(SESSION, spec().ship_id, STRUCTURE, now).0, 1);
     assert!(scene.is_tethered_session(SESSION, now));
 }
 
@@ -6718,8 +6727,20 @@ fn tether_repairs_ship_capacitor_and_fitted_heat_damage_only_on_engage() {
     profile.modules[0].damage_hp = 10.0;
     profile.initial_rack_heat = [20.0; 3];
     scene.set_heat_profile(SESSION, profile.clone(), NOON).unwrap();
-    let engaged = grant_tether(&mut scene, NOON);
-    assert_eq!(tether_changes(&engaged), [(SESSION, 0, STRUCTURE, true)]);
+    let offered = scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(1_000.0), NOON);
+    assert_eq!(tether_changes(&offered), [(SESSION, 0, STRUCTURE, false)]);
+    assert!(!scene.is_tethered(spec().ship_id, NOON));
+    assert_ne!(Scene::condition_of(&scene.pilots[&SESSION], NOON), Condition::FULL);
+
+    let refused = scene.set_tether_policy(SESSION, 5_000, 60_000, tether_candidates(1_000.0), NOON);
+    assert_eq!(tether_changes(&refused), [(SESSION, STRUCTURE, 0, false)]);
+    assert_eq!(scene.confirm_tether(SESSION, spec().ship_id, STRUCTURE, NOON).0, 0);
+    assert!(!scene.is_tethered(spec().ship_id, NOON));
+    assert_ne!(Scene::condition_of(&scene.pilots[&SESSION], NOON), Condition::FULL);
+
+    scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(1_000.0), NOON);
+    let (confirmed, engaged) = scene.confirm_tether(SESSION, spec().ship_id, STRUCTURE, NOON);
+    assert_eq!(confirmed, 2);
     assert!(
         engaged
             .iter()
@@ -6742,7 +6763,8 @@ fn tether_repairs_ship_capacitor_and_fitted_heat_damage_only_on_engage() {
     assert_eq!(scene.pilots[&SESSION].heat.modules[&module_id].profile.damage_hp, 5.0);
     scene.set_tether_policy(SESSION, 1, 60_000, tether_candidates(1_000.0), NOON);
     let repaired = scene.tick_tethers(NOON + SECOND / 1_000);
-    assert_eq!(tether_changes(&repaired), [(SESSION, 0, STRUCTURE, true)]);
+    assert_eq!(tether_changes(&repaired), [(SESSION, 0, STRUCTURE, false)]);
+    assert_eq!(scene.confirm_tether(SESSION, spec().ship_id, STRUCTURE, NOON + SECOND / 1_000).0, 2);
     assert_eq!(scene.pilots[&SESSION].heat.modules[&module_id].profile.damage_hp, 0.0);
 }
 
@@ -6813,6 +6835,7 @@ fn tether_cloak_and_lance_debuff_block_until_the_local_state_allows_it() {
     assert_eq!(tether_changes(&scene.tick_tethers(NOON)), [(SESSION, STRUCTURE, 0, false)]);
     assert_eq!(tether_changes(&scene.tick_tethers(NOON + SECOND)), [(SESSION, 0, STRUCTURE, false)]);
     scene.pilots.get_mut(&SESSION).unwrap().cloak = crate::visibility::CloakState::Decloaking;
+    assert_eq!(scene.confirm_tether(SESSION, spec().ship_id, STRUCTURE, NOON + SECOND).0, 1);
     assert!(scene.is_tethered(spec().ship_id, NOON + SECOND));
 }
 

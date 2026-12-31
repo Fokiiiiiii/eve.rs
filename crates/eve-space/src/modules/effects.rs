@@ -1145,6 +1145,7 @@ impl Scene {
             }
         }
         // the host is told every end once, so the ship it sends no longer has the module running (FP-C1)
+        out.extend(self.npc_combat_activity(session, &run.effect, run.activation_nonce, false));
         out.push(Out::ModuleEnded { session, module_id: run.effect.module_id, reason: ending.wire_reason() });
         out
     }

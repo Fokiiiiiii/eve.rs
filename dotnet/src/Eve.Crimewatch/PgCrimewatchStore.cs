@@ -3,7 +3,8 @@ using Npgsql;
 
 namespace Eve.Crimewatch;
 
-public readonly record struct ModuleCombatTimerRefresh(long CharacterId, long SolarSystemId, bool Attacking, Flag OffenseFlag);
+public readonly record struct ModuleCombatTimerRefresh(
+    long CharacterId, long SolarSystemId, bool Attacking, Flag OffenseFlag, bool Pvp = true, bool Npc = false);
 
 /// <summary>What crimewatch keeps in PostgreSQL: the ship safety level of each character, and the combat timers and flags that must outlast a session.</summary>
 /// <summary>Security-status event ids from the pinned eve-logic appLogConst.py.</summary>
@@ -487,16 +488,18 @@ public sealed class PgCrimewatchStore
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await Sql.ExecuteAsync(connection, null, Q("""
             INSERT INTO {schema}.combat_state AS current_state
-                (character_id, solar_system_id, weapons_until_ms, pvp_until_ms, flag, flag_until_ms, updated_ms)
-            SELECT character_id, solar_system_id, CASE WHEN attacking THEN $6 ELSE 0 END, $7,
+                (character_id, solar_system_id, weapons_until_ms, pvp_until_ms, npc_until_ms, flag, flag_until_ms, updated_ms)
+            SELECT character_id, solar_system_id, CASE WHEN attacking THEN $6 ELSE 0 END,
+                CASE WHEN pvp THEN $7 ELSE 0 END, CASE WHEN npc THEN $12 ELSE 0 END,
                 offense_flag, CASE WHEN offense_flag <> 0 THEN $8 ELSE 0 END, $5
-            FROM unnest($1::bigint[], $2::bigint[], $3::boolean[], $4::smallint[])
-                AS participant(character_id, solar_system_id, attacking, offense_flag)
+            FROM unnest($1::bigint[], $2::bigint[], $3::boolean[], $4::smallint[], $10::boolean[], $11::boolean[])
+                AS participant(character_id, solar_system_id, attacking, offense_flag, pvp, npc)
             ORDER BY character_id
             ON CONFLICT (character_id) DO UPDATE SET
                 solar_system_id = EXCLUDED.solar_system_id,
                 weapons_until_ms = GREATEST(current_state.weapons_until_ms, EXCLUDED.weapons_until_ms),
                 pvp_until_ms = GREATEST(current_state.pvp_until_ms, EXCLUDED.pvp_until_ms),
+                npc_until_ms = GREATEST(current_state.npc_until_ms, EXCLUDED.npc_until_ms),
                 flag = CASE
                     WHEN EXCLUDED.flag = 0 THEN current_state.flag
                     WHEN current_state.flag = $9 AND current_state.flag_until_ms > $5 THEN current_state.flag
@@ -506,7 +509,9 @@ public sealed class PgCrimewatchStore
             """), cancellationToken, rows.Select(row => row.CharacterId).ToArray(), rows.Select(row => row.SolarSystemId).ToArray(),
             rows.Select(row => row.Attacking).ToArray(), rows.Select(row => (short)row.OffenseFlag).ToArray(),
             nowMs, nowMs + CombatState.WeaponsDurationMs, nowMs + CombatState.PvpDurationMs,
-            nowMs + CombatState.FlagDurationMs, (short)Flag.Criminal);
+            nowMs + CombatState.FlagDurationMs, (short)Flag.Criminal,
+            rows.Select(row => row.Pvp).ToArray(), rows.Select(row => row.Npc).ToArray(),
+            nowMs + CombatState.NpcDurationMs);
     }
 
     /// <summary>Updates timers and their system in the transaction that moves a ship.</summary>

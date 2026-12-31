@@ -7,6 +7,7 @@ use crate::modules::{Action, DISALLOW_TETHERING, Effect, WARP_SCRAMBLE_STATUS};
 pub(super) struct TetherState {
     policy: Option<Policy>,
     structure_id: i64,
+    confirmed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +192,7 @@ impl Scene {
         let Some(policy) = pilot.tether.policy.as_ref() else { return false };
         let structure_id = pilot.tether.structure_id;
         structure_id != 0
+            && pilot.tether.confirmed
             && now < policy.expires_at
             && now >= policy.blocked_until
             && self.local_tether_eligible(session, now)
@@ -250,18 +252,47 @@ impl Scene {
         self.change_tether(session, next, now)
     }
 
-    fn change_tether(&mut self, session: SessionId, structure_id: i64, now: i64) -> Vec<Out> {
+    fn change_tether(&mut self, session: SessionId, structure_id: i64, _now: i64) -> Vec<Out> {
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         let previous_structure_id = pilot.tether.structure_id;
         if previous_structure_id == structure_id {
             return Vec::new();
         }
         pilot.tether.structure_id = structure_id;
-        // CCP checks repairs only on engage; renewing permission must not refill a spent capacitor.
-        let (mut out, repairing) =
-            if structure_id == 0 { (Vec::new(), false) } else { self.repair_on_tether_engage(session, now) };
-        out.push(Out::TetherChanged { session, previous_structure_id, structure_id, repairing });
-        out
+        pilot.tether.confirmed = false;
+        vec![Out::TetherChanged { session, previous_structure_id, structure_id, repairing: false }]
+    }
+
+    /// A leased candidate can offer tether. The Host checks the current weapon timer before confirming.
+    pub(crate) fn confirm_tether(
+        &mut self,
+        session: SessionId,
+        ship_id: i64,
+        structure_id: i64,
+        now: i64,
+    ) -> (i64, Vec<Out>) {
+        if structure_id <= 0
+            || !self.pilots.get(&session).is_some_and(|pilot| {
+                pilot.ship.spec.ship_id == ship_id && pilot.tether.structure_id == structure_id
+            })
+        {
+            return (0, Vec::new());
+        }
+
+        let (targeted, companions) = self.tether_blockers();
+        let mut out = self.refresh_tether(session, now, &targeted, &companions);
+        let pilot = self.pilots.get_mut(&session).expect("tether belongs to a pilot");
+        if pilot.tether.structure_id != structure_id {
+            return (0, out);
+        }
+        if pilot.tether.confirmed {
+            return (1, out);
+        }
+
+        pilot.tether.confirmed = true;
+        let (repairs, repairing) = self.repair_on_tether_engage(session, now);
+        out.extend(repairs);
+        (if repairing { 2 } else { 1 }, out)
     }
 
     pub(crate) fn break_tether(&mut self, session: SessionId, now: i64) -> Vec<Out> {

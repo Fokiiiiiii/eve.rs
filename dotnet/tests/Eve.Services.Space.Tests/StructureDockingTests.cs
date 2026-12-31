@@ -115,10 +115,13 @@ public sealed class StructureDockingTests
         Events.Of(session);
         ((Sink)session.Sink!).Sent.Clear();
 
-        rig.Space.CrimewatchStateOf = (_, _) => Task.FromResult(Eve.Crimewatch.CombatState.Idle with
+        var state = Eve.Crimewatch.CombatState.Idle;
+        rig.Space.CrimewatchStateOf = (_, _) => Task.FromResult(state);
+        rig.Space.StructureDockingAllowedAsync = (_, _, _) =>
         {
-            WeaponsUntilMs = rig.Now + Eve.Crimewatch.CombatState.WeaponsDurationMs
-        });
+            state = state with { WeaponsUntilMs = rig.Now + Eve.Crimewatch.CombatState.WeaponsDurationMs };
+            return Task.FromResult(true);
+        };
         rig.Sim.Say(new SimAccepted((ulong)session.SessionId, SimCommands.DockingReady, Structure));
         await rig.Space.QuiesceAsync();
 

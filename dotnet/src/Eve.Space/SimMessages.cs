@@ -343,6 +343,12 @@ public static class SimCommands
 
     public const byte EditorProtection = 39;
 
+    /// <summary>Internal CONCORD dispatch. At is 1 for reassignment, 2 for departure, or 3 for an assigned squad.</summary>
+    public const byte ReuseConcord = 40;
+
+    /// <summary>Confirms a tether offer after the Host checks Crimewatch. At is 1 for engagement or 2 when repaired.</summary>
+    public const byte ConfirmTether = 41;
+
     /// <summary>Walks the ship through an acceleration gate of a dungeon room to a point of the other room (protocol 75): args are the gate, then x, y, z.</summary>
     public const byte AccelerationGateTransit = 34;
     public const byte ControlStructure = 33;

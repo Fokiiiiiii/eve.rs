@@ -186,7 +186,67 @@ impl Scene {
         let in_zone = crate::pochven_population::is_zone(self.system().id);
         let owners =
             crate::pochven_population::owners_for(name, i64::from(ship.spec.corporation_id), in_zone);
-        self.brains.get_or_insert_with(Box::default).give(session, &ship, system_id, behavior, group, owners)
+        self.brains
+            .get_or_insert_with(Box::default)
+            .give(session, &ship, system_id, behavior, group, owners)?;
+        self.pilots.get_mut(&session).expect("resident NPC").concord_target = match behavior {
+            NpcBehavior::Concord(target) => Some(target),
+            _ => None,
+        };
+        Ok(())
+    }
+
+    pub(crate) fn reuse_concord(&mut self, target: i64, allow_departure: bool, now: i64) -> (i64, Vec<Out>) {
+        let Some(target_session) = self.session_of(target) else { return (0, Vec::new()) };
+        let target_pilot = &self.pilots[&target_session];
+        if is_npc_session(target_session) || target_pilot.ship.spec.type_id == 670 {
+            return (0, Vec::new());
+        }
+        if self.pilots.values().any(|pilot| pilot.concord_target == Some(target)) {
+            return (3, Vec::new());
+        }
+        self.settle_pilot(target_session, now);
+        let position = self.pilots[&target_session].ship.position;
+        const RESPONSE_RANGE_SQUARED: f64 = 150_000.0 * 150_000.0;
+        let nearest = self
+            .pilots
+            .values()
+            .filter_map(|responder| {
+                let previous = responder.concord_target?;
+                if self.session_of(previous).is_some() {
+                    return None;
+                }
+                let at = responder.ship.position;
+                let distance =
+                    (at.x - position.x).powi(2) + (at.y - position.y).powi(2) + (at.z - position.z).powi(2);
+                Some((previous, distance))
+            })
+            .min_by(|left, right| left.1.total_cmp(&right.1));
+        let Some((previous, distance)) = nearest else { return (0, Vec::new()) };
+        let nearby = distance <= RESPONSE_RANGE_SQUARED;
+        if !nearby && !allow_departure {
+            return (0, Vec::new());
+        }
+        let squad: Vec<_> = self
+            .pilots
+            .iter()
+            .filter(|(_, pilot)| pilot.concord_target == Some(previous))
+            .map(|(&session, pilot)| (session, pilot.ship.spec.ship_id))
+            .collect();
+        let mut out = Vec::new();
+        if nearby {
+            for (session, _) in squad {
+                self.give_behavior_in_group(session, NpcBehavior::Concord(target), None)
+                    .expect("CONCORD has a built-in behavior");
+            }
+            return (1, out);
+        }
+
+        for (session, ship) in squad {
+            out.extend(self.leave(session, crate::scene::Departure::Docked, now).unwrap_or_default());
+            out.extend(self.remove_sim_damageable_entity(ship));
+        }
+        (2, out)
     }
 
     pub(crate) fn insert_npc(

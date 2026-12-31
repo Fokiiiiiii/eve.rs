@@ -822,6 +822,7 @@ impl Scene {
         }
         out.push(Self::effect_told(session, owner, ship_id, &run, now, true, now, None));
         let effect = run.effect.clone();
+        out.extend(self.npc_combat_activity(session, &effect, run.activation_nonce, true));
         if let Some(pilot) = self.pilots.get_mut(&session) {
             pilot.modules.running.push(run);
         }
@@ -1680,7 +1681,48 @@ impl Scene {
             return Vec::new();
         }
         run.combat_activity_heartbeat_at = at + COMBAT_ACTIVITY_HEARTBEAT_TICKS;
+        if crate::npc::is_npc_session(session) {
+            let effect = run.effect.clone();
+            let nonce = run.activation_nonce;
+            return self.npc_combat_activity(session, &effect, nonce, true).into_iter().collect();
+        }
         vec![Out::ModuleActivityRefresh { session, module_id: run.effect.module_id }]
+    }
+
+    pub(crate) fn end_npc_combat_activities(&self, source: SessionId) -> Vec<Out> {
+        if !crate::npc::is_npc_session(source) || self.drones.contains_key(&source) {
+            return Vec::new();
+        }
+        self.pilots
+            .get(&source)
+            .into_iter()
+            .flat_map(|pilot| &pilot.modules.running)
+            .filter_map(|run| self.npc_combat_activity(source, &run.effect, run.activation_nonce, false))
+            .collect()
+    }
+
+    pub(super) fn npc_combat_activity(
+        &self,
+        source: SessionId,
+        effect: &Effect,
+        nonce: u64,
+        active: bool,
+    ) -> Option<Out> {
+        if !crate::npc::is_npc_session(source) || self.drones.contains_key(&source) || !effect.offensive() {
+            return None;
+        }
+        let session = self.session_of(effect.target_id)?;
+        if crate::npc::is_npc_session(session)
+            || !self.pilots.get(&session).is_some_and(|pilot| pilot.ship.spec.character_id > 0)
+        {
+            return None;
+        }
+        Some(Out::ServiceNotify {
+            session,
+            service: "crimewatch",
+            method: if active { "NpcCombatActive" } else { "NpcCombatEnded" },
+            args: vec![id(effect.target_id), id(i64::try_from(nonce).ok()?)],
+        })
     }
 
     /// The charge is told: now, and a tenth of a second before; the next time is half a second on while the charge is below the capacity.

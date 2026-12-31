@@ -677,6 +677,13 @@ internal sealed class FakeSim : ISimulation
         if (code == SimCommands.Dock && !IsConnected)
             throw new SimUnavailableException("the simulation is not running");
         Heard.Enqueue(new SimCommand(sessionId, code, args));
+        if (code == SimCommands.ReuseConcord)
+            return Task.FromResult(new CommandReply(true, 0, null));
+        if (code == SimCommands.ConfirmTether)
+        {
+            var repairs = _tetherRepairs.TryGetValue(sessionId, out var repairing) && repairing;
+            return Task.FromResult(new CommandReply(true, repairs ? 2 : 1, null));
+        }
         if (code == SimCommands.DirectionalScan)
         {
             return Task.FromResult(new CommandReply(true, 0, null) { DirectionalTargets = DirectionalAnswer });
@@ -827,7 +834,14 @@ internal sealed class FakeSim : ISimulation
 
     public void EmpireSentryOffense(ulong sessionId) => Heard.Enqueue(new SimEmpireSentryOffense(sessionId));
 
-    public void Say(SimMessage message) => Received?.Invoke(message);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, bool> _tetherRepairs = new();
+
+    public void Say(SimMessage message)
+    {
+        if (message is SimTetherChanged tether)
+            _tetherRepairs[tether.SessionId] = tether.Repairing;
+        Received?.Invoke(message);
+    }
 
     public void Lose() => Lost?.Invoke();
 }

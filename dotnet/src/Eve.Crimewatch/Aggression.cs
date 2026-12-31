@@ -10,7 +10,10 @@ namespace Eve.Crimewatch;
 /// <param name="Security">The security status of that system (as the game has it, not the class).</param>
 /// <param name="Where">The security class of that system.</param>
 /// <param name="TargetIsCapsule">Whether the ship attacked is a capsule.</param>
-public sealed record AggressionRequest(long Attacker, long Target, long TargetShipId, long SolarSystemId, double Security, SecurityClass Where, bool TargetIsCapsule);
+/// <param name="AuthorityOwnerId">The owner of an NPC authority station or stargate, if attacked.</param>
+/// <param name="AuthorityTypeId">The type of an attacked NPC authority station or stargate, when known.</param>
+public sealed record AggressionRequest(long Attacker, long Target, long TargetShipId, long SolarSystemId,
+    double Security, SecurityClass Where, bool TargetIsCapsule, long AuthorityOwnerId = 0, int? AuthorityTypeId = null);
 
 /// <summary>What an attack on another pilot's ship was, to the attacker.</summary>
 public enum AggressionReason

@@ -368,11 +368,42 @@ public sealed partial class SpaceSessions
                 or SimRemote.Damp { RangePercent: >= 0, ResolutionPercent: >= 0, GravimetricStrengthPercent: >= 0, LadarStrengthPercent: >= 0, MagnetometricStrengthPercent: >= 0, RadarStrengthPercent: >= 0 }
                 or SimRemote.Disrupt { RangePercent: >= 0, FalloffPercent: >= 0, TrackingPercent: >= 0 }
         };
-        var targetTypeId = targetPilot?.TypeId ?? offlineCombatTarget?.ShipTypeId;
-        if (targetTypeId is null && _npcShips.TryGetValue(package.TargetId, out var npc))
+        var targetNpc = _npcShips.GetValueOrDefault(package.TargetId);
+        var targetTypeId = targetPilot?.TypeId ?? offlineCombatTarget?.ShipTypeId ?? targetNpc?.TypeId;
+        var npcAttack = !structureObserver && attack && targetPilot is null && offlineCombatTarget is null
+            && targetNpc?.SolarSystemId == pilot.SolarSystemId;
+        var npcOffense = Flag.None;
+        long authorityOwnerId = 0;
+        var authorityTypeId = targetTypeId;
+        if (!structureObserver && attack && securityClass is { } npcWhere)
         {
-            targetTypeId = npc.TypeId;
+            var ownerId = targetNpc?.Profile?.CorporationId ?? 0;
+            var groupId = targetTypeId is { } npcType ? _statics.Type(npcType)?.GroupId ?? 0 : 0;
+            if (targetPilot is null && offlineCombatTarget is null &&
+                _simDamageableEntities.TryGetValue(package.TargetId, out var entity) && entity.SolarSystemId == pilot.SolarSystemId)
+            {
+                ownerId = entity.OwnerId;
+                await _statics.EnsureTypesAsync([entity.TypeId], cancellationToken);
+                groupId = _statics.Type(entity.TypeId)?.GroupId ?? 0;
+                authorityTypeId = entity.TypeId;
+                npcAttack |= MatchesKnownNpcCreation(entity);
+            }
+            if (targetPilot is null && offlineCombatTarget is null && ownerId == 0)
+            {
+                if (_stations.Get(package.TargetId) is { } station && station.SolarSystemId == pilot.SolarSystemId)
+                    (ownerId, groupId, authorityTypeId) = (station.OwnerId, 15, station.TypeId);
+                else if (GateRules is { } gates && gates.SolarSystemOf(package.TargetId) == pilot.SolarSystemId)
+                    (ownerId, groupId, authorityTypeId) = (1, 10, gates.TypeOf(package.TargetId));
+            }
+            bool? enforcement = authorityTypeId is { } authorityType && EnforcedNpcFlags.TryGetValue(authorityType, out var criminal)
+                ? criminal : null;
+            npcOffense = WeaponSafety.NpcOffense(npcWhere, ownerId, groupId, enforcement);
+            var authorityStructure = ownerId is > 0 and < 90_000_000 && groupId is 10 or 15;
+            npcAttack |= npcOffense != Flag.None || authorityStructure;
+            if (npcOffense != Flag.None && authorityStructure)
+                authorityOwnerId = ownerId;
         }
+
         // a drone takes assistance like the ship of its owner, and helping it is helping the owner (the aggression rules below)
         var assistedDrone = assistance && targetTypeId is null ? _drones?.DamageOwnerOf(package.TargetId) : null;
         if (assistedDrone is { } flownDrone)
@@ -495,6 +526,11 @@ public sealed partial class SpaceSessions
         if (!structureObserver && securityClass is { } empire && (attack || package.Action is SimAction.Smartbomb or SimAction.StructureBurst))
         {
             var level = SafetyLevelOf is { } ask ? await ask(characterId, cancellationToken) : SafetyLevel.Full;
+            if (npcOffense == Flag.Criminal && level != SafetyLevel.None ||
+                npcOffense == Flag.Suspect && level == SafetyLevel.Full)
+            {
+                return ModuleResult.Refusal(WeaponSafety.Refusal, made.ModuleType, made.ModuleName);
+            }
             if (victimCharacterId is { } victim)
             {
                 var targetIsCapsule = targetTypeId == CharacterShips.CapsuleTypeId;
@@ -698,6 +734,25 @@ public sealed partial class SpaceSessions
                     }
                 }
             }
+            if (npcAttack && NpcModuleAggression is { } recordNpcModule)
+            {
+                try
+                {
+                    var request = new AggressionRequest(characterId, 0, package.TargetId, pilot.SolarSystemId,
+                        _systems.Get(pilot.SolarSystemId)?.Security ?? 0, securityClass ?? SecurityClass.ZeroSec, false,
+                        authorityOwnerId, authorityTypeId);
+                    await recordNpcModule(request, moduleId, npcOffense, CancellationToken.None);
+                    if ((!pilot.RunningModules.TryGetValue(moduleId, out var running) || running.Generation != provisional.Generation)
+                        && ModuleCombatActivityEnded is { } end)
+                    {
+                        await end(characterId, moduleId, CancellationToken.None);
+                    }
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    _log?.Invoke($"crimewatch could not record the attack of {characterId} on NPC {package.TargetId}: {error.Message}");
+                }
+            }
             await NotifyCrimewatchFlagActiveAsync(characterId, id, cancellationToken);
             return ModuleResult.Done;
         }
@@ -716,6 +771,11 @@ public sealed partial class SpaceSessions
 
     /// <summary>Host records the accepted offensive module and associates Crimewatch timers with its simulation lifetime.</summary>
     public Func<AggressionRequest, long, CancellationToken, Task>? ModuleAggression { get; set; }
+
+    public IReadOnlyDictionary<int, bool> EnforcedNpcFlags { get; set; } = new Dictionary<int, bool>();
+
+    /// <summary>Host records a module attacking an NPC for the effect's lifetime.</summary>
+    public Func<AggressionRequest, long, Flag, CancellationToken, Task>? NpcModuleAggression { get; set; }
 
     /// <summary>Host ends the Crimewatch combat activity when the simulation reports the final module cycle.</summary>
     public Func<long, long, CancellationToken, Task>? ModuleCombatActivityEnded { get; set; }

@@ -3,8 +3,7 @@ using Eve.Relations;
 
 namespace Eve.Services.Space;
 
-/// <summary>
-/// </summary>
+/// <summary>Applies the measured faction loss for an NPC kill, with a ten-minute window per pilot, faction and system.</summary>
 public sealed class NpcFactionStanding(RelationStore relations, Func<long> nowMs)
 {
 
@@ -12,6 +11,7 @@ public sealed class NpcFactionStanding(RelationStore relations, Func<long> nowMs
     private const string Reason = "Combat aggression";
 
     private static readonly long DebounceMs = (long)TimeSpan.FromMinutes(10).TotalMilliseconds;
+    // The standing change persists. The kill window starts over when the process restarts.
     private readonly ConcurrentDictionary<(long Character, int Faction, int System), Window> _windows = new();
 
     private sealed class Window

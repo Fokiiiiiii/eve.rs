@@ -45,10 +45,17 @@ public sealed partial class SpaceSessions
         var policy = await MovementPolicyAsync(pilot, PolicyAction.Dock, cancellationToken);
         if (!policy.Allowed)
         {
-            throw MovementRefused(policy, "dock");
+            throw StationDockingPolicyRefused(policy);
         }
         return await RequestStationDockAsync(id, stationId, cancellationToken);
     }
+
+    private static MachoWrappedException StationDockingPolicyRefused(PolicyDecision decision) => decision.BlockReason switch
+    {
+        PolicyBlockReason.WeaponsTimer => DockingRequestDenied("You cannot dock until your weapons timer expires."),
+        PolicyBlockReason.CriminalTimer => DockingRequestDenied("You cannot dock while you are criminally flagged."),
+        _ => MovementRefused(decision, "dock"),
+    };
 
     internal async Task<PyValue> RequestStationDockAsync(ulong sessionId, long stationId, CancellationToken cancellationToken)
     {
@@ -383,10 +390,10 @@ public sealed partial class SpaceSessions
         var securityClass = _systems.Get(pilot.SolarSystemId) is { } system
             ? Security.ClassFromLevel(system.Security)
             : SecurityClass.ZeroSec;
-        var now = _nowUnixMs();
         var state = CrimewatchStateOf is { } readState
             ? await readState(pilot.CharacterId, cancellationToken)
             : CombatState.Idle;
+        var now = _nowUnixMs();
         return PolicyEngine.Evaluate(new PolicyRequest(
             action,
             securityClass,
@@ -428,7 +435,7 @@ public sealed partial class SpaceSessions
         var policy = await MovementPolicyAsync(pilot, PolicyAction.GateJump, cancellationToken);
         if (!policy.Allowed)
         {
-            throw MovementRefused(policy, "jump");
+            throw GatePolicyRefused(policy);
         }
         await CheckGateRulesAsync(pilot, gateId, cancellationToken);
         if (GateRules?.DestinationOf(gateId) is { } destinationGate &&
@@ -451,10 +458,14 @@ public sealed partial class SpaceSessions
         try
         {
             pending.Toll = await ChargeTollAsync(session, pilot, gateId, cancellationToken);
+            policy = await MovementPolicyAsync(pilot, PolicyAction.GateJump, cancellationToken);
+            if (!policy.Allowed)
+                throw GatePolicyRefused(policy);
         }
         catch
         {
             Interlocked.CompareExchange(ref pilot.PendingGateJump, null, pending);
+            await RefundTollAsync(pending.Toll, CancellationToken.None);
             throw;
         }
 
@@ -575,6 +586,15 @@ public sealed partial class SpaceSessions
             : null;
 
     /// <summary>The message the client shows for a jump that cannot be done (the reference's mapping of what went wrong).</summary>
+    private static MachoWrappedException GatePolicyRefused(PolicyDecision decision) => decision.BlockReason switch
+    {
+        PolicyBlockReason.WeaponsTimer => MachoErrors.ThrowUserError("CustomInfo",
+            ("info", new PyStr("You cannot jump until your weapons timer expires."))),
+        PolicyBlockReason.CriminalTimer => MachoErrors.ThrowUserError("CustomInfo",
+            ("info", new PyStr("You cannot jump while you are criminally flagged."))),
+        _ => MovementRefused(decision, "jump"),
+    };
+
     private static MachoWrappedException JumpRefused(string? reason) => reason switch
     {
         "NOT_IN_SPACE" or "NO_SHIP_IN_SPACE" or "SHIP_NOT_FOUND" or "SHIP_ID_MISMATCH" or "WRONG_SOLAR_SYSTEM" => MachoErrors.ThrowUserError("DeniedShipChanged"),
@@ -776,22 +796,16 @@ public sealed partial class SpaceSessions
                 shouldEndClientDocking = true;
                 if (!await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDocking, CancellationToken.None))
                 {
-                    var policy = await MovementPolicyAsync(pilot, PolicyAction.Dock, CancellationToken.None);
-                    if (policy.Allowed)
+                    allowed = _stations.Get(stationId) is not null
+                        || (await IsStructureAsync(stationId, CancellationToken.None)
+                            && (StructureDockingAllowedAsync is not { } check
+                                || await check(pilot.CharacterId, stationId, CancellationToken.None)));
+                    if (allowed)
                     {
-                        if (_stations.Get(stationId) is not null)
-                        {
-                            allowed = true;
-                        }
-                        else if (await IsStructureAsync(stationId, CancellationToken.None))
-                        {
-                            allowed = StructureDockingAllowedAsync is not { } check
-                                || await check(pilot.CharacterId, stationId, CancellationToken.None);
-                        }
-                    }
-                    else
-                    {
-                        _log?.Invoke($"docking of character {pilot.CharacterId} at {stationId} was no longer allowed: {policy.BlockReason}");
+                        var policy = await MovementPolicyAsync(pilot, PolicyAction.Dock, CancellationToken.None);
+                        allowed = policy.Allowed;
+                        if (!allowed)
+                            _log?.Invoke($"docking of character {pilot.CharacterId} at {stationId} was no longer allowed: {policy.BlockReason}");
                     }
                 }
             }

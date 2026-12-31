@@ -194,6 +194,7 @@ fn an_existing_drone_attack_task_cannot_hurt_a_tethered_ship() {
         vec![crate::link::TetherCandidate { structure_id, range: 1_000.0 }],
         LATER,
     );
+    assert_eq!(scene.confirm_tether(target_session, target_id, structure_id, LATER).0, 1);
     assert!(scene.is_tethered(target_id, LATER));
     scene.engage(drone, target_id, LATER);
     for second in 1..=5 {
@@ -218,7 +219,9 @@ fn a_drone_starting_an_offensive_effect_breaks_its_controllers_tether() {
     scene.place_structure(structure, LATER);
     let candidates = vec![crate::link::TetherCandidate { structure_id, range: 10_000.0 }];
     scene.set_tether_policy(PLAYER, 0, 60_000, candidates.clone(), LATER);
-    assert!(scene.is_tethered(scene.pilots[&PLAYER].ship.spec.ship_id, LATER));
+    let ship_id = scene.pilots[&PLAYER].ship.spec.ship_id;
+    assert_eq!(scene.confirm_tether(PLAYER, ship_id, structure_id, LATER).0, 1);
+    assert!(scene.is_tethered(ship_id, LATER));
     let sent = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Engage { target: RAT_SHIP }, LATER);
     assert_eq!(result_of(&sent), [(DRONE_SHIP, None)]);
     let immediate_changes = sent

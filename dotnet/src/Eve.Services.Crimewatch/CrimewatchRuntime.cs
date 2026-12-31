@@ -13,7 +13,7 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
     private readonly LocalTimers _timers = localTimers ?? new(log, delay);
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly SemaphoreSlim _engagementGate = new(1, 1);
-    private readonly ConcurrentDictionary<long, CombatTimers> _told = new();
+    private readonly ConcurrentDictionary<long, (long SessionId, CombatTimers Timers)> _told = new();
     private readonly Dictionary<long, (IReadOnlyList<long> Criminals, IReadOnlyList<long> Suspects)> _flagsTold = [];
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(long CharacterId, long SolarSystemId), byte> _concordResponses = new();
     private readonly ConcurrentDictionary<(long CharacterId, long ModuleId), ModuleCombatActivity> _moduleCombatActivities = new();
@@ -50,6 +50,7 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
 
     /// <summary>Raised when a delayed high-security response is due. The host connects this to SpaceSessions/NPC dispatch.</summary>
     public event Func<ConcordResponseRequest, Task<bool>>? ConcordResponseDue;
+    public Func<ConcordResponseRequest, Task<bool>>? ReuseNearbyConcord { get; set; }
 
     public const long LimitedEngagementDurationMs = 5 * 60_000;
     public const long LimitedEngagementTimeoutOngoing = -1;
@@ -286,6 +287,51 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
         CancellationToken cancellationToken = default) =>
         RecordAggressionAsync(request, moduleId > 0 ? moduleId : null, cancellationToken);
 
+    /// <summary>Records a module attacking an NPC and its authority offense, if any.</summary>
+    public async Task RecordNpcModuleAggressionAsync(
+        AggressionRequest request, long moduleId, Flag offense, CancellationToken cancellationToken = default)
+    {
+        var now = nowUnixMs();
+        var activity = new ModuleCombatActivity(request.Attacker, 0, request.SolarSystemId,
+            offense == Flag.Criminal ? AggressionReason.Criminal
+                : offense == Flag.Suspect ? AggressionReason.Suspect : AggressionReason.NoCrime, now);
+        await _engagementGate.WaitAsync(cancellationToken);
+        try
+        {
+            var key = (request.Attacker, moduleId);
+            if (moduleId < 0 && _moduleCombatActivities.TryGetValue(key, out var running))
+            {
+                _moduleCombatActivities[key] = running with { LastUpdatedAtUnixMs = now };
+                ScheduleModuleCombatActivityRefresh();
+                return;
+            }
+            await UpdateModuleCombatTimersAsync([activity], now, cancellationToken);
+            _moduleCombatActivities[key] = activity;
+            ScheduleModuleCombatActivityRefresh();
+        }
+        finally
+        {
+            _engagementGate.Release();
+        }
+
+        try
+        {
+            if (offense == Flag.Criminal)
+                ScheduleConcordResponseForAggression(request, now);
+            if (offense != Flag.None && Aggressed is { } handlers)
+            {
+                var result = new AggressionResult(request,
+                    new AggressionOutcome(await store.StateOfAsync(request.Attacker, cancellationToken), activity.Reason));
+                foreach (var handler in handlers.GetInvocationList().Cast<Func<AggressionResult, Task>>())
+                    await handler(result);
+            }
+        }
+        finally
+        {
+            await SyncAsync(request.Attacker, cancellationToken);
+        }
+    }
+
     /// <summary>Refreshes an existing module activity while the simulation confirms its effect remains active.</summary>
     public async Task RefreshModuleCombatActivityAsync(
         long characterId,
@@ -418,7 +464,7 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
         long moduleId,
         CancellationToken cancellationToken = default)
     {
-        if (characterId <= 0 || moduleId <= 0)
+        if (characterId <= 0 || moduleId == 0)
         {
             return;
         }
@@ -453,7 +499,7 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
         }
 
         await SyncAsync(activity.AttackerCharacterId, cancellationToken);
-        if (activity.TargetCharacterId != activity.AttackerCharacterId)
+        if (activity.TargetCharacterId > 0 && activity.TargetCharacterId != activity.AttackerCharacterId)
         {
             await SyncAsync(activity.TargetCharacterId, cancellationToken);
         }
@@ -498,7 +544,8 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
             _engagementGate.Release();
         }
 
-        foreach (var pilot in ended.SelectMany(activity => new[] { activity.AttackerCharacterId, activity.TargetCharacterId }).Distinct())
+        foreach (var pilot in ended.SelectMany(activity => new[] { activity.AttackerCharacterId, activity.TargetCharacterId })
+                     .Where(characterId => characterId > 0).Distinct())
         {
             await SyncAsync(pilot, cancellationToken);
         }
@@ -512,6 +559,8 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
     {
         await UpdateModuleCombatTimersAsync([activity], now, cancellationToken);
         _moduleCombatActivities.TryRemove(key, out _);
+        if (activity.TargetCharacterId == 0)
+            return;
         var (first, second) = Pair(activity.AttackerCharacterId, activity.TargetCharacterId);
         if (!_ongoingEngagements.ContainsKey((first, second))) return;
 
@@ -570,6 +619,7 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
             {
                 await UpdateModuleCombatTimersAsync(activities, now, CancellationToken.None);
                 var activePairs = activities
+                    .Where(activity => activity.TargetCharacterId > 0)
                     .Select(activity => Pair(activity.AttackerCharacterId, activity.TargetCharacterId))
                     .Distinct()
                     .Where(pair => _ongoingEngagements.ContainsKey(pair))
@@ -591,7 +641,7 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
         foreach (var activity in ended)
         {
             await SyncAsync(activity.AttackerCharacterId, CancellationToken.None);
-            if (activity.TargetCharacterId != activity.AttackerCharacterId)
+            if (activity.TargetCharacterId > 0 && activity.TargetCharacterId != activity.AttackerCharacterId)
                 await SyncAsync(activity.TargetCharacterId, CancellationToken.None);
         }
     }
@@ -610,11 +660,19 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
                 AggressionReason.Suspect => Flag.Suspect,
                 _ => Flag.None,
             };
+            var npc = activity.TargetCharacterId == 0;
             var attacker = participants.GetValueOrDefault(activity.AttackerCharacterId);
             participants[activity.AttackerCharacterId] = new(activity.AttackerCharacterId,
-                attacker.Attacking ? attacker.SolarSystemId : activity.SolarSystemId, true,
-                flag > attacker.OffenseFlag ? flag : attacker.OffenseFlag);
-            participants.TryAdd(activity.TargetCharacterId, new(activity.TargetCharacterId, activity.SolarSystemId, false, Flag.None));
+                activity.SolarSystemId, attacker.Attacking || !npc,
+                flag > attacker.OffenseFlag ? flag : attacker.OffenseFlag,
+                Pvp: attacker.Pvp || !npc, Npc: attacker.Npc || npc);
+            if (!npc)
+            {
+                var target = participants.GetValueOrDefault(activity.TargetCharacterId);
+                participants[activity.TargetCharacterId] = target.CharacterId > 0
+                    ? target with { Pvp = true }
+                    : new(activity.TargetCharacterId, activity.SolarSystemId, false, Flag.None);
+            }
         }
         return store.RefreshModuleCombatTimersAsync(participants.Values, now, cancellationToken);
     }
@@ -856,6 +914,7 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
 
         var now = nowUnixMs();
         var state = await store.StateOfAsync(characterId, cancellationToken);
+        var previousSystem = 0L;
         if (state.FlagAt(now) != Flag.None)
         {
             var (before, after) = await store.UpdateAsync(
@@ -866,9 +925,23 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
             state = after;
             if (before.FlagAt(now) != Flag.None && after.FlagAt(now) != Flag.None && before.SolarSystemId != after.SolarSystemId)
             {
-                await TellFlagsAsync(before.SolarSystemId, now, cancellationToken);
-                await TellFlagsAsync(after.SolarSystemId, now, cancellationToken);
+                previousSystem = before.SolarSystemId;
             }
+        }
+        var replayed = state.IsActive(now) && sessions.Of(characterId) is { } session
+            && _told.GetValueOrDefault(characterId).SessionId != session.SessionId;
+        if (replayed)
+            await SyncAsync(characterId, cancellationToken);
+        if (previousSystem > 0)
+        {
+            await _gate.WaitAsync(cancellationToken);
+            try
+            {
+                await TellFlagsAsync(previousSystem, now, cancellationToken);
+                if (!replayed)
+                    await TellFlagsAsync(solarSystemId, now, cancellationToken);
+            }
+            finally { _gate.Release(); }
         }
 
         var securityClass = Security.ClassFromLevel(SecurityPenalty.PseudoSecurity(security));
@@ -886,11 +959,33 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
         {
             return;
         }
-        var delayMs = Math.Max(5, dueAtUnixMs - now + 5);
-        _timers.Set(
-            ConcordKey(response.AttackerCharacterId, response.SolarSystemId),
-            TimeSpan.FromMilliseconds(delayMs),
+        var key = ConcordKey(response.AttackerCharacterId, response.SolarSystemId);
+        void DispatchAtDueTime() => _timers.Set(key,
+            TimeSpan.FromMilliseconds(Math.Max(5, dueAtUnixMs - nowUnixMs() + 5)),
             () => DispatchConcordResponseAsync(response));
+
+        if (dueAtUnixMs <= now || response.AttackerShipId <= 0 || ReuseNearbyConcord is not { } reuse)
+        {
+            DispatchAtDueTime();
+            return;
+        }
+
+        _timers.Set(key, TimeSpan.FromMilliseconds(5), async () =>
+        {
+            try
+            {
+                if (await reuse(response))
+                {
+                    _concordResponses.TryRemove((response.AttackerCharacterId, response.SolarSystemId), out _);
+                    return;
+                }
+            }
+            catch (Exception error)
+            {
+                log?.Invoke($"Nearby CONCORD response for {response.AttackerCharacterId} failed: {error.Message}");
+            }
+            DispatchAtDueTime();
+        });
     }
 
     private async Task DispatchConcordResponseAsync(ConcordResponseRequest response)
@@ -1024,10 +1119,15 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
         }
 
         var attacking = activities.Where(activity => activity.AttackerCharacterId == characterId).ToArray();
-        var weapons = attacking.Length > 0
+        var weapons = attacking.Any(activity => activity.TargetCharacterId > 0)
             ? new TimerView(CombatState.WeaponsActive, null)
             : timers.Weapons;
-        var pvp = new TimerView(CombatState.PvpActive, null);
+        var pvp = activities.Any(activity => activity.TargetCharacterId > 0)
+            ? new TimerView(CombatState.PvpActive, null)
+            : timers.Pvp;
+        var npc = attacking.Any(activity => activity.TargetCharacterId == 0)
+            ? new TimerView(CombatState.NpcActive, null)
+            : timers.Npc;
         var activeOffense = attacking.Any(activity => activity.Reason is AggressionReason.Criminal or AggressionReason.Suspect);
         var flag = state.FlagAt(now);
         var criminal = activeOffense
@@ -1038,7 +1138,7 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
                 _ => timers.Criminal,
             }
             : timers.Criminal;
-        return timers with { Weapons = weapons, Pvp = pvp, Criminal = criminal };
+        return timers with { Weapons = weapons, Pvp = pvp, Npc = npc, Criminal = criminal };
     }
 
       internal Task<bool> TryRememberSecurityStatusPenaltyAsync(
@@ -1062,22 +1162,23 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
             var activities = SnapshotModuleCombatActivities(characterId);
             var state = await store.StateOfAsync(characterId, cancellationToken);
             var timers = TimersFor(characterId, state, now, activities);
-            var told = _told.GetValueOrDefault(characterId, CombatTimers.Idle);
             if (sessions.Of(characterId) is { } session)
             {
+                var previous = _told.GetValueOrDefault(characterId);
+                var told = previous.SessionId == session.SessionId ? previous.Timers : CombatTimers.Idle;
                 Tell(session, "OnWeaponsTimerUpdate", told.Weapons, timers.Weapons);
                 Tell(session, "OnPvpTimerUpdate", told.Pvp, timers.Pvp);
                 Tell(session, "OnNpcTimerUpdate", told.Npc, timers.Npc);
                 Tell(session, "OnCriminalTimerUpdate", told.Criminal, timers.Criminal);
                 Tell(session, "OnDisapprovalTimerUpdate", told.Disapproval, timers.Disapproval);
-            }
-            if (timers == CombatTimers.Idle)
-            {
-                _told.TryRemove(characterId, out _);
+                if (timers != CombatTimers.Idle)
+                    _told[characterId] = (session.SessionId, timers);
+                else
+                    _told.TryRemove(characterId, out _);
             }
             else
             {
-                _told[characterId] = timers;
+                _told.TryRemove(characterId, out _);
             }
             await TellFlagsAsync(state.SolarSystemId, now, cancellationToken);
             if (state.NextEndAfter(now) is { } next)

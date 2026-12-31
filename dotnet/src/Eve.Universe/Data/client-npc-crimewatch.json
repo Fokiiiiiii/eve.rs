@@ -1,0 +1,23 @@
+{
+  "build": 3724492,
+  "source": "res:/staticdata/spaceComponentsByType.fsdbinary",
+  "flags": {
+    "46046": false,
+    "46047": false,
+    "46048": false,
+    "46049": false,
+    "48134": false,
+    "77019": false,
+    "77126": false,
+    "77183": false,
+    "77184": false,
+    "77185": false,
+    "77287": false,
+    "77290": false,
+    "77292": false,
+    "87232": false,
+    "87243": false,
+    "87244": false,
+    "87245": false
+  }
+}

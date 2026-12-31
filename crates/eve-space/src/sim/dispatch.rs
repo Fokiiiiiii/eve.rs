@@ -561,7 +561,10 @@ impl Sim {
             // stopping an unrelated system or risking a false snapshot.
             let affected = match &message {
                 Message::Command {
-                    command: crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED, args, ..
+                    command:
+                        crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED | crate::link::COMMAND_REUSE_CONCORD,
+                    args,
+                    ..
                 } => args
                     .first()
                     .filter(|&&system| is_id(system) && system <= i32::MAX as f64)
@@ -1734,6 +1737,44 @@ impl Sim {
                         vec![Out::Refused { session: session_id, command: 16, reason: "NO_SHIP_IN_SPACE" }]
                     }
                 }
+            }
+            Message::Command { session_id, command: crate::link::COMMAND_REUSE_CONCORD, args } => {
+                let (result, mut out) = match args.as_slice() {
+                    [system, ship, relocate]
+                        if is_id(*system)
+                            && *system <= f64::from(i32::MAX)
+                            && is_id(*ship)
+                            && (*relocate == 0.0 || *relocate == 1.0) =>
+                    {
+                        let key = SceneKey::solar_system(*system as i32);
+                        let at = self.scene_clocks.observe(key, now);
+                        self.scenes
+                            .get_mut(&key)
+                            .map(|scene| scene.reuse_concord(*ship as i64, *relocate == 1.0, at))
+                            .unwrap_or_default()
+                    }
+                    _ => (0, Vec::new()),
+                };
+                out.push(Out::Accepted {
+                    session: session_id,
+                    command: crate::link::COMMAND_REUSE_CONCORD,
+                    at: result,
+                });
+                out
+            }
+            Message::Command { session_id, command: crate::link::COMMAND_CONFIRM_TETHER, args } => {
+                let (result, mut out) = match (self.scene_of(session_id), args.as_slice()) {
+                    (Some(scene), [ship, structure]) if is_id(*ship) && is_id(*structure) => {
+                        scene.confirm_tether(session_id, *ship as i64, *structure as i64, now)
+                    }
+                    _ => (0, Vec::new()),
+                };
+                out.push(Out::Accepted {
+                    session: session_id,
+                    command: crate::link::COMMAND_CONFIRM_TETHER,
+                    at: result,
+                });
+                out
             }
             Message::Command { session_id, command: 39, args } => {
                 let pilot = self.scene_of(session_id).and_then(|scene| scene.pilots.get_mut(&session_id));

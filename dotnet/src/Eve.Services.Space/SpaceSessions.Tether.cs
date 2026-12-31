@@ -91,16 +91,17 @@ public sealed partial class SpaceSessions
                     if (candidates.Any(c => c.StructureId <= 0 || !double.IsFinite(c.Range) || c.Range <= 0)
                         || candidates.Select(c => c.StructureId).Distinct().Count() != candidates.Count)
                         throw new InvalidOperationException("Invalid tether authorization candidates.");
-                    var now = _nowUnixMs();
+                    var persistedUntil = ReadTetherBlockUntilAsync is { } persisted
+                        ? await persisted(pilot.CharacterId, token) : 0;
+                    var disallowedByModule = await ShipAttributeAsync(pilot, Effects.ModuleAttributes.DisallowTethering, token);
                     var state = await crimewatch(pilot.CharacterId, token);
-                    var until = Math.Max(state.WeaponsUntilMs, pilot.TetherDelayUntilMs);
-                    if (ReadTetherBlockUntilAsync is { } persisted)
-                        until = Math.Max(until, await persisted(pilot.CharacterId, token));
+                    var now = _nowUnixMs();
+                    var until = Math.Max(state.WeaponsUntilMs, Math.Max(persistedUntil, pilot.TetherDelayUntilMs));
                     blocked = until > now ? (ulong)(until - now) : 0;
                     var remainingProtectionTicks = pilot.InvulnerableUntil - FileTimeNow();
                     if (!pilot.ProtectionEnded && remainingProtectionTicks > 0)
                         blocked = Math.Max(blocked, (ulong)((remainingProtectionTicks + 9_999) / 10_000));
-                    if (await ShipAttributeAsync(pilot, Effects.ModuleAttributes.DisallowTethering, token))
+                    if (disallowedByModule)
                         blocked = Math.Max(blocked, TetherPolicyLeaseMs);
                 }
             }
@@ -204,34 +205,74 @@ public sealed partial class SpaceSessions
     {
         if (!_pilots.TryGetValue(change.SessionId, out var pilot)) return;
         var expectedShipId = pilot.ShipId;
-        if (change.StructureId > 0 && !TetherPolicyAllows(pilot, change.StructureId))
+        long version;
+        lock (pilot.TetherSync)
+        {
+            version = ++pilot.TetherOfferVersion;
+            if (change.StructureId == 0)
+            {
+                var previous = Interlocked.Exchange(ref pilot.TetherStructureId, 0);
+                var geometry = pilot.TetherGeometry;
+                var repairing = pilot.TetherRepairing;
+                if (previous > 0)
+                    QueueTetherWork(pilot, () =>
+                    {
+                        BroadcastTetherFx(pilot, previous, geometry, false, repairing);
+                        return Task.CompletedTask;
+                    });
+                return;
+            }
+        }
+        if (!TetherPolicyAllows(pilot, change.StructureId))
         {
             WithdrawTetherPolicy(pilot);
             return;
         }
-        var previous = Interlocked.Exchange(ref pilot.TetherStructureId, change.StructureId);
-        if (previous == change.StructureId) return;
-        var previousRepair = pilot.TetherRepairing;
-        var previousGeometry = pilot.TetherGeometry;
-        pilot.TetherRepairing = change.Repairing;
         QueueTetherWork(pilot, async () =>
         {
-            if (previous > 0)
-                BroadcastTetherFx(pilot, previous, previousGeometry, false, previousRepair);
-            if (change.StructureId == 0) return;
+            var structureId = change.StructureId;
+            if (version != Volatile.Read(ref pilot.TetherOfferVersion)
+                || structureId == Interlocked.Read(ref pilot.TetherStructureId)) return;
             try
             {
                 var geometry = ReadTetherGeometryAsync is { } read
-                    ? await read(change.StructureId, CancellationToken.None) : null;
+                    ? await read(structureId, CancellationToken.None) : null;
                 if (geometry is null || !double.IsFinite(geometry.Radius) || geometry.Radius <= 0
                     || !double.IsFinite(geometry.Range) || geometry.Range <= 0 || !double.IsFinite(geometry.Radius + geometry.Range))
                     throw new InvalidOperationException("The tether structure has no valid SDE geometry.");
-                if (!CanRepairTether(pilot, change.StructureId, expectedShipId)) return;
+                if (CrimewatchStateOf is { } crimewatch &&
+                    (await crimewatch(pilot.CharacterId, CancellationToken.None)).HasWeaponsTimer(_nowUnixMs()))
+                {
+                    await RefreshTetherPolicyAsync(pilot.Session);
+                    return;
+                }
+                if (version != Volatile.Read(ref pilot.TetherOfferVersion)
+                    || !_pilots.TryGetValue(change.SessionId, out var current) || !ReferenceEquals(current, pilot)
+                    || pilot.ShipId != expectedShipId || pilot.Session.GetInt("shipid") != expectedShipId
+                    || !TetherPolicyAllows(pilot, structureId))
+                    return;
+                var confirmation = await _sim.CommandAsync(change.SessionId, SimCommands.ConfirmTether,
+                    [expectedShipId, structureId], CancellationToken.None);
+                if (!confirmation.Accepted || confirmation.At == 0)
+                    return;
+                var repairingInSpace = confirmation.At == 2;
+                lock (pilot.TetherSync)
+                {
+                    if (version != pilot.TetherOfferVersion
+                        || !_pilots.TryGetValue(change.SessionId, out var confirmedPilot) || !ReferenceEquals(confirmedPilot, pilot)
+                        || pilot.ShipId != expectedShipId || !TetherPolicyAllows(pilot, structureId))
+                        return;
+                    var previous = Interlocked.Exchange(ref pilot.TetherStructureId, structureId);
+                    if (previous > 0)
+                        BroadcastTetherFx(pilot, previous, pilot.TetherGeometry, false, pilot.TetherRepairing);
+                    pilot.TetherGeometry = null;
+                    pilot.TetherRepairing = repairingInSpace;
+                }
                 var repairedItems = RepairTetheredItemsAsync is { } repair
                     ? await repair(pilot.Session, expectedShipId, CancellationToken.None)
                     : throw new InvalidOperationException("The tether repair provider is not installed.");
                 if (!CanRepairTether(pilot, change.StructureId, expectedShipId)) return;
-                var repairing = change.Repairing || repairedItems;
+                var repairing = repairingInSpace || repairedItems;
                 pilot.TetherGeometry = geometry;
                 pilot.TetherRepairing = repairing;
                 if (repairedItems)
@@ -254,7 +295,12 @@ public sealed partial class SpaceSessions
 
     private void EndTetherPilot(Pilot pilot)
     {
-        var previous = Interlocked.Exchange(ref pilot.TetherStructureId, 0);
+        long previous;
+        lock (pilot.TetherSync)
+        {
+            ++pilot.TetherOfferVersion;
+            previous = Interlocked.Exchange(ref pilot.TetherStructureId, 0);
+        }
         if (pilot.TetherPolicyExpiresMs > 0 && _sim.IsConnected) WithdrawTetherPolicy(pilot);
         if (previous > 0) BroadcastTetherFx(pilot, previous, pilot.TetherGeometry, false, pilot.TetherRepairing);
         pilot.TetherAllowedCandidates = [];

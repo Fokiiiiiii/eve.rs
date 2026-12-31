@@ -1645,6 +1645,7 @@ fn a_missile_already_in_flight_cannot_damage_a_ship_that_acquires_tether() {
         vec![crate::link::TetherCandidate { structure_id, range: 1_000.0 }],
         now,
     );
+    assert_ne!(scene.confirm_tether(PLAYER, spec().ship_id, structure_id, now).0, 0);
     assert!(scene.is_tethered(spec().ship_id, now));
     let mut told = Vec::new();
     for quarter in 1..=80 {
@@ -2137,6 +2138,7 @@ fn a_disruptive_lance_and_its_neutralising_wave_skip_a_tethered_recipient() {
         vec![crate::link::TetherCandidate { structure_id, range: 1_000.0 }],
         now,
     );
+    assert_ne!(scene.confirm_tether(PLAYER, spec().ship_id, structure_id, now).0, 0);
     let strike = crate::strike::Strike {
         direction: [-1.0, 0.0, 0.0],
         damage: [100.0; 4],
@@ -2671,6 +2673,8 @@ fn the_same_calls_at_the_same_times_shoot_the_same_shots() {
         for step in 1..=20 {
             out.extend(scene.poll(now + step * SECOND / 2));
         }
+        // The activation number told to the Host is unique in the process.
+        out.retain(|o| !matches!(o, Out::ServiceNotify { service: "crimewatch", .. }));
         out
     };
     assert_eq!(run(), run());

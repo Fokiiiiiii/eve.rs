@@ -193,10 +193,10 @@ public class RuntimeTests : IAsyncLifetime
     private CrimewatchRuntime Runtime(Eve.Scheduler.LocalTimers? localTimers = null) => new(Store, _sessions, () => _now, _persistence, delay: _waits.Delay, localTimers: localTimers);
 
     /// <summary>A pilot in space in a system (a docked one has a station instead).</summary>
-    private void Pilot(long character, long system, bool docked = false)
+    private void Pilot(long character, long system, bool docked = false, long sessionOffset = 0)
     {
         var sink = new Capture();
-        var session = new ClientSession(sink) { SessionId = 26_859_804_000_000 + character, ClientId = 34_065_450 + character, UserId = 34 + character };
+        var session = new ClientSession(sink) { SessionId = 26_859_804_000_000 + character + sessionOffset, ClientId = 34_065_450 + character, UserId = 34 + character };
         session.CharacterId = character;
         if (docked)
         {
@@ -1196,6 +1196,47 @@ public class RuntimeTests : IAsyncLifetime
         var warOnly = await runtime.RecordAggressionAsync(Attack(1, 3, SecurityClass.HighSec, System, false));
         Assert.Equal(AggressionReason.Legal, warOnly.Outcome.Reason);
         Assert.False(_persistence.Engagements.ContainsKey((1, 3)));
+    }
+
+    [PgFact]
+    public async Task Npc_module_combat_stays_active_without_damage_and_counts_down_from_the_last_effect_end()
+    {
+        Pilot(1, System);
+        using var runtime = Runtime();
+        await runtime.RecordNpcModuleAggressionAsync(Attack(1, 0, SecurityClass.HighSec, System, false), 90001, Flag.None);
+        Assert.Equal(new TimerView(401, null), (await runtime.ClientTimersOfAsync(1)).Npc);
+
+        _now += CombatState.NpcDurationMs + 1;
+        await runtime.RefreshModuleCombatActivityAsync(1, 90001);
+        var active = await runtime.ClientTimersOfAsync(1);
+        Assert.Equal(new TimerView(401, null), active.Npc);
+        Assert.Equal(CombatTimers.Idle.Weapons, active.Weapons);
+        Assert.Equal(CombatTimers.Idle.Pvp, active.Pvp);
+
+        await runtime.EndModuleCombatActivityAsync(1, 90001);
+        Assert.Equal(new TimerView(402, _now + 300_000), (await runtime.ClientTimersOfAsync(1)).Npc);
+    }
+
+    [PgFact]
+    public async Task Reconnecting_replays_timers_in_client_tuple_order_for_suspect_and_criminal()
+    {
+        using var runtime = Runtime();
+        foreach (var (character, flag, stateCode) in new[] { (1, Flag.Suspect, 304), (2, Flag.Criminal, 303) })
+        {
+            var expiry = _now + 30_000;
+            await Store.UpdateAsync(character, _ => new CombatState(expiry, expiry, expiry, expiry, flag, 0, System), _now);
+            Pilot(character, System);
+            await runtime.SyncAsync(character);
+            Told(character);
+            _sessions.Of(character)!.Close();
+            Pilot(character, System, sessionOffset: 100);
+            await runtime.OnSystemEnteredAsync(character, System, 0.3);
+            var notes = Told(character).Where(note => note.Name.EndsWith("TimerUpdate", StringComparison.Ordinal)).ToArray();
+            Assert.Equal(
+                ["OnWeaponsTimerUpdate", "OnPvpTimerUpdate", "OnNpcTimerUpdate", "OnCriminalTimerUpdate"],
+                notes.Select(note => note.Name));
+            Assert.Equal([102, 202, 402, stateCode], notes.Select(note => checked((int)((PyInt)note.Args[0]).Value)));
+        }
     }
 
     [PgFact]

@@ -133,6 +133,30 @@ public sealed class StargateJumpWireTests
         Assert.Equal(new double[] { Gate, DestinationGate }, commands[1].Args.ToArray());
     }
 
+    [Fact]
+    public async Task A_weapons_timer_started_after_gate_preflight_blocks_the_jump()
+    {
+        var sim = new FakeSim();
+        var statics = new DogmaStatic([], [], [new TypeDef(1001, 1, 1, new Dictionary<int, double>(), [], "Test ship")]);
+        using var space = new SpaceSessions(sim, null!, statics, new StationCatalog([]), new SolarSystemCatalog([]), () => UnixMs);
+        var session = new ClientSession(new Sink()) { SessionId = 7, ClientId = 7, CharacterId = Character, UserId = 1 };
+        session.Set("shipid", new PyLong(Ship));
+        session.Set("solarsystemid", new PyInt(System));
+        session.Set("solarsystemid2", new PyInt(System));
+        SeedPilotAndObserver(space, session);
+
+        var reads = 0;
+        space.CrimewatchStateOf = (_, _) => Task.FromResult(++reads == 1
+            ? Eve.Crimewatch.CombatState.Idle
+            : Eve.Crimewatch.CombatState.Idle with { WeaponsUntilMs = UnixMs + 30_000 });
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            space.JumpAsync(session, Gate, DestinationGate, Ship, null, CancellationToken.None));
+        Assert.Equal("CustomInfo", error.Error.UserErrorMessage);
+        Assert.Equal(2, reads);
+        Assert.DoesNotContain(sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.Jump);
+        Assert.DoesNotContain(Events.Of(session), item => item.Name == "OnJumpQueueUpdate");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

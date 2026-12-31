@@ -39,6 +39,7 @@ public sealed record CombatState(long WeaponsUntilMs, long PvpUntilMs, long NpcU
     public const int CriminalActive = 301;
     public const int SuspectActive = 302;
     public const int NpcIdle = 400;
+    public const int NpcActive = 401;
     public const int DisapprovalIdle = 500;
     private const int CriminalRunning = 303;
     private const int SuspectRunning = 304;

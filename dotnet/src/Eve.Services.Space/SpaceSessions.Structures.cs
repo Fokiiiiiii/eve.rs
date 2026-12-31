@@ -42,7 +42,7 @@ public sealed partial class SpaceSessions
         {
             throw policy.BlockReason == PolicyBlockReason.CriminalTimer
                 ? MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("Docking is disabled while the criminal timer is active.")))
-                : DockingRequestDenied("Docking request denied.");
+                : StationDockingPolicyRefused(policy);
         }
 
         CommandReply reply;

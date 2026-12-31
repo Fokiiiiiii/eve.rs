@@ -74,6 +74,8 @@ impl ActivationRefusal {
 }
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 pub const COMMAND_DEPART_NPC_IF_NOT_TACKLED: u8 = 38;
+pub const COMMAND_REUSE_CONCORD: u8 = 40;
+pub const COMMAND_CONFIRM_TETHER: u8 = 41;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
 /// occupier, 0 for none) and its next point time (a FILETIME, 0 for none) are the dynamic slim fields the client reads from it.

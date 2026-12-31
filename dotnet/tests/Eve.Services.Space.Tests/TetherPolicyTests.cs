@@ -69,6 +69,28 @@ public sealed class TetherPolicyTests
     }
 
     [PgFact]
+    public async Task A_weapons_timer_started_while_reading_tether_geometry_prevents_engagement_and_repair()
+    {
+        var (rig, _, session) = await EnterAsync();
+        await using var dispose = rig;
+        var state = CombatState.Idle;
+        rig.Space.CrimewatchStateOf = (_, _) => Task.FromResult(state);
+        rig.Space.ReadTetherGeometryAsync = (_, _) =>
+        {
+            state = state with { WeaponsUntilMs = rig.Now + 9_500 };
+            return Task.FromResult<TetherGeometry?>(new(45_000, 10_000));
+        };
+        var repairs = 0;
+        rig.Space.RepairTetheredItemsAsync = (_, _, _) => Task.FromResult(++repairs > 0);
+        rig.Sim.Say(new SimTetherChanged((ulong)session.SessionId, 0, Structure, true));
+        await rig.Space.QuiesceAsync();
+        Assert.False(rig.Space.IsTethered(session));
+        Assert.Equal(0, repairs);
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.ConfirmTether);
+        Assert.Equal(9_500UL, LastPolicy(rig, session).BlockedForMs);
+    }
+
+    [PgFact]
     public async Task A_policy_refresh_waits_for_the_outbound_queue()
     {
         var (rig, _, session) = await EnterAsync();

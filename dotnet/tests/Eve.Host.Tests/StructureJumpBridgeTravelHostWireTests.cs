@@ -750,18 +750,18 @@ public partial class HostServerTests
 
     [PgFact]
     public Task Ansiblex_without_a_capital_pays_the_last_zone_and_refunds_after_restart() =>
-        AssertAnsiblexCapacitorAsync(hasCapital: false, requiredGJ: 82_500);
+        AssertAnsiblexCapacitorAsync(hasCapital: false, requiredGJ: 247_500);
 
     [PgFact]
-    public Task Ansiblex_jumping_within_five_light_years_of_the_capital_pays_the_first_zone() =>
-        AssertAnsiblexCapacitorAsync(hasCapital: true, requiredGJ: 16_500);
+    public Task Ansiblex_jumping_within_five_light_years_of_the_capital_is_free() =>
+        AssertAnsiblexCapacitorAsync(hasCapital: true, requiredGJ: 0);
 
     private async Task AssertAnsiblexCapacitorAsync(bool hasCapital, int requiredGJ)
     {
         await using var fixture = await JumpBridgeFixture.CreateAsync(shipTypeId: 24_692);
         // The Drake spends 16,500 GJ times the zone multiplier (SDE attribute 6364).
         const double capacityGJ = 1_250_000;
-        var service = fixture.CreateProductionService(zones: [1, 2, 3, 4, 5], capital: hasCapital ? fixture.OriginSystemId : null);
+        var service = fixture.CreateProductionService(zones: [0, 2, 6, 9, 15], capital: hasCapital ? fixture.OriginSystemId : null);
         var session = new ClientSession { SessionId = 1 };
         fixture.OpenSession(session);
         var call = new ServiceCall
@@ -771,20 +771,23 @@ public partial class HostServerTests
             Session = session,
         };
 
-        await SetChargeAsync(5_000);
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
-        Assert.Equal("JumpBridgeCapacitorLow", refusal.Error.UserErrorMessage);
-        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(refusal.Error.Payload).Header);
-        var arguments = Assert.IsType<PyTuple>(header.Items[1]);
-        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyStr("requiredCapacitor"), new PyInt(requiredGJ)),
-            Assert.Single(Assert.IsType<PyDict>(arguments.Items[1]).Entries));
+        if (requiredGJ > 0)
+        {
+            await SetChargeAsync(5_000);
+            var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
+            Assert.Equal("JumpBridgeCapacitorLow", refusal.Error.UserErrorMessage);
+            var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(refusal.Error.Payload).Header);
+            var arguments = Assert.IsType<PyTuple>(header.Items[1]);
+            Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyStr("requiredCapacitor"), new PyInt(requiredGJ)),
+                Assert.Single(Assert.IsType<PyDict>(arguments.Items[1]).Entries));
+        }
         Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
         Assert.DoesNotContain(fixture.Simulation.Commands, command => command.Command == SimCommands.StructureJump);
 
         await SetChargeAsync(capacityGJ);
         Assert.IsType<PyTuple>(await service.CallAsync(call));
         Assert.Equal(capacityGJ - requiredGJ, await ChargeAsync());
-        Assert.True(await fixture.FuelAfterAsync() < fixture.FuelQuantity);
+        Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
         Assert.Equal(100_000m, await fixture.CharacterBalanceAsync());
         await fixture.Rig.Foundations.Scheduler.StopAsync();
 

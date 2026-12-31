@@ -20,7 +20,7 @@ public sealed class ClientStaticDataTests
 
     [Theory]
     [InlineData("client-solarsystemcontent.jsonl.gz", 5)]
-    [InlineData("client-spacecomponentsbytype.jsonl.gz", 9)]
+    [InlineData("client-spacecomponentsbytype.jsonl.gz", 10)]
     [InlineData("client-systems.jsonl.gz", 8113)]
     public async Task Each_embedded_copy_holds_the_rows_its_header_records_for_the_build(string resource, int expectedRows)
     {
@@ -47,6 +47,13 @@ public sealed class ClientStaticDataTests
         Assert.Equal(new[] { 46046, 46047, 46048, 46049, 48134, 77019, 77126, 77183, 77184, 77185,
             77287, 77290, 77292, 87232, 87243, 87244, 87245 }, flags.Keys.Order());
         Assert.All(flags.Values, criminal => Assert.False(criminal));
+    }
+
+    [Fact]
+    public async Task The_embedded_client_data_holds_the_ansiblex_zone_multipliers()
+    {
+        var multipliers = await ClientStaticData.JumpBridgeZoneMultipliersAsync(null);
+        Assert.Equal(new[] { 0d, 2d, 6d, 9d, 15d }, multipliers!);
     }
 
     [ClientSdeFact]

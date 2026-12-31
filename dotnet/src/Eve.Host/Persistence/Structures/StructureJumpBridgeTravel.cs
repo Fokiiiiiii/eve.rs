@@ -142,7 +142,6 @@ internal sealed class StructureJumpBridgeTravel(
             reservation.StructureId <= 0 || reservation.CharacterId <= 0 || reservation.CorporationId <= 0 ||
             reservation.Fee < 0 || !double.IsFinite(reservation.CapacitorCostGJ) || reservation.CapacitorCostGJ < 0 ||
             reservation.Fuel is null ||
-            (reservation.Fuel.Length == 0 && (reservation.FeeEscrowed || reservation.Fee <= 0)) ||
             reservation.Fuel.Any(fuel => fuel.ItemId <= 0 || fuel.OwnerId <= 0 || fuel.Quantity <= 0))
             throw new InvalidDataException("Invalid Ansiblex payment.");
 
@@ -212,7 +211,7 @@ internal sealed class StructureJumpBridgeTravel(
             }, token);
             deferredLegacyFee = true;
         }
-        if (changes.Count > 0)
+        if (changes.Count > 0 || capacitorVersion > 0)
             await events.PublishInTransactionAsync(job.Connection, job.Transaction, StructureFuelBayNotifications.Topic,
                 new StructureFuelBayItemsChanged(reservation.StructureId, changes, JumpBridgeCapacitorVersion: capacitorVersion),
                 $"structure:{reservation.StructureId}", token);
@@ -361,7 +360,8 @@ internal sealed class StructureJumpBridgeTravel(
                     ("requiredCapacitor", Py.Number(checked((long)Math.Ceiling(capacitorCost)))));
         }
 
-        var ozoneRequired = Math.Max(50L, checked((long)Math.Ceiling(mass * (distanceLy ?? 0) * 0.000003 + 50)));
+        // V24.01 (2026-09-21) replaced the Liquid Ozone and its fee by the capacitor.
+        var ozoneRequired = zones is not null ? 0 : Math.Max(50L, checked((long)Math.Ceiling(mass * (distanceLy ?? 0) * 0.000003 + 50)));
         var fuel = (await items.LockContainerAsync(connection, transaction, structureId, call.Cancellation))
             .Where(item => item.TypeId == LiquidOzoneTypeId && item.Flag == StructureFuelBayFlag &&
                 (item.Singleton ? 1 : item.Quantity) > 0)
@@ -429,7 +429,7 @@ internal sealed class StructureJumpBridgeTravel(
                 capacitorVersion = await structures.SaveJumpBridgeCapacitorAsync(connection, transaction, structureId,
                     Math.Max(0, CapacitorAt(sourceRecord, now).Charge - capacitorCost), now, cancellationToken);
             }
-            if (changes.Count > 0)
+            if (changes.Count > 0 || capacitorVersion > 0)
                 await events.PublishInTransactionAsync(connection, transaction, StructureFuelBayNotifications.Topic,
                     new StructureFuelBayItemsChanged(structureId, changes,
                         remainingByType.Select(pair => new StructureFuelRemaining(pair.Key, pair.Value)).ToArray(),

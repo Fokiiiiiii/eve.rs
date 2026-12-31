@@ -109,6 +109,32 @@ public sealed partial class SkyhookService
         && await _world.Corporations.GetAsync(hook.CorporationId, cancellationToken) is { Deleted: false } corporation
         && (corporation.CeoId == character && !corporation.CeoRolesSuspended || (member.Masks.Roles & Eve.Corporations.CorporationRoles.Director) != 0);
 
+    // sovModernState.js:1174-1189,2185-2238. The orbital row is also the extraction and raid authority.
+    internal async Task<uint> SetReagentStockAsync(Skyhook hook, long character, SkyhookReagentStock stock, CancellationToken token)
+    {
+        uint status = 404;
+        var committed = await _store.ChangeLockedAsync(hook.ItemId, async (connection, transaction, current) =>
+        {
+            var pilot = (await _world.Characters.GetLiveManyAsync(connection, transaction, [character], token)).SingleOrDefault();
+            if (pilot is null || (pilot.CorporationId != current.CorporationId &&
+                !(current.AllianceId > 0 && pilot.AllianceId == current.AllianceId)))
+            {
+                status = 403;
+                return null;
+            }
+            if (current.PlanetId != hook.PlanetId)
+                return null;
+            status = 200;
+            return current.ReagentStock == stock ? null : current with { ReagentStock = stock };
+        }, token);
+        if (committed is not null)
+        {
+            TellReagents(committed);
+            _sources.SystemChanged?.Invoke(committed.SolarSystemId);
+        }
+        return status;
+    }
+
     internal async Task<bool> SetProductionAsync(long itemId, bool active, CancellationToken cancellationToken)
     {
         var gate = _sources.SovereigntyGate;

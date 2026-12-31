@@ -85,6 +85,7 @@ public sealed class StoreOffersService(
             AuthenticatedUserId = authenticatedUserId,
             OperationId = call.CallId,
             SessionId = call.Session.SessionId,
+            AfterResponse = call.Session.AfterResponse,
             Products = OfferProducts(offer),
             OfferData = (JsonObject)offer.DeepClone(),
             CentsPerPlex = PositiveId((state?["config"] as JsonObject)?["centsPerPlex"], 0),
@@ -292,6 +293,9 @@ public sealed record StoreOfferPurchaseRequest(
 
     /// <summary>The session that sent the call: the client counts its call ids from 1 again at every start.</summary>
     public long SessionId { get; init; }
+
+    /// <summary>Run a committed purchase's queue update after the caller receives buy_offer.</summary>
+    public Action<Action>? AfterResponse { get; init; }
 
     /// <summary>The offer JSON products array, preserved with id, typeId, quantity and optional display fields.</summary>
     public PyValue Products { get; init; } = new PyList([]);

@@ -357,7 +357,6 @@ public sealed class PublicGatewayTests
     {
         const long character = 90_000_001;
         const string campaign = "eve_public.campaign.api.";
-        const string palette = "eve_public.cosmetic.corporation.palette.api.";
         var routes = new PublicGatewayRoutes(ClientReadGateway.Handlers(SdeBuildPin.Standard), new NoticeHub(),
             new GatewayAuthority((id, _) => Task.FromResult<long?>(id == character ? 1 : null), () => DateTimeOffset.UtcNow));
         await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes);
@@ -382,8 +381,6 @@ public sealed class PublicGatewayTests
             ("eve_public.campaign.contributionmethod.definition.api.GetAll", [], 200),
             ("eve_public.campaign.trigger.eventmatch.definition.api.GetAll", [], 200),
             ("eve_public.operation.recommendation.Get", Varint(1, 3), 200),
-            (palette + "GetOwn", [], 404),
-            (palette + "Get", Message(1, Message(1, Varint(1, 98_000_001))), 404),
         ];
         foreach (var (method, payload, status) in reads)
         {
@@ -392,7 +389,134 @@ public sealed class PublicGatewayTests
             Assert.Equal(status, answer.Status);
             Assert.Empty(answer.Payload);
         }
-        Assert.Equal(404u, (await SendOneAsync(server.Port, palette + "SetRequest", character, [])).Status);
+    }
+
+    [Fact]
+    public async Task Store_price_quote_uses_the_requested_currency_and_catalog_cents()
+    {
+        const string type = "eve_public.payment.purchase.api.CostRequest";
+        var handler = ClientReadGateway.Handlers(SdeBuildPin.Standard)[type];
+        var request = new GatewayRequest([], type, Concat(Varint(1, 1099), Str(2, "EUR")), null) { AuthenticatedAccountId = 1 };
+        var answer = await handler(request, CancellationToken.None);
+        Assert.Equal(200u, answer.StatusCode);
+        Assert.Equal("eve_public.payment.purchase.api.CostResponse", answer.ResponseTypeName);
+        Assert.Equal(Message(1, Concat(Varint(1, 1099), Varint(3, 1099), Str(5, "EUR"))), answer.Payload);
+        var zero = await handler(request with { Payload = [] }, CancellationToken.None);
+        Assert.Equal(Message(1, Str(5, "USD")), zero.Payload);
+
+        var catalog = NewEdenStoreCatalog.Parse("""
+            {"meta":{"schema":"eve.rs.new-eden-store.v1"},"config":{"defaultCashTaxRatePoints":825},
+             "stores":{},"publicOffers":{},"fastCheckout":{"offers":[]}}
+            """);
+        var taxed = await ClientReadGateway.PurchaseCost(catalog)(request, CancellationToken.None);
+        // 1099 * 825 / 10000 = 90.6675 cents, truncated to 90.
+        Assert.Equal(Message(1, Concat(Varint(1, 1099), Varint(2, 90), Varint(3, 1189), Varint(4, 825), Str(5, "EUR"))),
+            taxed.Payload);
+    }
+
+    [Theory]
+    [InlineData("AIR tutorial", "Operations")]
+    [InlineData("How do I dock at a station after warp?", "Dock")]
+    [InlineData("ＷＡＲＰ!", "Warp To")]
+    [InlineData("CPU", "Fitting")]
+    [InlineData("mining", "asteroid belt")]
+    [InlineData("combat", "target")]
+    [InlineData("exploration", "Probe Scanner")]
+    [InlineData("skills", "training queue")]
+    [InlineData("undocking", "Ask about")]
+    public async Task Guidance_answers_the_query_with_a_formatted_local_fallback(string question, string expected)
+    {
+        const string type = "eve_public.ai.assistant.chat.api.QueryRequest";
+        var handler = ClientReadGateway.Handlers(SdeBuildPin.Standard)[type];
+        var request = new GatewayRequest([], type, Str(1, question), 42) { AuthenticatedAccountId = 1 };
+        var answer = await handler(request, CancellationToken.None);
+        Assert.Equal(200u, answer.StatusCode);
+        Assert.Equal("eve_public.ai.assistant.chat.api.QueryResponse", answer.ResponseTypeName);
+        // auraguidance/client/messenger.py:24-27 consumes formatted_response and fallback.
+        Assert.Equal(1, SkillPlanWire.VarintOf(answer.Payload, 2));
+        var formatted = SkillPlanWire.Message(answer.Payload, 3)!.Value;
+        var text = SkillPlanWire.StringOf(formatted, 1);
+        Assert.Contains(expected, text);
+        Assert.Equal(text, SkillPlanWire.StringOf(answer.Payload, 1));
+    }
+
+    [Fact]
+    public async Task Guidance_requires_a_character_and_rejects_invalid_message_bytes()
+    {
+        const string type = "eve_public.ai.assistant.chat.api.QueryRequest";
+        var handler = ClientReadGateway.Handlers(SdeBuildPin.Standard)[type];
+        var request = new GatewayRequest([], type, [], 42) { AuthenticatedAccountId = 1 };
+        Assert.Equal(401u, (await handler(request with { CharacterId = null }, CancellationToken.None)).StatusCode);
+        Assert.Equal(401u, (await handler(request with { AuthenticatedAccountId = null }, CancellationToken.None)).StatusCode);
+        Assert.Equal(400u, (await handler(request with { Payload = [10, 1, 255] }, CancellationToken.None)).StatusCode);
+        Assert.Equal(400u, (await handler(request with { Payload = [8, 1] }, CancellationToken.None)).StatusCode);
+        Assert.Equal(400u, (await handler(request with { Payload = [10, 2] }, CancellationToken.None)).StatusCode);
+    }
+
+    [Fact]
+    public void Corporation_palette_preserves_black_and_the_optional_color_choices()
+    {
+        // corp_colors.py:51-62 and palette_pb2.py:13. A present empty RGB is black.
+        byte[] attributes = [10, 0, 24, 1, 34, 5, 8, 255, 1, 24, 9];
+        var colors = CorporationPaletteGateway.Decode(Message(1, attributes));
+        Assert.Equal(new Eve.Corporations.CorporationColor(0, 0, 0), colors.Main);
+        Assert.Null(colors.Secondary);
+        Assert.Equal(new Eve.Corporations.CorporationColor(255, 0, 9), colors.Tertiary);
+        var palette = new Eve.Corporations.CorporationPalette(colors, 42, 1234);
+        Assert.Equal(Message(1, attributes), CorporationPaletteGateway.Encode(palette, own: false));
+        Assert.Equal(Concat(Message(1, attributes), Message(2, Varint(1, 42)),
+            Message(3, Concat(Varint(1, 1), Varint(2, 234_000_000)))), CorporationPaletteGateway.Encode(palette, own: true));
+    }
+
+    [PgFact]
+    public async Task Corporation_palette_follows_membership_and_survives_restart()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var manager = await rig.CreateCharacterAsync();
+        var member = await rig.CreateCharacterAsync();
+        await rig.AddCorporationMemberAsync(manager);
+        await rig.AddCorporationMemberAsync(member);
+        var corporation = (await rig.Characters.GetAsync(manager))!.CorporationId;
+        var target = Message(1, Message(1, Varint(1, corporation)));
+        var first = Message(1, Concat(Message(1, Varint(1, 31)), Message(2, Varint(2, 72)), Varint(5, 1)));
+        var second = Message(1, Concat(Message(1, Varint(3, 255)), Varint(3, 1), Varint(5, 1)));
+        Assert.Equal(404u, (await Send("GetOwn", member, [])).StatusCode);
+        Assert.Equal(404u, (await Send("Get", member, target)).StatusCode);
+        Assert.Equal(403u, (await Send("Set", member, first)).StatusCode);
+        await Grant(Eve.Corporations.CorporationRoles.BrandManager);
+        Assert.Equal(200u, (await Send("Set", manager, first)).StatusCode);
+        Assert.Equal(first, (await Send("Get", member, target)).Payload);
+        await Grant(Eve.Corporations.CorporationRoles.Director);
+        Assert.Equal(200u, (await Send("Set", manager, second)).StatusCode);
+        await Grant(0);
+        Assert.Equal(403u, (await Send("Set", manager, first)).StatusCode);
+        await rig.RestartAsync();
+        var own = await Send("GetOwn", member, []);
+        Assert.Equal(200u, own.StatusCode);
+        Assert.Equal(second, Message(1, SkillPlanWire.Message(own.Payload, 1)!.Value.ToArray()));
+        Assert.Equal(manager, SkillPlanWire.VarintOf(SkillPlanWire.Message(own.Payload, 2)!.Value, 1));
+        Assert.True(SkillPlanWire.VarintOf(SkillPlanWire.Message(own.Payload, 3)!.Value, 1) > 0);
+        await rig.Characters.SetCorporationAsync(member, await rig.FirstNpcCorporationIdAsync());
+        Assert.Equal(404u, (await Send("GetOwn", member, [])).StatusCode);
+        Assert.Equal(second, (await Send("Get", member, target)).Payload);
+
+        async Task Grant(long roles)
+        {
+            await using var command = rig.Source.CreateCommand(
+                $"UPDATE {rig.CorporationsSchema}.members SET roles = $2 WHERE character_id = $1");
+            command.Parameters.AddWithValue(manager);
+            command.Parameters.AddWithValue(roles);
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        }
+
+        async Task<GatewayAnswer> Send(string method, long actor, byte[] payload)
+        {
+            const string prefix = "eve_public.cosmetic.corporation.palette.api.";
+            var type = prefix + method + "Request";
+            var answer = await rig.Gateway.Handlers[type](new GatewayRequest([], type, payload, actor), CancellationToken.None);
+            Assert.Equal(prefix + method + "Response", answer.ResponseTypeName);
+            return answer;
+        }
     }
 
     [Theory]
@@ -510,6 +634,100 @@ public sealed class PublicGatewayTests
         }
         var missingCharacter = await handler(new GatewayRequest([], requestType, [], null), CancellationToken.None);
         Assert.Equal(400u, missingCharacter.StatusCode);
+    }
+
+    [Fact]
+    public async Task Plex_purchase_reads_the_public_offer_and_keeps_the_full_request_identity()
+    {
+        var purchases = new List<PlexVaultOrder>();
+        var handler = PlexVaultGateway.Purchase((order, _) =>
+        {
+            purchases.Add(order);
+            if (order.Quantity == 3)
+                throw new InsufficientFundsException(42);
+            return ValueTask.FromResult(true);
+        });
+
+        GatewayRequest Request(string id, uint quantity, long? recipient = null)
+        {
+            var offer = new ProtoWriter();
+            offer.String(1, id);
+            var payload = new ProtoWriter();
+            payload.Message(1, offer.ToArray());
+            payload.Uint(2, quantity);
+            if (recipient is { } target)
+            {
+                var gift = new ProtoWriter();
+                gift.Message(3, ProtoWriter.Identifier(target));
+                payload.Message(3, gift.ToArray());
+            }
+            else
+                payload.Bool(4, true);
+            return new GatewayRequest(Guid.NewGuid().ToByteArray(), "eve_public.plex.vault.api.PurchaseRequest",
+                payload.ToArray(), null) { AuthenticatedAccountId = 42 };
+        }
+
+        var request = Request("skill_extractor_single", 2);
+        var answer = await handler(request, CancellationToken.None);
+        Assert.Equal(200u, answer.StatusCode);
+        Assert.Equal("eve_public.plex.vault.api.PurchaseResponse", answer.ResponseTypeName);
+        Assert.Empty(answer.Payload);
+        var order = Assert.Single(purchases);
+        Assert.Equal(42, order.AccountId);
+        Assert.Null(order.CharacterId);
+        Assert.Null(order.RecipientId);
+        Assert.Equal(2, order.Quantity);
+        Assert.Equal("skill_extractor_single", order.Offer["storeOfferID"]!.GetValue<string>());
+        Assert.Equal(70, order.Offer["offerPricings"]![0]!["price"]!.GetValue<int>());
+        Assert.Equal(Convert.ToHexString(request.CorrelationUuid), order.CorrelationId);
+
+        var giftRequest = Request("omega_30_days", 1, 987) with { CharacterId = 123 };
+        Assert.Equal(200u, (await handler(giftRequest, CancellationToken.None)).StatusCode);
+        Assert.Equal(123L, purchases[1].CharacterId);
+        Assert.Equal(987L, purchases[1].RecipientId);
+        Assert.Equal(402u, (await handler(Request("omega_30_days", 3), CancellationToken.None)).StatusCode);
+        Assert.Equal(404u, (await handler(Request("cash_plex_100_usd", 1), CancellationToken.None)).StatusCode);
+        Assert.Equal(404u, (await handler(Request("unknown", 1), CancellationToken.None)).StatusCode);
+        Assert.Equal(3, purchases.Count);
+    }
+
+    [Fact]
+    public async Task Quick_pay_lists_only_catalog_tokens_and_resolves_the_selected_payment_method()
+    {
+        const string api = "eve_public.payment.token.api.";
+        var request = new GatewayRequest([], api + "GetQuickPayRequest", [], null) { AuthenticatedAccountId = 12 };
+        var defaults = ClientReadGateway.Handlers(3724492);
+        var empty = await defaults[request.TypeName](request, default);
+        Assert.Equal(200u, empty.StatusCode);
+        Assert.Equal(api + "GetQuickPayResponse", empty.ResponseTypeName);
+        Assert.Empty(empty.Payload);
+
+        var catalog = NewEdenStoreCatalog.Parse("""
+            {"meta":{"schema":"eve.rs.new-eden-store.v1"},"config":{},"stores":{},"publicOffers":{},
+             "fastCheckout":{"offers":[],"tokensByID":{
+               "7":{"tokenID":7,"creditCard":{"alias":"test","expiry":"12/30"}},
+               "8":{"tokenID":8,"payPal":{"agreementID":"example"}}}}}
+            """);
+        var handlers = ClientReadGateway.Handlers(3724492, storeCatalog: catalog);
+        var list = await handlers[request.TypeName](request, default);
+        Assert.Equal(new long[] { 7, 8 }, SkillPlanWire.Messages(list.Payload, 1).Select(id => SkillPlanWire.VarintOf(id, 1)));
+
+        Task<GatewayAnswer> Get(long id)
+        {
+            var payload = new ProtoWriter();
+            payload.Message(1, ProtoWriter.Identifier(id));
+            return handlers[api + "GetRequest"](request with { TypeUrl = api + "GetRequest", Payload = payload.ToArray() }, default);
+        }
+
+        var card = await Get(7);
+        Assert.Equal(api + "GetResponse", card.ResponseTypeName);
+        var attributes = Assert.Single(ProtoReader.Fields(card.Payload)).Bytes;
+        var creditCard = Assert.Single(SkillPlanWire.Messages(attributes, 4));
+        Assert.Equal("test", SkillPlanWire.StringOf(creditCard, 1));
+        Assert.Equal("12/30", SkillPlanWire.StringOf(creditCard, 2));
+        var paypal = Assert.Single(ProtoReader.Fields((await Get(8)).Payload)).Bytes;
+        Assert.Equal("example", SkillPlanWire.StringOf(Assert.Single(SkillPlanWire.Messages(paypal, 5)), 1));
+        Assert.Equal(404u, (await Get(9)).StatusCode);
     }
 
     [Fact]
@@ -1755,6 +1973,87 @@ public sealed class PublicGatewayTests
             var type = requestPrefix + method + "Request";
             return rig.Gateway.Handlers[type](new GatewayRequest([], type, payload, actor), CancellationToken.None);
         }
+    }
+
+    [Theory]
+    [InlineData("achievement.api.admin.Reset")]
+    [InlineData("achievement.api.admin.ResetAll")]
+    [InlineData("achievement.category.api.admin.Reset")]
+    public async Task Achievement_resets_require_the_active_qa_role_before_accessing_state(string method)
+    {
+        var type = "eve_public." + method;
+        var gateway = new AchievementGateway(null, null!, null!, null!, new HashSet<Guid>(), null,
+            new Dictionary<Guid, int>(), () => 0);
+        var handler = gateway.Handlers()[type + "Request"];
+        var answer = await handler(new GatewayRequest([], type + "Request", [], 42), default);
+        Assert.Equal(403u, answer.StatusCode);
+        Assert.Equal(type + "Response", answer.ResponseTypeName);
+        Assert.Empty(answer.Payload);
+    }
+
+    [Theory]
+    [InlineData("achievement.api.admin.Reset")]
+    [InlineData("achievement.category.api.admin.Reset")]
+    public async Task Unknown_reset_targets_leave_the_tracker_untouched(string method)
+    {
+        var type = "eve_public." + method;
+        var gateway = new AchievementGateway(new AchievementCatalog([], []), null!, null!, null!, new HashSet<Guid>(),
+            null, new Dictionary<Guid, int>(), () => 0, hasQaRole: id => id == 42);
+        var answer = await gateway.Handlers()[type + "Request"](
+            new GatewayRequest([], type + "Request", IdentifierField(1, Guid.NewGuid()), 42), default);
+        Assert.Equal(404u, answer.StatusCode);
+        Assert.Equal(type + "Response", answer.ResponseTypeName);
+    }
+
+    [PgFact]
+    public async Task Achievement_resets_scope_progress_to_one_definition_a_category_tree_or_the_whole_character()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var tracker = new AchievementTrackerStore(rig.Source, rig.CharactersSchema);
+        var titles = new CharacterTitleStore(rig.Source, rig.CharactersSchema);
+        var root = Guid.NewGuid();
+        var child = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var warp = Guid.NewGuid();
+        var legacy = Guid.NewGuid();
+        var unrelated = Guid.NewGuid();
+        var title = Guid.NewGuid();
+        var catalog = new AchievementCatalog(
+            [new(warp, child, 0, 0, []), new(legacy, child, 0, 0, []), new(unrelated, other, 0, 0, [])],
+            [new(root, null, true, []), new(child, root, true, []), new(other, null, true, [])]);
+        var gateway = new AchievementGateway(catalog, tracker, titles, null!, new HashSet<Guid>(), warp,
+            new Dictionary<Guid, int> { [legacy] = 9, [unrelated] = 10 }, () => 800, hasQaRole: id => id == character);
+        var handlers = gateway.Handlers();
+        Task<GatewayAnswer> Reset(string method, Guid? id = null)
+        {
+            var type = "eve_public.achievement." + method + "Request";
+            return handlers[type](new GatewayRequest([], type, id is { } value ? IdentifierField(1, value) : [], character), default);
+        }
+
+        await tracker.WriteAsync(character, [(9, 134273341290000000L), (10, 134273362100000000L)], [("client_openMap", 3)], 100);
+        await tracker.RecordWarpAsync(character, 200);
+        Assert.True(await titles.ClaimAchievementRewardsAsync(character, 1, legacy, Guid.NewGuid(), [Guid.NewGuid()], true,
+            async (connection, transaction, _, ct) => { await titles.GrantAsync(connection, transaction, character, title, 300, ct); }));
+        Assert.Equal(404u, (await Reset("api.admin.Reset", Guid.NewGuid())).StatusCode);
+        Assert.Equal(404u, (await Reset("category.api.admin.Reset", Guid.NewGuid())).StatusCode);
+        Assert.Equal(200u, (await Reset("api.admin.Reset", legacy)).StatusCode);
+        Assert.Equal(10, Assert.Single((await tracker.ReadAsync(character))!.Completed).AchievementId);
+        Assert.True(await tracker.HasEverWarpedAsync(character));
+        Assert.Equal(200u, (await Reset("category.api.admin.Reset", root)).StatusCode);
+        Assert.Null(await tracker.FirstWarpAtAsync(character));
+        Assert.True(await tracker.HasEverWarpedAsync(character));
+        Assert.Equal(1L, await titles.OwnedCountAsync(character));
+        Assert.Single(await titles.ClaimedAchievementRewardsAsync(character));
+        Assert.Single((await tracker.ReadAsync(character))!.EventCounts);
+        Assert.True(await tracker.RecordWarpAsync(character, 400));
+        Assert.Equal(200u, (await Reset("api.admin.ResetAll")).StatusCode);
+        var restored = new AchievementTrackerStore(rig.Source, rig.CharactersSchema);
+        Assert.False(await restored.HasEverWarpedAsync(character));
+        Assert.Empty((await restored.ReadAsync(character))!.Completed);
+        Assert.Empty((await restored.ReadAsync(character))!.EventCounts);
+        Assert.Empty(await titles.ClaimedAchievementRewardsAsync(character));
+        Assert.Equal(0L, await titles.OwnedCountAsync(character));
     }
 
     [PgFact]

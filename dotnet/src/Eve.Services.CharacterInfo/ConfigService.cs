@@ -86,12 +86,51 @@ public sealed partial class ConfigService(
         }
     }
 
-    /// <summary>
-    /// The stations that were removed from the game. The static data has no such list. The client reads the answer only when it is
-    /// not empty (eveCfg.py:750-752), so the empty list is the answer for "none".
-    /// </summary>
+    // eveCfg.py:749-752 consumes columns and values() from a stationID-indexed rowset.
     [Method("GetOldStationData")]
-    public PyValue GetOldStationData(ServiceCall call) => new PyList([]);
+    public PyValue GetOldStationData(ServiceCall call) => OldStations.Reply;
+
+    private static class OldStations
+    {
+        // EveJS services/config/oldStations.json (24.02). Keep celestial names only, omitting player-written suffixes.
+        // These locations are historical records and must never become dockable StationCatalog entries.
+        internal static readonly IReadOnlyDictionary<long, PyPackedRow> Rows = Load();
+        internal static readonly PyValue Reply = CachedRows();
+
+        private static IReadOnlyDictionary<long, PyPackedRow> Load()
+        {
+            using var data = typeof(ConfigService).Assembly.GetManifestResourceStream("Eve.Services.CharacterInfo.OldStations")
+                ?? throw new InvalidOperationException("Missing historical station data.");
+            using var document = System.Text.Json.JsonDocument.Parse(data);
+            var descriptor = Descriptor.FromHeader(new PyObjectEx(ObjectExKind.Ex1,
+                Py.Tuple(new PyToken("blue.DBRowDescriptor"), Py.Tuple(Py.Tuple(
+                    Py.Tuple(new PyStr("stationID"), new PyInt(3)),
+                    Py.Tuple(new PyStr("stationName"), new PyInt(130)),
+                    Py.Tuple(new PyStr("x"), new PyInt(5)),
+                    Py.Tuple(new PyStr("y"), new PyInt(5)),
+                    Py.Tuple(new PyStr("z"), new PyInt(5)),
+                    Py.Tuple(new PyStr("stationTypeID"), new PyInt(3)),
+                    Py.Tuple(new PyStr("solarSystemID"), new PyInt(3)),
+                    Py.Tuple(new PyStr("orbitID"), new PyInt(3)),
+                    Py.Tuple(new PyStr("ownerID"), new PyInt(3))))), [], []));
+            return document.RootElement.EnumerateArray().ToDictionary(row => row[0].GetInt64(), row =>
+                new PyPackedRow(descriptor, [
+                    new PyInt(row[0].GetInt32()), new PyWString(row[1].GetString()!),
+                    new PyReal(row[2].GetDouble()), new PyReal(row[3].GetDouble()), new PyReal(row[4].GetDouble()),
+                    new PyInt(row[5].GetInt32()), new PyInt(row[6].GetInt32()), new PyInt(row[7].GetInt32()), new PyInt(row[8].GetInt32()),
+                ]));
+        }
+
+        private static PyValue CachedRows()
+        {
+            var index = new PyObjectEx(ObjectExKind.Ex2,
+                Py.Tuple(Py.Tuple(new PyToken("carbon.common.script.sys.crowset.CIndexedRowset")),
+                    Py.Dict(("header", Rows.Values.First().Descriptor.Header), ("idName", new PyStr("stationID")),
+                        ("columnName", new PyStr("stationID")))), [],
+                [.. Rows.Select(pair => new KeyValuePair<PyValue, PyValue>(new PyInt(pair.Key), pair.Value))]);
+            return ObjectCaching.MethodResult(index, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), reuseEncodedPayload: true);
+        }
+    }
 
     /// <summary>
     /// Local sale averages and the adjusted prices also used for industry settlement.
@@ -265,7 +304,7 @@ public sealed partial class ConfigService(
     public async ValueTask<PyValue> GetMultiLocationsEx(ServiceCall call)
     {
         var ids = RequestedIds(call, includeZero: true);
-        var structureIds = ids.Where(id => id > 0 && stations.Get(id) is null &&
+        var structureIds = ids.Where(id => id > 0 && stations.Get(id) is null && !OldStations.Rows.ContainsKey(id) &&
             (id > int.MaxValue || solarSystems.Get((int)id) is null)).ToArray();
         var structureNames = readStructureNames is null || structureIds.Length == 0
             ? new Dictionary<long, string>()
@@ -310,6 +349,11 @@ public sealed partial class ConfigService(
             else if (id <= int.MaxValue && solarSystems.Get((int)id) is { } system)
             {
                 rows.Add(LocationRow(id, system.Name, system.Id));
+            }
+            else if (OldStations.Rows.TryGetValue(id, out var historical))
+            {
+                var values = historical.Values;
+                rows.Add(Row(values[0], values[1], values[6], values[2], values[3], values[4], PyNone.Instance));
             }
             else if (structureNames.TryGetValue(id, out var structureName) && !string.IsNullOrWhiteSpace(structureName))
             {

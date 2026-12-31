@@ -1,11 +1,56 @@
+using System.Text.Json.Nodes;
+using Eve.Services.Core;
 using Eve.Wallet;
 
 namespace Eve.Host.PublicGateway;
+
+internal sealed record PlexVaultOrder(long AccountId, long? CharacterId, long? RecipientId, JsonObject Offer,
+    long Quantity, string CorrelationId);
 
 internal static class PlexVaultGateway
 {
     private const string TransactionApi = "eve_public.plex.vault.transaction.api.";
     internal const string BalanceChangedNotice = "eve_public.plex.vault.api.BalanceChangedNotice";
+
+    internal const string PurchaseRequest = "eve_public.plex.vault.api.PurchaseRequest";
+
+    // store/client/payment/purchase/messenger/request_messenger.py:61-73 sends a user request.
+    // newEdenStoreGatewayService.js:445-476 returns an empty receipt and distinguishes insufficient funds.
+    internal static GatewayHandler Purchase(Func<PlexVaultOrder, CancellationToken, ValueTask<bool>> settle) => async (request, token) =>
+    {
+        static GatewayAnswer Answer(uint status) => new(status, "", "eve_public.plex.vault.api.PurchaseResponse", []);
+        if (request.AuthenticatedAccountId is not > 0)
+            return Answer(401);
+        var identifier = SkillPlanWire.Message(request.Payload, 1) ?? ReadOnlyMemory<byte>.Empty;
+        var id = SkillPlanWire.StringOf(identifier, 1).Trim();
+        var quantity = SkillPlanWire.VarintOf(request.Payload, 2);
+        var catalog = NewEdenStoreCatalog.Default;
+        if (!catalog.StoreEnabled || request.CorrelationUuid.Length == 0 || quantity is < 0 or > uint.MaxValue ||
+            catalog.Root["publicOffers"]?[id]?["plexPriceInCents"] is null ||
+            catalog.Root["stores"]?["4"]?["offers"] is not JsonArray offers ||
+            offers.OfType<JsonObject>().FirstOrDefault(o => o["storeOfferID"]?.GetValue<string>() == id) is not { } offer)
+            return Answer(404);
+
+        long? recipient = null;
+        if (SkillPlanWire.Message(request.Payload, 3) is { } gift)
+        {
+            var character = SkillPlanWire.Message(gift, 3) ?? ReadOnlyMemory<byte>.Empty;
+            recipient = SkillPlanWire.VarintOf(character, 1);
+            if (recipient <= 0)
+                return Answer(404);
+        }
+
+        var order = new PlexVaultOrder(request.AuthenticatedAccountId.Value, request.CharacterId, recipient,
+            offer, Math.Max(1, quantity), Convert.ToHexString(request.CorrelationUuid));
+        try
+        {
+            return Answer(await settle(order, token) ? 200u : 404u);
+        }
+        catch (InsufficientFundsException)
+        {
+            return Answer(402);
+        }
+    };
 
     public static IReadOnlyDictionary<string, GatewayHandler> HistoryHandlers(PgWalletStore wallets) =>
         new Dictionary<string, GatewayHandler>(StringComparer.Ordinal)

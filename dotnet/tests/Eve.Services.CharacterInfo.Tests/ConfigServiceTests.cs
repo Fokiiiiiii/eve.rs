@@ -276,10 +276,51 @@ public sealed class ConfigServiceTests
     }
 
     [Fact]
-    public void Old_station_data_is_the_empty_list_the_client_skips()
+    public async Task Old_station_cache_and_location_lookups_share_the_historical_coordinates()
     {
-        var service = new ConfigService(null!, null!, null!, null!);
-        Assert.Empty(Assert.IsType<PyList>(service.GetOldStationData(Call("GetOldStationData", [], new ClientSession()))).Items);
+        static string WireText(PyValue value) => Assert.IsType<string>(Eve.Macho.JsSemantics.StringValue(value));
+
+        // EveJS services/config/oldStations.json, first and last rows. eveCfg.py:749-752 indexes by stationID.
+        var service = new ConfigService(null!, null!, new StationCatalog([]), new SolarSystemCatalog([]));
+        var session = new ClientSession();
+        var result = service.GetOldStationData(Call("GetOldStationData", [], session));
+        var cached = Assert.IsType<PyObject>(MarshalCodec.Decode(MarshalCodec.Encode(result)));
+        Assert.Equal(ObjectCaching.ResultClass, WireText(cached.Name));
+        var args = Assert.IsType<PyTuple>(cached.Args).Items;
+        var options = Assert.IsType<PyDict>(args[0]).Entries.ToDictionary(e => WireText(e.Key), e => WireText(e.Value));
+        Assert.Equal("run", options["versionCheck"]);
+        var stream = Assert.IsType<PySubStream>(args[1]);
+        var indexed = Assert.IsType<PyObjectEx>(stream.Decoded ?? MarshalCodec.Decode(stream.Raw));
+        Assert.Equal(ObjectExKind.Ex2, indexed.Kind);
+        var header = Assert.IsType<PyTuple>(indexed.Header).Items;
+        Assert.Equal(new PyToken("carbon.common.script.sys.crowset.CIndexedRowset"), Assert.Single(Assert.IsType<PyTuple>(header[0]).Items));
+        var fields = Assert.IsType<PyDict>(header[1]).Entries.ToDictionary(e => WireText(e.Key), e => e.Value);
+        Assert.Equal("stationID", WireText(fields["columnName"]));
+        Assert.Equal("stationID", WireText(fields["idName"]));
+        var rows = indexed.Dict.ToDictionary(e => Integer(e.Key), e => Assert.IsType<PyPackedRow>(e.Value));
+        Assert.Equal(1217, rows.Count);
+        var row = rows[60014861];
+        Assert.Equal(new[] { "stationID", "stationName", "x", "y", "z", "stationTypeID", "solarSystemID", "orbitID", "ownerID" },
+            row.Descriptor.Columns.Select(c => c.Name));
+        Assert.Equal(new long[] { 3, 130, 5, 5, 5, 3, 3, 3, 3 }, row.Descriptor.Columns.Select(c => c.DbType));
+        Assert.Equal(60014861, Integer(row.Values[0]));
+        Assert.Equal("JZV-F4 V - Moon 1", WireText(row.Values[1]));
+        Assert.Equal(new PyReal(-3831800832000), row.Values[2]);
+        Assert.Equal(new PyReal(744487280640), row.Values[3]);
+        Assert.Equal(new PyReal(3836281282560), row.Values[4]);
+        Assert.Equal(12242, Integer(row.Values[5]));
+        Assert.Equal(30000325, Integer(row.Values[6]));
+        Assert.Equal(0, Integer(row.Values[7]));
+        Assert.Equal(1667598016, Integer(row.Values[8]));
+        Assert.Equal(30000657, Integer(rows[61001146].Values[6]));
+
+        var locations = Rows(await service.GetMultiLocationsEx(Call("GetMultiLocationsEx", [61001146, 60014861], session)),
+            ["locationID", "locationName", "solarSystemID", "x", "y", "z", "locationNameID"]);
+        Assert.Equal("S-E6ES III", WireText(locations[0][1]));
+        Assert.Equal(30000657, Integer(locations[0][2]));
+        Assert.Equal(new PyReal(-102478848000), locations[0][3]);
+        Assert.Equal("JZV-F4 V - Moon 1", WireText(locations[1][1]));
+        Assert.Equal(new PyReal(3836281282560), locations[1][5]);
     }
 
     [Fact]

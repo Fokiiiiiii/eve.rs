@@ -61,6 +61,44 @@ public sealed partial class PersistenceNewEdenStoreRuntime
         if (quantity <= 0 || callId <= 0 || payerId <= 0 || targetId <= 0)
             return PyNone.Instance;
 
+        var fingerprint = RequestFingerprint(request, terms, quantity, payerId, targetId, request.CentsPerPlex);
+        var receiptKey = FormattableString.Invariant($"{request.AuthenticatedUserId}:{request.SessionId}:{callId}");
+        try
+        {
+            return await SettleStorePurchaseAsync(request.AuthenticatedUserId, payerId, targetId, terms, request.OfferData,
+                quantity, request.CentsPerPlex, receiptKey, fingerprint, cancellationToken, request.AfterResponse);
+        }
+        catch (InsufficientFundsException)
+        {
+            return PyNone.Instance;
+        }
+    }
+
+    internal async ValueTask<bool> PurchasePlexVaultAsync(PlexVaultOrder order, CancellationToken cancellationToken)
+    {
+        if (!TryReadStorePurchaseTerms(order.Offer, out var terms))
+            return false;
+        var catalog = NewEdenStoreCatalog.Default.Root;
+        var scale = PositiveJson(catalog["config"]?["centsPerPlex"]);
+        if (scale <= 0 || terms.PlexPrice <= 0 ||
+            PositiveJson(catalog["publicOffers"]?[terms.StoreOfferId]?["plexPriceInCents"]) != checked(terms.PlexPrice * scale))
+            return false;
+
+        // A user request can arrive before character selection (storeState.js:562-587).
+        var actor = order.CharacterId ?? sessions.OfUser(order.AccountId).FirstOrDefault(s => !s.IsClosed)?.CharacterId
+            ?? (await characters.ForAccountAsync(checked((int)order.AccountId), cancellationToken)).FirstOrDefault()?.Id;
+        if (actor is not > 0)
+            return false;
+        var receiptKey = FormattableString.Invariant($"vault:{order.AccountId}:{order.CorrelationId}");
+        var fingerprint = FormattableString.Invariant($"{terms.StoreOfferId}|{order.Quantity}|{order.CharacterId}|{order.RecipientId}");
+        return await SettleStorePurchaseAsync(order.AccountId, actor.Value, order.RecipientId ?? actor.Value, terms,
+            order.Offer, order.Quantity, scale, receiptKey, fingerprint, cancellationToken) is not PyNone;
+    }
+
+    private async ValueTask<PyValue> SettleStorePurchaseAsync(long payerAccountId, long payerId, long targetId,
+        StorePurchaseTerms terms, JsonObject offer, long quantity, long centsPerPlex, string receiptKey, string fingerprint,
+        CancellationToken cancellationToken, Action<Action>? afterResponse = null)
+    {
         long totalCost;
         long itemQuantity;
         long mctSlotCount;
@@ -73,14 +111,13 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             subscriptionExtension = terms.Kind == "omega"
                 ? TimeSpan.FromDays(checked(terms.DurationDays * quantity))
                 : TimeSpan.Zero;
-            _ = checked(totalCost * request.CentsPerPlex);
+            _ = checked(totalCost * centsPerPlex);
         }
         catch (OverflowException)
         {
             return PyNone.Instance;
         }
 
-        var payerAccountId = request.AuthenticatedUserId;
         var payer = await characters.GetAsync(payerId, cancellationToken).ConfigureAwait(false);
         var target = await characters.GetAsync(targetId, cancellationToken).ConfigureAwait(false);
         if (payer is null || target is null || payer.AccountId != payerAccountId)
@@ -96,9 +133,6 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             ? DeliveryStationId(target, targetId)
             : 0;
 
-        var fingerprint = RequestFingerprint(
-            request, terms, quantity, payerId, targetId, request.CentsPerPlex);
-        var receiptKey = $"{payerAccountId.ToString(CultureInfo.InvariantCulture)}:{request.SessionId.ToString(CultureInfo.InvariantCulture)}:{callId.ToString(CultureInfo.InvariantCulture)}";
         var now = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs());
         var balance = 0L;
         PlexVaultEntry? payment = null;
@@ -149,7 +183,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
                     await plexWallets.RecordPlexInvoiceAsync(connection, transaction, payerAccountId, payment.Id,
                         invoice, cancellationToken).ConfigureAwait(false);
                 }
-                else if (StoredJson.Text(request.OfferData["name"]) is { Length: > 0 } offerName)
+                else if (StoredJson.Text(offer["name"]) is { Length: > 0 } offerName)
                 {
                     var gifted = targetId != payerId;
                     var invoice = new PlexInvoice(Guid.NewGuid(), 1021275, gifted ? 1028862 : 1021292, payerId,
@@ -256,7 +290,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
                 [new RowUpsert(receiptKey, receiptRow.ToJsonString())], [], ownerFence, cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is InsufficientFundsException or WalletNotFoundException or MoneyLimitException)
+        catch (Exception exception) when (exception is WalletNotFoundException or MoneyLimitException)
         {
             return PyNone.Instance;
         }
@@ -304,8 +338,13 @@ public sealed partial class PersistenceNewEdenStoreRuntime
         }
         else if (terms.Kind == "item")
         {
-            foreach (var session in sessions.OfUser(fulfillmentAccountId))
-                session.SendNotification("OnRedeemingTokensUpdated", "userid");
+            // storePurchaseSettlementState.js:504-522; redeemsvc.py:162-168 reloads the queue
+            // before scattering OnRedeemingTokensUpdated locally.
+            void RefreshQueue() => sessions.Of(targetId)?.SendNotification("OnRedeemingQueueUpdated", "clientID");
+            if (afterResponse is null)
+                RefreshQueue();
+            else
+                afterResponse(RefreshQueue);
         }
 
         return ToPyValue(PurchaseResponse(terms, quantity, totalCost, balance, payerId, targetId));

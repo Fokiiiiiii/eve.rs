@@ -55,7 +55,14 @@ public partial class HostServerTests
         var offers = Assert.IsType<PyDict>(await Read(4, "GetOffersForUser"));
         var plex = Assert.Single(offers.Entries);
         Assert.Equal(new PyBytes(Encoding.UTF8.GetBytes("plex")), plex.Key);
-        Assert.Empty(Assert.IsType<PyList>(plex.Value).Items);
+        var packs = Assert.IsType<PyList>(plex.Value).Items;
+        Assert.Equal(9, packs.Count);
+        var first = Assert.IsType<PyObject>(packs[0]);
+        Assert.Equal("util.KeyVal", JsSemantics.StringValue(first.Name));
+        var fields = Assert.IsType<PyDict>(first.Args).Entries.ToDictionary(e => JsSemantics.StringValue(e.Key)!, e => e.Value);
+        Assert.Equal(new PyInt(400100), fields["offerID"]);
+        Assert.Equal(new PyInt(100), fields["baseQuantity"]);
+        Assert.Equal("USD", JsSemantics.StringValue(fields["currency"]));
 
         var (buy, _) = await Invoke(5, "BuyOffer", new PyDict([
             new KeyValuePair<PyValue, PyValue>(new PyStr("machoVersion"), new PyInt(1)),

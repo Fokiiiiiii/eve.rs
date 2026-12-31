@@ -977,6 +977,52 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task Vault_purchase_debits_once_delivers_the_order_and_replays_after_restart()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var host = await BuildHostAsync();
+        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var pilot = await CreatePilotAsync(source, station, Guid.NewGuid().ToString("N")[..16], plex: 210);
+        var sink = new Sink();
+        var session = new ClientSession(sink) { SessionId = 19, UserId = 1, CharacterId = pilot };
+        Assert.IsType<CharacterSessions>(host.CharacterSessions).Enter(pilot, session);
+
+        GatewayRequest Order(uint quantity)
+        {
+            var identifier = new ProtoWriter();
+            identifier.String(1, "pilot_resculpt_certificate");
+            var payload = new ProtoWriter();
+            payload.Message(1, identifier.ToArray());
+            payload.Uint(2, quantity);
+            payload.Bool(4, true);
+            return new GatewayRequest(Guid.NewGuid().ToByteArray(), "eve_public.plex.vault.api.PurchaseRequest",
+                payload.ToArray(), null) { AuthenticatedAccountId = 1 };
+        }
+
+        var request = Order(2);
+        var buy = host.PublicGateway!.Handlers[request.TypeName];
+        var results = await Task.WhenAll(buy(request, default), buy(request, default));
+        Assert.All(results, result => Assert.Equal(200u, result.StatusCode));
+        Assert.Equal(402u, (await buy(Order(1), default)).StatusCode);
+        Assert.Equal(404u, (await buy(Order(1) with { CorrelationUuid = request.CorrelationUuid }, default)).StatusCode);
+        Assert.Equal(10L, await PlexBalanceAsync(host.Registry.Lookup("vaultManager")!, session, 1));
+        Assert.Equal("OnRedeemingQueueUpdated", Assert.Single(Notifications(sink)).Name);
+        _hosts.Remove(host);
+        await host.ShutdownAsync();
+
+        var restarted = await BuildHostAsync();
+        Assert.Equal(200u, (await restarted.PublicGateway!.Handlers[request.TypeName](request, default)).StatusCode);
+        var wallets = new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA"));
+        Assert.Equal(10L, (await wallets.GetAsync(pilot))!.Plex);
+        Assert.Single(await wallets.ReadPlexLogIdsAsync(1));
+        var tokens = await restarted.Registry.Lookup("userSvc")!.CallAsync(Call(session, "GetRedeemTokens", 2, []));
+        var row = Assert.IsType<PyPackedRow>(Assert.Single(Assert.IsType<PyObjectEx>(tokens).List)).Fields()
+            .ToDictionary(field => field.Key, field => field.Value);
+        Assert.Equal(new PyInt(CertificateTypeId), row["typeID"]);
+        Assert.Equal(new PyInt(2), row["quantity"]);
+    }
+
+    [PgFact]
     public async Task Store_purchases_settle_on_the_host_wire_and_replay_receipts_after_restart()
     {
         await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
@@ -1138,9 +1184,13 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         });
         var (itemResult, itemNotifications) = await StoreWireCallAsync(front, open, 503, "pilot_resculpt_certificate", 1, pilot);
         Assert.Equal(new PyInt(100), ValueField(Assert.IsType<PyDict>(itemResult), "spent"));
-        Assert.Equal(new[] { "OnRedeemingTokensUpdated" }, itemNotifications);
-        Assert.Equal(new[] { ("OnRedeemingTokensUpdated", "userid") },
-            Notifications(alternateSink).Select(notification => (notification.Name, notification.IdType)));
+        Assert.Empty(itemNotifications);
+        var refresh = Assert.IsType<Send>(await front.ReceiveAsync());
+        var refreshPacket = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(refresh.Payload)));
+        Assert.Equal(MachoMessage.Notification, refreshPacket.Type);
+        Assert.Equal("OnRedeemingQueueUpdated", refreshPacket.Dest.BroadcastId);
+        Assert.Equal("clientID", refreshPacket.Dest.IdType);
+        Assert.Empty(Notifications(alternateSink));
         var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
         var redeemSession = new ClientSession(new Sink()) { UserId = userId, CharacterId = pilot };
         var redeemService = host.Registry.Lookup("userSvc")!;
@@ -1192,7 +1242,9 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
             store.CallAsync(concurrentCall).AsTask());
         AssertSamePurchaseResponse(concurrentResults[0], concurrentResults[1]);
         Assert.Equal(new PyInt(1_315), ValueField(Assert.IsType<PyDict>(concurrentResults[0]), "balance"));
-        Assert.Equal(new[] { "OnRedeemingTokensUpdated" }, Notifications(concurrentSink).Select(notification => notification.Name));
+        Assert.Empty(Notifications(concurrentSink));
+        concurrentSession.RunAfterResponse();
+        Assert.Equal("OnRedeemingQueueUpdated", Assert.Single(Notifications(concurrentSink)).Name);
         Assert.Equal(2, Assert.IsType<PyObjectEx>(await redeemService.CallAsync(Call(redeemSession, "GetRedeemTokens", 510, []))).List.Count);
         Assert.Equal(0, Quantity(await items.OwnedByAsync(pilot), CertificateTypeId));
         Assert.Equal(1_315L, await PlexBalanceAsync(host.Registry.Lookup("vaultManager")!, concurrentSession, 510));
@@ -1308,6 +1360,7 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
                 ("is_game_time", PyBool.True),
                 ("store_id", new PyInt(4)))));
         AssertSamePurchaseResponse(itemResult, MarshalCodec.Decode(MarshalCodec.Encode(replay)));
+        replaySession.RunAfterResponse();
         Assert.Empty(replaySink.Packets);
         Assert.Equal(2, Assert.IsType<PyObjectEx>(await restarted.Registry.Lookup("userSvc")!.CallAsync(
             Call(replaySession, "GetRedeemTokens", 511, []))).List.Count);
@@ -1376,7 +1429,9 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         Assert.Equal(new PyStr("0"), entries["fake_china_funnel_enabled"]);
         Assert.Equal(new PyStr(""), entries["fake_buy_plex_offer_url"]);
         Assert.Equal(new PyStr("1"), entries["use_shell_execute_to_buy_plex_offer"]);
-        Assert.Equal(new PyStr("[]"), entries["fake_fast_checkout_plex_offers"]);
+        var packs = System.Text.Json.Nodes.JsonNode.Parse(Assert.IsType<PyStr>(entries["fake_fast_checkout_plex_offers"]).Value)!.AsArray();
+        Assert.Equal(9, packs.Count);
+        Assert.Equal("[500,\"USD\",25]", packs[2]!.ToJsonString());
     }
 
     private static ServiceCall FastCheckoutBuy(ClientSession session, long offerId, long callId) => new()

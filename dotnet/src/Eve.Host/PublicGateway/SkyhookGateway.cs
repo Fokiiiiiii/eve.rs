@@ -15,6 +15,7 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
         Add("GetSolarSystemsWithTheftVulnerableSkyhooks", (_, _, _) => Vulnerable(null));
         Add("GetTheftVulnerableSkyhooksInSolarSystem", (_, payload, _) => Vulnerable(IdOf(payload)));
         Add("GetAllByCorporation", Corporation);
+        Add("admin.ModifyReagents", ModifyReagents);
         Add("Activate", (character, payload, token) => SetActive(character, payload, true, token));
         Add("Deactivate", (character, payload, token) => SetActive(character, payload, false, token));
 
@@ -61,6 +62,43 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
         if (corporation <= 0 || await skyhooks.CorporationOfAsync(character, token) != corporation)
             return (403, []);
         return (200, List(skyhooks.All.Where(hook => hook.CorporationId == corporation), null));
+    }
+
+    // sovereignty/skyhook/client/messenger.py:140-166 and sovereigntyGatewayService.js:1132-1175.
+    private async Task<(uint, byte[])> ModifyReagents(long character, byte[] payload, CancellationToken token)
+    {
+        if (sessions.Of(character) is not { } session || !GameMasterRoles.Has(session, GameMasterRoles.Gml))
+            return (403, []);
+        if (skyhooks.Get(IdOf(payload)) is not { } hook)
+            return (404, []);
+        if (skyhooks.ReagentOf(hook) is not { } definition || ReadStock(payload, definition.TypeId, now()) is not { } stock)
+            return (400, []);
+        return (await skyhooks.SetReagentStockAsync(hook, character, stock, token), []);
+    }
+
+    internal static SkyhookReagentStock? ReadStock(ReadOnlyMemory<byte> payload, int type, long nowMs)
+    {
+        SkyhookReagentStock? stock = null;
+        foreach (var entry in SkillPlanWire.Messages(payload, 2))
+        {
+            var reagent = SkillPlanWire.Message(entry, 6) ?? SkillPlanWire.Message(entry, 1);
+            var secured = SkillPlanWire.VarintOf(entry, 2);
+            var unsecured = SkillPlanWire.VarintOf(entry, 3);
+            if (reagent is null || SkillPlanWire.VarintOf(reagent.Value, 1) != type ||
+                secured is < 0 or > uint.MaxValue || unsecured is < 0 or > uint.MaxValue)
+                return null;
+            var cycle = nowMs;
+            if (SkillPlanWire.Message(entry, 5) is { } timestamp)
+            {
+                var seconds = SkillPlanWire.VarintOf(timestamp, 1);
+                var nanos = SkillPlanWire.VarintOf(timestamp, 2);
+                if (seconds < 0 || seconds > DateTimeOffset.MaxValue.ToUnixTimeSeconds() || nanos is < 0 or >= 1_000_000_000)
+                    return null;
+                cycle = seconds * 1000 + nanos / 1_000_000;
+            }
+            stock = new SkyhookReagentStock(secured, unsecured, cycle);
+        }
+        return stock;
     }
 
     private async Task<(uint, byte[])> SetActive(long character, byte[] payload, bool active, CancellationToken token)
@@ -218,7 +256,7 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
         var simulation = new ProtoWriter();
         simulation.Uint(1, (ulong)stock.Secured);
         simulation.Uint(2, (ulong)stock.Unsecured);
-        simulation.Message(3, Id(stock.CycleAtMs / 1000));
+        simulation.Message(3, ProtoWriter.Timestamp(stock.CycleAtMs));
         var writer = new ProtoWriter();
         writer.Message(idField, Id(type));
         writer.Message(4, simulation.ToArray());

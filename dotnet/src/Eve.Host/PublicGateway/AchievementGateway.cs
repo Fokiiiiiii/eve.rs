@@ -6,7 +6,7 @@ namespace Eve.Host.PublicGateway;
 internal sealed class AchievementGateway(AchievementCatalog? catalog, AchievementTrackerStore tracker, CharacterTitleStore titles,
     CharacterTitleRewardService titleRewards, IReadOnlySet<Guid> knownTitles, Guid? warpAchievement,
     IReadOnlyDictionary<Guid, int> legacyBindings, Func<long> now, Func<long, bool>? hasOmega = null,
-    AchievementRewardGrants? otherGrants = null)
+    AchievementRewardGrants? otherGrants = null, Func<long, bool>? hasQaRole = null)
 {
     private const string Achievement = "eve_public.achievement.api.";
     private const string Category = "eve_public.achievement.category.api.";
@@ -154,6 +154,43 @@ internal sealed class AchievementGateway(AchievementCatalog? catalog, Achievemen
             return (claimed ? 200u : 410u, []);
         });
 
+        // achievement_system/client/repository/message_bus/request_messenger.py:145,210,223.
+        // achievementGatewayService.js:400-435 checks the connected character's QA role first.
+        AddReset(Achievement + "admin.Reset");
+        AddReset(Category + "admin.Reset", category: true);
+        AddReset(Achievement + "admin.ResetAll", all: true);
+
+        void AddReset(string method, bool category = false, bool all = false)
+        {
+            handlers.Add(method + "Request", async (request, ct) =>
+            {
+                GatewayAnswer Answer(uint status) => new(status, "", method + "Response", []);
+                if (request.CharacterId is not { } character || hasQaRole?.Invoke(character) != true)
+                    return Answer(403);
+
+                var selected = new HashSet<Guid>();
+                if (category)
+                {
+                    var id = Id(request.Payload, 1);
+                    if (catalog is null || !catalog.Categories.ContainsKey(id))
+                        return Answer(404);
+                    foreach (var definition in catalog.Achievements.Values)
+                        if (InCategory(catalog, definition, id))
+                            selected.Add(definition.Id);
+                }
+                else if (!all)
+                {
+                    var id = Id(request.Payload, 1);
+                    if (catalog is null || !catalog.Achievements.ContainsKey(id))
+                        return Answer(404);
+                    selected.Add(id);
+                }
+                var completions = selected.Where(legacyBindings.ContainsKey).Select(key => legacyBindings[key]).ToArray();
+                await tracker.ResetAsync(character, completions, warpAchievement is { } warp && selected.Contains(warp), all, now(), ct);
+                return Answer(200);
+            });
+        }
+
         return handlers;
 
         void Add(string prefix, string method, Func<long, ReadOnlyMemory<byte>, bool, CancellationToken, Task<(uint Status, byte[] Payload)>> body,
@@ -172,6 +209,14 @@ internal sealed class AchievementGateway(AchievementCatalog? catalog, Achievemen
                 return new GatewayAnswer(status, "", response, payload);
             });
         }
+    }
+
+    private static bool InCategory(AchievementCatalog definitions, AchievementDefinition achievement, Guid category)
+    {
+        for (Guid? current = achievement.CategoryId; current is { } id; current = definitions.Categories[id].ParentId)
+            if (id == category)
+                return true;
+        return false;
     }
 
     private bool UsableReward(AchievementReward reward) =>

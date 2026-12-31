@@ -239,6 +239,12 @@ public partial class HostServerTests
         Assert.Contains(new PyInt(40_009_077), blacklist.Items);
         Assert.Contains(new PyInt(40_487_634), blacklist.Items);
         Assert.DoesNotContain(new PyInt(40_000_001), blacklist.Items);
-        Assert.Empty(Assert.IsType<PyList>(await Call(3, "GetOldStationData")).Items);
+        var cached = Assert.IsType<PyObject>(await Call(3, "GetOldStationData"));
+        Assert.Equal(ObjectCaching.ResultClass, WireText(cached.Name));
+        var stream = Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(cached.Args).Items[1]);
+        var oldStations = Assert.IsType<PyObjectEx>(stream.Decoded ?? MarshalCodec.Decode(stream.Raw));
+        Assert.Equal(1217, oldStations.Dict.Count);
+        var station = Assert.IsType<PyPackedRow>(Assert.Single(oldStations.Dict, entry => entry.Key == new PyInt(61001146)).Value);
+        Assert.Equal(new PyInt(30000657), station.Values[6]);
     }
 }

@@ -68,7 +68,9 @@ public sealed class NewEdenStoreCatalogTests
         Assert.True(catalog.UseShellExecuteToBuyPlexOffer);
         Assert.Equal("FAST_CHECKOUT_UNAVAILABLE", catalog.FakeFastCheckoutResponse);
         var packs = JsonNode.Parse(catalog.FastCheckoutPlexOffers)!.AsArray();
-        Assert.Empty(packs);
+        Assert.Equal(9, packs.Count);
+        Assert.Equal("[100,\"USD\",5]", packs[0]!.ToJsonString());
+        Assert.Equal("[20000,\"USD\",650]", packs[8]!.ToJsonString());
     }
 
     [Fact]

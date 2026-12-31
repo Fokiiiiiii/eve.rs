@@ -41,6 +41,48 @@ public sealed class SkyhookReagentTests
         Assert.Equal(0, SkillPlanWire.VarintOf(SkillPlanWire.Message(paused.ToArray(), 5)!.Value, 1));
     }
 
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(6, false)]
+    public void Skyhook_stock_request_keeps_both_bays_and_the_cycle_time(int idField, bool useNow)
+    {
+        const long at = 1_800_000_000_123;
+        var request = ModifyStock(42, idField, useNow ? null : at);
+        Assert.Equal(new SkyhookReagentStock(12, 35, useNow ? at + 1000 : at),
+            SkyhookGateway.ReadStock(request, Reagent, at + 1000));
+        Assert.Null(SkyhookGateway.ReadStock(request, Reagent + 1, at));
+    }
+
+    [Fact]
+    public async Task Skyhook_stock_changes_require_a_connected_game_master()
+    {
+        var routes = new Dictionary<string, GatewayHandler>();
+        var sessions = new CharacterSessions();
+        sessions.Enter(42, new ClientSession { CharacterId = 42 });
+        new SkyhookGateway(null!, sessions, 3_396_210, () => 0, new NoticeHub(), null!).Register(routes);
+        var answer = await routes[ModifyRequest](new GatewayRequest([], ModifyRequest, ModifyStock(55, 1, null), 42), default);
+        Assert.Equal(403u, answer.StatusCode);
+        Assert.Equal("eve_public.sovereignty.skyhook.api.admin.ModifyReagentsResponse", answer.ResponseTypeName);
+    }
+
+    private const string ModifyRequest = "eve_public.sovereignty.skyhook.api.admin.ModifyReagentsRequest";
+
+    private static byte[] ModifyStock(long id, int idField, long? timestamp)
+    {
+        var entry = new ProtoWriter();
+        entry.Message(idField, ProtoWriter.Identifier(Reagent));
+        entry.Uint(2, 12);
+        entry.Uint(3, 35);
+        if (timestamp is { } at)
+            entry.Message(5, ProtoWriter.Timestamp(at));
+        else
+            entry.Bool(4, true);
+        var request = new ProtoWriter();
+        request.Message(1, ProtoWriter.Identifier(id));
+        request.Message(2, entry.ToArray());
+        return request.ToArray();
+    }
+
     [Fact]
     public void Harvest_carries_rounding_across_updates_and_spills_into_the_other_bay()
     {
@@ -523,6 +565,19 @@ public sealed class SkyhookReagentTests
         Assert.Equal(200u, answer.StatusCode);
         var stock = SkillPlanWire.Message(SkillPlanWire.Message(answer.Payload, 2)!.Value, 4)!.Value;
         Assert.Equal((26L, 41L), (SkillPlanWire.VarintOf(stock, 1), SkillPlanWire.VarintOf(stock, 2)));
+
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        var modify = new GatewayRequest([], ModifyRequest, ModifyStock(skyhookId, 1, rig.Now), character);
+        var updated = await gateway[ModifyRequest](modify, default);
+        Assert.Equal(200u, updated.StatusCode);
+        var changed = new SkyhookReagentStock(12, 35, rig.Now);
+        Assert.Equal(changed, notices.Last());
+        var afterEdit = NewStore();
+        await afterEdit.LoadAsync();
+        Assert.Equal(changed, afterEdit.Get(skyhookId)!.ReagentStock);
+        rig.Now += 3_600_000;
+        await restarted.SettleAsync();
+        Assert.Equal(new SkyhookReagentStock(32, 56, rig.Now, 50), restarted.Get(skyhookId)!.ReagentStock);
 
         async Task<long> Take()
         {

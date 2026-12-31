@@ -83,6 +83,11 @@ public sealed class StoreOffersServiceTests
         Assert.Same(response, result);
         Assert.Equal(1, providerCalls);
         var purchase = Assert.IsType<StoreOfferPurchaseRequest>(received);
+        var refreshed = false;
+        purchase.AfterResponse!(() => refreshed = true);
+        Assert.False(refreshed);
+        call.Session.RunAfterResponse();
+        Assert.True(refreshed);
         Assert.Equal(9001L, purchase.AuthenticatedUserId);
         Assert.Equal(new PyLong(781234), purchase.OperationId);
         Assert.Same(call.Args[0], purchase.Offer);

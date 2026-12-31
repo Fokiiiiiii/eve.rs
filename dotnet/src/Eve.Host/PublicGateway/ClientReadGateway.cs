@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Text.Json.Nodes;
+using Eve.Data;
 using Eve.Insurgency;
 using Eve.Services.Core;
 
@@ -18,10 +20,16 @@ internal static class ClientReadGateway
     private const string ShipEntitlementGetAllResponse = "eve_public.entitlement.character.GetAllResponse";
 
     public static IReadOnlyDictionary<string, GatewayHandler> Handlers(long clientBuild, OmegaLicenses? omegaLicenses = null, ShipLogoGateway? shipLogos = null,
-        StructurePaintworkGateway? paintworks = null, InsurgencyStore? insurgency = null, string? contentSchema = null)
+        StructurePaintworkGateway? paintworks = null, InsurgencyStore? insurgency = null, string? contentSchema = null,
+        NewEdenStoreCatalog? storeCatalog = null)
     {
+        storeCatalog ??= NewEdenStoreCatalog.Default;
         var handlers = new Dictionary<string, GatewayHandler>(StringComparer.Ordinal)
         {
+            ["eve_public.ai.assistant.chat.api.QueryRequest"] = GuidanceGateway.Query,
+            ["eve_public.payment.purchase.api.CostRequest"] = PurchaseCost(storeCatalog),
+            ["eve_public.payment.token.api.GetQuickPayRequest"] = QuickPayTokens(storeCatalog),
+            ["eve_public.payment.token.api.GetRequest"] = QuickPayToken(storeCatalog),
             [CampaignGetAllRequest] = (_, _) => Empty(CampaignGetAllResponse),
             [StructurePaintworkGetAllRequest] = CharacterEmpty(StructurePaintworkGetAllResponse),
             [StructurePaintworkGetRequest] = (request, _) => Task.FromResult(request.CharacterId is null
@@ -47,8 +55,6 @@ internal static class ClientReadGateway
         AddReads("eve_public.campaign.trigger.eventmatch.definition.api.", ["GetAll"]);
 
         AddReads("eve_public.operation.recommendation.", ["Get"]);
-        // The client treats 404 as no custom palette; an empty 200 would be interpreted as colors.
-        AddReads("eve_public.cosmetic.corporation.palette.api.", [], ["Get", "GetOwn"]);
 
         foreach (var (name, handler) in MapTagsGateway.Handlers(clientBuild))
             handlers[name] = handler;
@@ -78,6 +84,68 @@ internal static class ClientReadGateway
     private static GatewayHandler CharacterEmpty(string responseType) => (request, _) => request.CharacterId is null
         ? Task.FromResult(new GatewayAnswer(400, "no active character", responseType, []))
         : Empty(responseType);
+
+    // newEdenStoreGatewayService.js:315-368 and store/client/payment/token/quick_pay_token.py:19,72.
+    private static GatewayHandler QuickPayTokens(NewEdenStoreCatalog catalog) => (_, _) =>
+    {
+        var response = new ProtoWriter();
+        if (catalog.Root["fastCheckout"]?["tokensByID"] is JsonObject tokens)
+        {
+            foreach (var (_, token) in tokens)
+            {
+                var id = StoredJson.Integer(token?["tokenID"]);
+                if (id is > 0 and <= uint.MaxValue)
+                    response.Message(1, ProtoWriter.Identifier(id));
+            }
+        }
+        return Task.FromResult(new GatewayAnswer(200, "", "eve_public.payment.token.api.GetQuickPayResponse", response.ToArray()));
+    };
+
+    private static GatewayHandler QuickPayToken(NewEdenStoreCatalog catalog) => (request, _) =>
+    {
+        const string responseType = "eve_public.payment.token.api.GetResponse";
+        var identifier = SkillPlanWire.Message(request.Payload, 1) ?? ReadOnlyMemory<byte>.Empty;
+        var id = SkillPlanWire.VarintOf(identifier, 1);
+        if (id is <= 0 or > uint.MaxValue ||
+            catalog.Root["fastCheckout"]?["tokensByID"]?[id.ToString(CultureInfo.InvariantCulture)] is not JsonObject token)
+            return Task.FromResult(new GatewayAnswer(404, "", responseType, []));
+
+        var attributes = new ProtoWriter();
+        if (token["creditCard"] is JsonObject card)
+        {
+            var creditCard = new ProtoWriter();
+            creditCard.String(1, StoredJson.Text(card["alias"]));
+            creditCard.String(2, StoredJson.Text(card["expiry"]));
+            attributes.Message(4, creditCard.ToArray());
+        }
+        else if (token["payPal"] is JsonObject paypal)
+        {
+            var agreement = new ProtoWriter();
+            agreement.String(1, StoredJson.Text(paypal["agreementID"]));
+            attributes.Message(5, agreement.ToArray());
+        }
+        var response = new ProtoWriter();
+        response.Message(1, attributes.ToArray());
+        return Task.FromResult(new GatewayAnswer(200, "", responseType, response.ToArray()));
+    };
+
+    // newEdenStoreGatewayService.js:156-170 uses basis points and discards fractional cents.
+    internal static GatewayHandler PurchaseCost(NewEdenStoreCatalog catalog) => (request, _) =>
+    {
+        var amount = checked((uint)SkillPlanWire.VarintOf(request.Payload, 1));
+        var currency = SkillPlanWire.StringOf(request.Payload, 2);
+        var rate = catalog.DefaultCashTaxRatePoints;
+        var tax = checked((uint)((ulong)amount * rate / 10_000));
+        var cost = new ProtoWriter();
+        cost.Uint(1, amount);
+        cost.Uint(2, tax);
+        cost.Uint(3, checked(amount + tax));
+        cost.Uint(4, rate);
+        cost.String(5, currency.Length == 0 ? "USD" : currency);
+        var response = new ProtoWriter();
+        response.Message(1, cost.ToArray());
+        return Task.FromResult(new GatewayAnswer(200, "", "eve_public.payment.purchase.api.CostResponse", response.ToArray()));
+    };
 
     public static GatewayHandler PlexBalance(Func<long, CancellationToken, Task<long>> readBalance) => async (request, cancellationToken) =>
     {

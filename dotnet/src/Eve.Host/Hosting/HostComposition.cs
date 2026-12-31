@@ -290,6 +290,7 @@ internal static class HostComposition
             var insurgency = new Eve.Insurgency.InsurgencyStore(source, Env("EVE_INSURGENCY_SCHEMA", Eve.Insurgency.InsurgencyStore.DefaultSchema));
             foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild, gatewayOmega, logoGateway, paintworks, insurgency, foundations.Content.Schema))
                 gateway[name] = handler;
+            new PublicGateway.CorporationPaletteGateway(contractCharacters, contractCorporations).Register(gateway);
             foreach (var (name, handler) in PublicGateway.StargateLockGateway.Handlers(character =>
                 characterSessions?.Of(character) is { } session ? space?.ActiveEmanationLock(session) : null))
                 gateway[name] = handler;
@@ -442,7 +443,8 @@ internal static class HostComposition
                 new AchievementTrackerStore(source, titleSchema), titleStore, titleRewards, titles, warpAchievement, legacyAchievements, clock,
                 account => gatewayOmega.ActiveStoredLicense(account) is not null,
                 new PublicGateway.AchievementRewardGrants(contractCharacters, contractWallets, contractSkills, contractItems,
-                    new ItemTypeCatalog(sde), characterSessions));
+                    new ItemTypeCatalog(sde), characterSessions),
+                character => characterSessions?.Of(character) is { } session && GameMasterRoles.Has(session, GameMasterRoles.Qa));
             foreach (var (name, handler) in achievements.Handlers())
                 gateway[name] = handler;
             if (space is not null && definitions.Achievements is not null && warpAchievement is not null)
@@ -496,6 +498,8 @@ internal static class HostComposition
                 gateway[name] = handler;
             gateway["eve_public.plex.vault.api.BalanceRequest"] = PublicGateway.ClientReadGateway.PlexBalance(async (account, token) =>
                 await skinrWallets.ReadPlexVaultBalanceAsync(await gatewayCharacters.PlexOwnerIdsAsync(checked((int)account), token), token));
+            if (modGame is { } game)
+                gateway[PublicGateway.PlexVaultGateway.PurchaseRequest] = PublicGateway.PlexVaultGateway.Purchase(game.Redeeming.PurchasePlexVaultAsync);
             foreach (var (name, handler) in PublicGateway.PlexVaultGateway.HistoryHandlers(skinrWallets))
                 gateway[name] = handler;
             var authority = new PublicGateway.GatewayAuthority(

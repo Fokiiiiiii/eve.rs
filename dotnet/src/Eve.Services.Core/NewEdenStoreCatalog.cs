@@ -26,6 +26,9 @@ public sealed class NewEdenStoreCatalog
 
     public bool StoreEnabled => Config["enabled"]?.GetValue<bool>() ?? false;
 
+    public uint DefaultCashTaxRatePoints =>
+        checked((uint)Math.Max(0, Config["defaultCashTaxRatePoints"]?.GetValue<decimal>() ?? 0));
+
     public bool FastCheckoutEnabled => false;
 
     /// <summary>The in-client store remains disabled until Host composition connects a payment settlement provider.</summary>
@@ -44,8 +47,6 @@ public sealed class NewEdenStoreCatalog
     {
         get
         {
-            if (!FastCheckoutEnabled)
-                return "[]";
             var tuples = new JsonArray();
             foreach (var offer in FastCheckoutOffers.OfType<JsonObject>())
             {

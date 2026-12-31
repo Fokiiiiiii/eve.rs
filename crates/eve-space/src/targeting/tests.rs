@@ -494,6 +494,20 @@ fn a_station_can_be_locked_and_is_told_to_no_one_but_the_ones_who_look_on() {
 }
 
 #[test]
+fn a_gate_cloaked_ship_cannot_be_locked_until_it_appears() {
+    let (mut scene, now) = crowd(2);
+    let target = scene.pilots.get_mut(&B).unwrap();
+    target.jump_cloaked = true;
+    target.jump_cloak_until = Some(now + SECOND);
+    let order = Order::Lock(ship_id(B));
+    assert_eq!(refusal(&scene.target_order(A, order.clone(), now)).reason, "TARGET_NOT_FOUND");
+    assert!(scene.pilots[&A].targeting.is_empty());
+    scene.poll(now + SECOND);
+    scene.target_order(A, order, now + SECOND);
+    assert_eq!(scene.pilots[&A].targeting.pending_targets(), [ship_id(B)]);
+}
+
+#[test]
 fn some_things_cannot_be_locked_and_the_client_is_told_which() {
     let (mut scene, t) = crowd(2);
     let refused = |scene: &mut Scene, target: i64| refusal(&scene.target_order(B, Order::Lock(target), t));
@@ -1554,7 +1568,7 @@ fn battery_refuses_a_target_beyond_its_range_or_that_cannot_be_targeted() {
 #[test]
 fn a_protected_warping_or_cloaked_ship_is_refused_as_a_battery_target() {
     type Change = fn(&mut Scene, i64);
-    let cases: [(Change, &str); 3] = [
+    let cases: [(Change, &str); 4] = [
         (
             |scene, now| scene.pilots.get_mut(&B).unwrap().protected_until = now + 60 * SECOND,
             "TARGET_INVULNERABLE",
@@ -1567,6 +1581,7 @@ fn a_protected_warping_or_cloaked_ship_is_refused_as_a_battery_target() {
             },
             "TARGET_WARPING",
         ),
+        (|scene, _| scene.pilots.get_mut(&B).unwrap().jump_cloaked = true, "TARGET_NOT_FOUND"),
         (|scene, _| scene.pilots.get_mut(&B).unwrap().cloak = CloakState::Cloaked, "TARGET_NOT_FOUND"),
     ];
     for (case, (change, reason)) in cases.iter().enumerate() {

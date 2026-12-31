@@ -267,8 +267,10 @@ impl Scene {
                 None => true,
             },
             Course::Orbit { distance, .. } => match course_target {
-                Some(target) => orbit_direction(ship, from, distance, target)
-                    .is_none_or(|thrust| dot(thrust, normal) <= 0.0),
+                Some(target) => {
+                    orbit_direction(ship, from, distance, target, super::stamp_at(pilot.settled_at))
+                        .is_none_or(|thrust| dot(thrust, normal) <= 0.0)
+                }
                 None => true,
             },
             Course::Warp { .. } => true,

@@ -322,6 +322,8 @@ fn an_orbit_order_circles_the_ship_it_names_and_a_follow_order_follows_it() {
         scene.pilots[&squadron].ship.course,
         Course::Follow { target, range } if target == pilot_ship && range == 300.0
     ));
+    assert_eq!(scene.pilots[&squadron].ship.speed_fraction, 0.5);
+    assert!(actions_named(&told, "SetSpeedFraction").is_empty());
     // a target that is not in the scene is refused and the squadron keeps its course
     let told = scene.fighter_order(
         PLAYER,
@@ -373,7 +375,10 @@ fn a_recalled_squadron_lands_when_it_is_within_reach_of_its_ship_and_the_host_is
 #[test]
 fn a_squadron_sent_to_a_point_flies_there_and_is_told_the_point_as_the_reference_does() {
     let (mut scene, squadron, _) = launched();
-    let start = scene.pilots[&squadron].ship.position;
+    scene.poll(LATER + SECOND);
+    let fighter = &mut scene.pilots.get_mut(&squadron).unwrap().ship;
+    fighter.velocity = eve_destiny::Vec3::new(400.0, 0.0, 0.0);
+    let start = fighter.position;
     let point = [start.x + 2_000.0, start.y, start.z];
     let order =
         scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::GotoPoint { point }, LATER + SECOND);
@@ -384,7 +389,9 @@ fn a_squadron_sent_to_a_point_flies_there_and_is_told_the_point_as_the_reference
     let told = run(&mut scene, LATER + 2 * SECOND, 200);
     let at = scene.pilots[&squadron].ship.position;
     let apart = ((at.x - point[0]).powi(2) + (at.y - point[1]).powi(2) + (at.z - point[2]).powi(2)).sqrt();
-    assert!(apart < 5.0, "{apart} m from the point, {told:?}");
+    // 201 one-second steps, tau 0.1 s. From 400 m/s the first five cover 2 km;
+    // the next coasts 40 m past the point before fourth-power braking brings it back.
+    assert!((apart - 34.301_250).abs() < 1e-5, "{apart} m from the point, {told:?}");
     // a squadron sent to a point is not recalled or launched by it
     assert!(scene.is_fighter(squadron));
 }
@@ -758,6 +765,14 @@ fn a_kamikaze_squadron_closes_in_on_its_target_detonates_and_is_destroyed() {
     let (mut scene, squadron, _) = launched();
     rat_at(&mut scene, 3_000.0);
     let before = points_of(&scene, RAT_SHIP, LATER);
+    // Start four seconds of cruise outside the activation radius, with no lateral velocity.
+    scene.poll(LATER + SECOND);
+    let rat = &scene.pilots[&scene.session_of(RAT_SHIP).unwrap()].ship;
+    let mut start = rat.position;
+    start.x -= rat.spec.radius + scene.pilots[&squadron].ship.spec.radius + 500.0 + 4.0 * 400.0;
+    let fighter = &mut scene.pilots.get_mut(&squadron).unwrap().ship;
+    fighter.position = start;
+    fighter.velocity = eve_destiny::Vec3::new(400.0, 0.0, 0.0);
     let told = scene.activate(squadron, kamikaze(RAT_SHIP, 500.0, 5_000.0), LATER + SECOND);
     assert!(told.iter().any(|out| matches!(out, Out::Accepted { command: 17, .. })), "{told:?}");
     // the squadron flies to within its range of the rat first (the reference's approach), and has not yet detonated
@@ -765,14 +780,18 @@ fn a_kamikaze_squadron_closes_in_on_its_target_detonates_and_is_destroyed() {
         scene.pilots[&squadron].ship.course,
         Course::Follow { target, range } if target == RAT_SHIP && range == 500.0
     ));
-    let told = poll_all(&mut scene, LATER + SECOND, 60);
+    let early = poll_all(&mut scene, LATER + SECOND, 3);
+    assert!(
+        !early.iter().any(|out| matches!(out, Out::Destroyed { ship_id, .. } if *ship_id == SQUADRON_SHIP))
+    );
+    let told = scene.poll(LATER + 5 * SECOND);
     assert!(
         told.iter().any(|out| matches!(out, Out::Destroyed { ship_id, .. } if *ship_id == SQUADRON_SHIP)),
         "the squadron detonates and is destroyed: {told:?}"
     );
     assert!(scene.session_of(SQUADRON_SHIP).is_none(), "a detonated squadron is out of the scene");
     let hurt =
-        scene.session_of(RAT_SHIP).is_none_or(|_| points_of(&scene, RAT_SHIP, LATER + 61 * SECOND) < before);
+        scene.session_of(RAT_SHIP).is_none_or(|_| points_of(&scene, RAT_SHIP, LATER + 5 * SECOND) < before);
     assert!(hurt, "the rat took the detonation");
 }
 

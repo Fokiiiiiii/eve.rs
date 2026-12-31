@@ -28,8 +28,8 @@ impl Scene {
         if distance(pilot.ship.position, gate.position) > reach {
             return refused("TOO_FAR_FROM_GATE");
         }
-        // The gate launches the ship directly into warp, including on short room transfers.
-        let warp = self.begin_warp_with(session, code, None, destination, 0.0, now, true);
+        // A normal room warp aligns first. Short room transfers use EntityWarpIn.
+        let warp = self.begin_warp_with(session, code, None, destination, 0.0, now, Some(gate_id));
         if warp.iter().any(|out| matches!(out, Out::Refused { .. } | Out::TargetRefused { .. })) {
             return warp;
         }
@@ -48,7 +48,7 @@ fn distance(a: Vec3, b: Vec3) -> f64 {
 mod tests {
     use super::*;
     use crate::link::DisruptorPlacement;
-    use crate::scene::tests::{NOON, SESSION, STATION, spec, system};
+    use crate::scene::tests::{NOON, SESSION, STATION, full_actions_of, spec, system};
 
     const GATE: i64 = 990_000_000_600;
 
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn a_warp_to_a_placed_gate_ends_next_to_it() {
-        // the pilot flies a while, then warps to the gate 200 km away: the warp ends at the gate's centre (the range is 0), not a gate's radius short of it
+        // A warp to zero aims within appConst.warpJitterRadius of the gate centre.
         let (mut scene, ship0) = scene_with_gate(200_000.0);
         let gate = scene.deployables[&GATE].position;
         scene.command(SESSION, Command::SetSpeedFraction(1.0), NOON);
@@ -208,6 +208,10 @@ mod tests {
             !out.iter().any(|o| matches!(o, Out::Refused { .. })),
             "the warp to the gate is refused: {out:?}"
         );
+        let Course::Warp { raw_destination, .. } = scene.pilots[&SESSION].ship.course else {
+            panic!("missing warp");
+        };
+        assert!(distance(raw_destination, gate) <= 2_500.0);
         // Stop can cancel alignment. Try to interrupt only after the ship has entered warp.
         for _ in 0..15 {
             now += TICKS_PER_SECOND;
@@ -247,9 +251,9 @@ mod tests {
             ])
         );
         let at = scene.pilots[&SESSION].ship.position;
-        let distance = ((at.x - gate.x).powi(2) + (at.y - gate.y).powi(2) + (at.z - gate.z).powi(2)).sqrt();
         assert!(scene.pilots[&SESSION].flight.is_none(), "the warp is over");
-        assert!(distance < 1_000.0, "the pilot is {distance:.0} m from the gate after the warp");
+        assert!(distance(at, raw_destination) < 1_000.0);
+        assert!(distance(at, gate) <= scene.deployables[&GATE].acceleration_gate_reach(spec().radius));
 
         let next = scene.command(
             SESSION,
@@ -260,6 +264,23 @@ mod tests {
             next.iter().any(|out| matches!(out, Out::Accepted { .. })),
             "a second warp is accepted: {next:?}"
         );
+    }
+
+    #[test]
+    fn keeping_at_activation_range_brings_a_ship_close_enough_to_use_an_acceleration_gate() {
+        let reach = crate::deployable::Deployable::GATE_ACTIVATION_RANGE;
+        let (mut scene, start) = scene_with_gate(reach + spec().radius + 20.0);
+        scene.pilots.get_mut(&SESSION).unwrap().ship.velocity = Vec3::ZERO;
+        let destination = Vec3::new(start.x + 200_000.0, start.y, start.z);
+        let transit = Command::AccelerationGateTransit { gate_id: GATE, destination };
+        assert_eq!(refusal(&scene.command(SESSION, transit, NOON)), "TOO_FAR_FROM_GATE");
+        scene.command(SESSION, Command::FollowBall { target_id: GATE, range: reach }, NOON);
+        let at = NOON + 5 * TICKS_PER_SECOND;
+        let position = scene.ship(SESSION, at).unwrap().position;
+        let gate = &scene.deployables[&GATE];
+        assert!(distance(position, gate.position) < gate.acceleration_gate_reach(spec().radius));
+        let out = scene.command(SESSION, transit, at);
+        assert!(out.iter().any(|event| matches!(event, Out::Accepted { command: 34, .. })), "{out:?}");
     }
 
     #[test]
@@ -281,13 +302,31 @@ mod tests {
                 scene.command(SESSION, Command::AccelerationGateTransit { gate_id: GATE, destination }, NOON);
             assert!(started.iter().any(|out| matches!(out, Out::Accepted { command: 34, .. })));
 
+            let warp = scene.pilots[&SESSION].ship.ball().warp_state.unwrap();
+            if room_distance == other_grid {
+                assert_eq!(warp.effect_stamp, -1.0);
+            } else {
+                assert_eq!(warp.effect_stamp, f64::from(stamp_at(NOON) - 5));
+            }
             let mut updates = Vec::new();
             for second in 1..=60 {
                 updates.extend(scene.poll(NOON + second * TICKS_PER_SECOND));
             }
             assert!(scene.pilots[&SESSION].flight.is_none(), "the gate warp did not finish");
             assert!(distance(scene.pilots[&SESSION].ship.position, destination) < 1.0);
-            assert!(started.iter().any(|out| action_names(out).iter().any(|name| name == "EntityWarpIn")));
+            let actions: Vec<_> = started.iter().flat_map(full_actions_of).collect();
+            let names: Vec<_> = actions.iter().map(|(name, _)| name.as_str()).collect();
+            let gate_fx = if room_distance == other_grid {
+                assert_eq!(names, ["OnSpecialFX", "OnSpecialFX", "SetSpeedFraction", "WarpTo"]);
+                assert_eq!(actions[1].1[5], text("effects.Warping"));
+                &actions[0].1
+            } else {
+                assert_eq!(names, ["EntityWarpIn", "OnSpecialFX"]);
+                &actions[1].1
+            };
+            assert_eq!(gate_fx[0], id(GATE));
+            assert_eq!(gate_fx[3], id(spec().ship_id));
+            assert_eq!(gate_fx[5], text("effects.WarpGateEffect"));
             assert!(updates.iter().any(|out| matches!(out, Out::WarpExited { session: SESSION })));
             assert!(updates.iter().any(|out| {
                 let actions = action_names(out);

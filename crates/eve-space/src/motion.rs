@@ -1,19 +1,19 @@
 //! How a ship moves: it eases towards the speed it is asked for (the carbon integrator, as the client integrates it), along a heading that is
 //! set, or that follows from a target (approaching it, circling it).
 //!
-//! orbiting) is worked out in steps of at most a quarter of a second.
+//! Orbit guidance uses the simulation stamp so each ship turns in its own orbital plane.
 use eve_destiny::{DESTINY_SPACE_FRICTION, Vec3, integrate_carbon_motion};
 
 use crate::ship::{Course, Ship};
 
-const MAX_STEP: f64 = 0.25;
+pub(crate) const DESTINY_TICK_SECONDS: f64 = 1.0;
 
 /// What a ship follows or orbits: where it is, how it moves and how big it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Target {
     pub position: Vec3,
     pub radius: f64,
-    /// Zero for a body; a ship that is followed is followed as it moves (the follower keeps up instead of lagging by the time it takes to ease in).
+    /// Used to recover the target position at the start of each step.
     pub velocity: Vec3,
 }
 
@@ -32,7 +32,7 @@ fn add(a: Vec3, b: Vec3) -> Vec3 {
     Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z)
 }
 
-fn scale(a: Vec3, k: f64) -> Vec3 {
+pub(crate) fn scale(a: Vec3, k: f64) -> Vec3 {
     Vec3::new(a.x * k, a.y * k, a.z * k)
 }
 
@@ -88,9 +88,10 @@ impl Kinematics {
     }
 }
 
-/// How long a body takes to reach the speed it is asked for, in seconds: its mass times its inertia over the friction of space.
-pub(crate) fn agility_seconds(body: &Kinematics) -> f64 {
-    (body.mass * body.agility / DESTINY_SPACE_FRICTION).max(0.05)
+/// A ball with no inertia attribute uses 1. A missing mass gives a one-second response.
+fn inertial_mass(body: &Kinematics) -> f64 {
+    let agility = if body.agility > 0.0 { body.agility } else { 1.0 };
+    if body.mass > 0.0 { body.mass * agility } else { DESTINY_SPACE_FRICTION }
 }
 
 /// The speed the body is asked to fly at, in metres a second.
@@ -101,9 +102,7 @@ fn cruise(body: &Kinematics) -> f64 {
 /// Moves the body for `seconds` under a thrust that carries it to `speed` along `thrust_direction` (the acceleration is the steady speed over the time
 /// it takes).
 pub(crate) fn integrate(body: &mut Kinematics, thrust_direction: Vec3, speed: f64, seconds: f64) {
-    let inertial_mass = body.mass * body.agility;
-    // the thrust whose equilibrium is `speed` (drag over inertia), not clamped to the agility floor of `agility_seconds`: a light body (a wreck a
-    // beam pulls, 10 kg) is not held to the floor a ship's inertia never reaches
+    let inertial_mass = inertial_mass(body);
     let thrust = speed * DESTINY_SPACE_FRICTION / inertial_mass.max(1e-9);
     let motion = integrate_carbon_motion(
         body.position,
@@ -124,85 +123,68 @@ pub(crate) fn integrate_ship(ship: &mut Ship, thrust_direction: Vec3, speed: f64
     body.write_ship(ship);
 }
 
-/// How much of its range a following body keeps: it settles a little inside it, so that a body told to follow at the docking range is in it.
-const FOLLOW_STANDOFF_SHARE: f64 = 0.999;
-/// How many times the body's reaction time it eases its approach over (the speed it asks for falls with its distance to the point it makes for).
-const APPROACH_EASE: f64 = 3.0;
-/// The distance and speed under which a following body is taken to have arrived and is set down at the point.
-const ARRIVED_DISTANCE: f64 = 1.0;
-const ARRIVED_SPEED: f64 = 1.0;
-
-/// as the point comes near, so that the body comes to rest at it.
-fn follow_step(body: &mut Kinematics, range: f64, target: Target, seconds: f64) {
-    let standoff = range * FOLLOW_STANDOFF_SHARE + body.radius + target.radius;
-    approach_step(body, standoff, target, seconds);
+/// Follow range is measured between the two surfaces.
+fn follow_speed(body: &mut Kinematics, range: f64, target: Target) -> f64 {
+    let standoff = range + body.radius + target.radius;
+    approach_speed(body, standoff, target)
 }
 
-/// rest with a standoff of nothing, so the body stops on the point).
-fn approach_step(body: &mut Kinematics, standoff: f64, target: Target, seconds: f64) {
+/// A coordinate order uses a stationary target with zero standoff.
+fn approach_speed(body: &mut Kinematics, standoff: f64, target: Target) -> f64 {
     let away = sub(body.position, target.position);
     let outward = unit(away).unwrap_or(Vec3::new(1.0, 0.0, 0.0));
     let point = add(target.position, scale(outward, standoff));
     let separation = sub(point, body.position);
-    let distance = length(separation);
-    if distance < ARRIVED_DISTANCE && length(body.velocity) < ARRIVED_SPEED {
-        body.position = point;
-        body.velocity = Vec3::ZERO;
-        return;
-    }
+    let speed = cruise(body);
     let Some(direction) = unit(separation) else {
-        integrate(body, body.direction, 0.0, seconds);
-        return;
+        return 0.0;
     };
     body.direction = direction;
-    let closing = cruise(body).min(distance / (APPROACH_EASE * agility_seconds(body)));
-    // a target that moves is kept up with: the body flies at the speed it closes at plus the target's own
-    let wanted = add(scale(direction, closing), target.velocity);
-    let speed = length(wanted).min(cruise(body));
-    let Some(course) = unit(wanted) else {
-        integrate(body, direction, 0.0, seconds);
-        return;
+    // Inside one tick's cruise distance the thrust falls as the fourth power of the remaining gap.
+    let zone = speed * DESTINY_TICK_SECONDS;
+    let distance = length(separation);
+    if distance < zone { speed * (distance / zone).powi(4) } else { speed }
+}
+
+/// The orbital plane precesses by one milliradian per Destiny tick. Its initial latitude is ship-specific.
+fn orbit_axis(ship_id: i64, stamp: u32) -> Vec3 {
+    let phase = f64::from(stamp) * 0.001;
+    let (sin_lon, cos_lon) = phase.sin_cos();
+    let (sin_lat, cos_lat) = (phase + (ship_id & 0xffff) as f64).sin_cos();
+    let truncate = |v: f64| (v * 1e7).trunc() / 1e7;
+    Vec3::new(truncate(cos_lon * cos_lat), truncate(sin_lat), truncate(sin_lon * cos_lat))
+}
+
+/// Express the thrust in the plane spanned by the inward radius and the local tangent.
+/// Outside the circle, aim at its tangent point. Within the 200 m transition, turn that
+/// heading toward the local tangent. Inside the circle the radial component points out.
+pub(crate) fn orbit_direction(
+    ship: &Ship,
+    at: Vec3,
+    distance: f64,
+    target: Target,
+    stamp: u32,
+) -> Option<Vec3> {
+    if ship.spec.max_velocity * ship.speed_fraction <= 0.0 {
+        return None;
+    }
+    let radius = distance + ship.spec.radius + target.radius;
+    let offset = sub(target.position, at);
+    let gap = length(offset) - radius;
+    let inward = unit(offset).unwrap_or(Vec3::new(0.0, 0.0, 1.0));
+    let tangent = unit(cross(orbit_axis(ship.spec.ship_id, stamp), inward)).unwrap_or(Vec3::ZERO);
+    let blend = ((-(gap / 200.0).powi(2)).exp() * 1e7).trunc() / 1e7;
+    let angle = if gap > 0.0 {
+        let bearing = (radius / (radius + gap)).asin();
+        bearing + (blend * bearing.cos()).asin()
+    } else {
+        std::f64::consts::PI - blend.asin()
     };
-    body.direction = course;
-    integrate(body, course, speed, seconds);
+    let (along, radial) = angle.sin_cos();
+    unit(add(scale(inward, radial), scale(tangent, along)))
 }
 
-fn orbit_step(body: &mut Kinematics, distance: f64, target: Target, seconds: f64) {
-    let wanted = orbit_wanted(body, distance, target);
-    let speed = cruise(body);
-    let Some(direction) = unit(wanted) else {
-        integrate(body, body.direction, 0.0, seconds);
-        return;
-    };
-    body.direction = direction;
-    integrate(body, direction, length(wanted).min(speed), seconds);
-}
-
-/// The velocity an orbiting body steers for from where it stands: a tangent at its speed, a pull that holds its distance, and the target's own velocity.
-fn orbit_wanted(body: &Kinematics, distance: f64, target: Target) -> Vec3 {
-    let radius = distance + body.radius + target.radius;
-    let away = sub(body.position, target.position);
-    let outward = unit(away).unwrap_or(Vec3::new(1.0, 0.0, 0.0));
-    let up = Vec3::new(0.0, 1.0, 0.0);
-    let tangent = unit(cross(up, outward))
-        .or_else(|| unit(cross(Vec3::new(1.0, 0.0, 0.0), outward)))
-        .unwrap_or(body.direction);
-    let speed = cruise(body);
-    let radial_error = radius - length(away);
-    let pull = scale(outward, radial_error.clamp(-speed, speed));
-    add(add(scale(tangent, speed), pull), target.velocity)
-}
-
-/// The direction an orbiting ship steers in when it stands at `at`: the thrust [`orbit_step`] applies there. EVE.js sets an orbit's target point along
-/// it (its position plus this direction, far off), so the boundary reads it to tell whether the orbit pulls the ship back into a field. None when there is
-/// no thrust.
-pub(crate) fn orbit_direction(ship: &Ship, at: Vec3, distance: f64, target: Target) -> Option<Vec3> {
-    let mut body = Kinematics::of_ship(ship);
-    body.position = at;
-    unit(orbit_wanted(&body, distance, target))
-}
-
-/// and the target then are the same time apart).
+/// The target snapshot is at the end of the interval.
 fn target_at_start(target: Target, remaining: f64) -> Target {
     Target { position: sub(target.position, scale(target.velocity, remaining)), ..target }
 }
@@ -210,36 +192,75 @@ fn target_at_start(target: Target, remaining: f64) -> Target {
 pub(crate) fn pull(body: &mut Kinematics, range: f64, target: Target, seconds: f64) {
     let mut remaining = seconds;
     while remaining > 1e-9 {
-        let step = remaining.min(MAX_STEP);
-        follow_step(body, range, target_at_start(target, remaining), step);
+        let step = remaining.min(DESTINY_TICK_SECONDS);
+        let speed = follow_speed(body, range, target_at_start(target, remaining));
+        integrate(body, body.direction, speed, step);
         remaining -= step;
     }
 }
 
 /// Moves `ship` for `seconds`. `target` is what the ship follows or orbits, when its course has one and the scene knows it.
 pub fn advance(ship: &mut Ship, seconds: f64, target: Option<Target>) {
-    if seconds.is_nan() || seconds <= 0.0 {
+    advance_at(ship, seconds, target, crate::scene::unix_millis_to_filetime(0));
+}
+
+pub(crate) fn advance_at(ship: &mut Ship, seconds: f64, target: Option<Target>, from: i64) {
+    if !seconds.is_finite() || seconds <= 0.0 {
         return;
     }
     let mut body = Kinematics::of_ship(ship);
+    let offset =
+        from.rem_euclid(crate::scene::TICKS_PER_SECOND) as f64 / crate::scene::TICKS_PER_SECOND as f64;
     match (ship.course, target) {
-        (Course::Follow { range, .. }, Some(target)) => pull(&mut body, range, target, seconds),
-        (Course::Orbit { distance, .. }, Some(target)) => {
+        (Course::Stop, _) if body.velocity.y != 0.0 => {
+            // EvolveStop damps the vertical component once at the start of each Destiny tick.
             let mut remaining = seconds;
+            if offset > 0.0 {
+                let step = remaining.min(DESTINY_TICK_SECONDS - offset);
+                integrate(&mut body, ship.direction, 0.0, step);
+                remaining -= step;
+            }
             while remaining > 1e-9 {
-                let step = remaining.min(MAX_STEP);
-                orbit_step(&mut body, distance, target_at_start(target, remaining), step);
+                body.velocity.y *= 0.93 / 1.07;
+                let step = remaining.min(DESTINY_TICK_SECONDS);
+                integrate(&mut body, ship.direction, 0.0, step);
                 remaining -= step;
             }
         }
-        (Course::GotoPoint { point }, _) => {
-            // the point is a place at rest: the body flies to its centre and stays there
-            let goal = Target::at_rest(point, 0.0);
+        (Course::Follow { .. } | Course::Orbit { .. }, Some(_)) | (Course::GotoPoint { .. }, _) => {
             let mut remaining = seconds;
+            let mut tick = crate::scene::stamp_at(from);
+            let mut span = DESTINY_TICK_SECONDS - offset;
+            let mut held = ship.guidance_speed.take().filter(|_| offset > 0.0);
             while remaining > 1e-9 {
-                let step = remaining.min(MAX_STEP);
-                approach_step(&mut body, 0.0, goal, step);
+                let step = remaining.min(span);
+                let speed = held.take().unwrap_or_else(|| match (ship.course, target) {
+                    (Course::Orbit { distance, .. }, Some(target)) => {
+                        let target = target_at_start(target, remaining);
+                        if let Some(direction) = orbit_direction(ship, body.position, distance, target, tick)
+                        {
+                            body.direction = direction;
+                            cruise(&body)
+                        } else {
+                            0.0
+                        }
+                    }
+                    (Course::Follow { range, .. }, Some(target)) => {
+                        follow_speed(&mut body, range, target_at_start(target, remaining))
+                    }
+                    (Course::GotoPoint { point }, _) => {
+                        approach_speed(&mut body, 0.0, Target::at_rest(point, 0.0))
+                    }
+                    _ => unreachable!(),
+                });
+                let heading = body.direction;
+                integrate(&mut body, heading, speed, step);
+                if step < span {
+                    ship.guidance_speed = Some(speed);
+                }
                 remaining -= step;
+                span = DESTINY_TICK_SECONDS;
+                tick = tick.wrapping_add(1);
             }
         }
         _ => {
@@ -284,30 +305,65 @@ mod tests {
     }
 
     #[test]
-    fn a_ship_following_a_target_closes_to_the_standoff_and_stays_there() {
+    fn approach_thrust_falls_to_one_sixteenth_at_half_a_ticks_travel() {
+        let mut s = ship(Course::GotoPoint { point: Vec3::new(50.0, 0.0, 0.0) });
+        s.spec.max_velocity = 100.0;
+        s.spec.mass = 1_000_000.0;
+        s.spec.agility = 1.0;
+        advance(&mut s, 1.0, None);
+        let decay = (-1.0_f64).exp();
+        assert!((s.velocity.x - 6.25 * (1.0 - decay)).abs() < 1e-9);
+        assert!((s.position.x - 6.25 * decay).abs() < 1e-9);
+    }
+
+    #[test]
+    fn position_queries_do_not_change_guidance_during_a_destiny_tick() {
+        let target = Target::at_rest(Vec3::new(2_000.0, 0.0, 0.0), 100.0);
+        for course in [
+            Course::GotoPoint { point: Vec3::new(150.0, 0.0, 0.0) },
+            Course::Follow { target: 7, range: 1_700.0 },
+            Course::Orbit { target: 7, distance: 1_400.0 },
+        ] {
+            let mut whole = ship(course);
+            let mut split = whole.clone();
+            let start = crate::scene::unix_millis_to_filetime(0);
+            advance_at(&mut whole, 3.0, Some(target), start);
+            for quarter in 0..12 {
+                advance_at(
+                    &mut split,
+                    0.25,
+                    Some(target),
+                    start + quarter * crate::scene::TICKS_PER_SECOND / 4,
+                );
+            }
+            assert!(length(sub(whole.position, split.position)) < 1e-8, "{course:?}");
+            assert!(length(sub(whole.velocity, split.velocity)) < 1e-8, "{course:?}");
+        }
+    }
+
+    #[test]
+    fn a_ship_following_a_target_coasts_past_the_standoff_then_returns() {
         let target = Target::at_rest(Vec3::new(50_000.0, 0.0, 0.0), 1_000.0);
         let mut s = ship(Course::Follow { target: 7, range: 2_500.0 });
         advance(&mut s, 200.0, Some(target));
         let standoff = 2_500.0 + 47.0 + 1_000.0;
-        assert!((distance(&s, target) - standoff).abs() < 5.0, "{}", distance(&s, target));
+        // One-second Carbon steps with equilibrium speed 339.25 * min(1, (error / 339.25)^4).
+        assert!((distance(&s, target) - standoff + 17.70825).abs() < 0.001);
         assert!(length(s.velocity) < 1.0, "it has stopped: {}", length(s.velocity));
-        // and a long time later it is still there
         advance(&mut s, 200.0, Some(target));
-        assert!((distance(&s, target) - standoff).abs() < 5.0);
+        assert!((distance(&s, target) - standoff + 17.03954).abs() < 0.001);
     }
 
     #[test]
-    fn a_ship_sent_to_a_point_flies_there_and_stops_on_it() {
+    fn a_ship_sent_to_a_point_brakes_after_overshooting_it() {
         let point = Vec3::new(20_000.0, 0.0, 0.0);
         let mut s = ship(Course::GotoPoint { point });
         s.speed_fraction = 1.0;
         advance(&mut s, 120.0, None);
-        // it settles on the point as a follower settles on its standoff (a few metres, as the follow test allows)
-        assert!(distance(&s, Target::at_rest(point, 0.0)) < 5.0, "{:?}", s.position);
+        assert!((s.position.x - point.x - 19.32205).abs() < 0.001);
         assert!(length(s.velocity) < 1.0, "it has stopped: {}", length(s.velocity));
-        // and a long time later it is still there; a point it has not reached is not reached in one tick
         advance(&mut s, 120.0, None);
-        assert!(distance(&s, Target::at_rest(point, 0.0)) < 5.0);
+        assert!((s.position.x - point.x - 18.60798).abs() < 0.001);
         let mut far = ship(Course::GotoPoint { point });
         far.speed_fraction = 1.0;
         advance(&mut far, 1.0, None);
@@ -323,21 +379,42 @@ mod tests {
     }
 
     #[test]
-    fn a_ship_orbiting_keeps_the_radius_it_was_asked_for() {
+    fn orbit_approach_aims_at_the_tangent_of_the_requested_circle() {
+        // At 5 km from a 3 km orbit the tangent makes a 3-4-5 triangle.
+        let target = Target::at_rest(Vec3::ZERO, 500.0);
+        let mut s = ship(Course::Orbit { target: 7, distance: 2_453.0 });
+        s.position = Vec3::new(-5_000.0, 0.0, 0.0);
+        advance(&mut s, 1.0, Some(target));
+        assert!((s.direction.x - 0.8).abs() < 1e-9);
+        assert!((s.direction.z + 0.6).abs() < 1e-9);
+        // A different orbital normal for the same position reverses the turn.
+        s.spec.ship_id = 4;
+        s.position = Vec3::new(-5_000.0, 0.0, 0.0);
+        s.velocity = Vec3::ZERO;
+        advance(&mut s, 1.0, Some(target));
+        assert!((s.direction.z - 0.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn orbital_inertia_carries_the_ship_outside_the_requested_radius() {
         let target = Target::at_rest(Vec3::ZERO, 500.0);
         let radius = 5_000.0 + 47.0 + 500.0;
         let mut s = ship(Course::Orbit { target: 7, distance: 5_000.0 });
         s.position = Vec3::new(radius, 0.0, 0.0);
         s.velocity = Vec3::new(0.0, 0.0, 339.25);
-        for _ in 0..240 {
-            advance(&mut s, 1.0, Some(target));
-            let error = (distance(&s, target) - radius).abs();
-            assert!(error < radius * 0.05, "left the orbit by {error}");
+        // Independent radial/tangential calculation with tau = 1.163 * 4.0185 s.
+        // Position advances by v_eq + tau * (1 - exp(-1/tau)) * (v - v_eq) each second.
+        let mut peak = 0.0_f64;
+        for tick in 0..240 {
+            advance_at(&mut s, 1.0, Some(target), crate::scene::unix_millis_to_filetime(tick * 1000));
+            peak = peak.max(distance(&s, target) - radius);
+            if tick == 0 {
+                assert!((distance(&s, target) - radius.hypot(339.25)).abs() < 1e-6);
+            }
         }
-        // it has gone round: it is not where it began
-        assert!(
-            sub(s.position, Vec3::new(radius, 0.0, 0.0)).z.abs() > 100.0 || s.position.x < radius - 100.0
-        );
+        assert!((peak - 419.4933).abs() < 0.001);
+        assert!((distance(&s, target) - radius - 296.2017).abs() < 0.001);
+        assert!((s.position.y + 1152.5364).abs() < 0.001);
     }
 
     #[test]
@@ -356,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ship_following_a_target_that_moves_keeps_up_instead_of_lagging_behind_it() {
+    fn a_moving_target_is_followed_at_the_gap_that_sustains_its_speed() {
         let mut s = ship(Course::Follow { target: 7, range: 500.0 });
         s.spec.max_velocity = 500.0;
         let mut target = Target {
@@ -369,8 +446,10 @@ mod tests {
             advance(&mut s, 0.25, Some(target));
         }
         let gap = distance(&s, target);
-        let standoff = 500.0 * FOLLOW_STANDOFF_SHARE + 47.0 + 30.0;
-        assert!((gap - standoff).abs() < 50.0, "it holds its range: {gap} for {standoff}");
+        let standoff = 500.0 + 47.0 + 30.0;
+        // At equilibrium the homing thrust must supply the target's 339 m/s.
+        let lag = 500.0 * (339.0_f64 / 500.0).powf(0.25);
+        assert!((gap - standoff - lag).abs() < 0.01);
         assert!((s.velocity.x - 339.0).abs() < 5.0, "at the target's speed: {:?}", s.velocity);
     }
 
@@ -422,10 +501,10 @@ mod tests {
     }
 
     #[test]
-    fn agility_seconds_is_inertia_over_friction_and_never_below_the_floor() {
-        assert_eq!(agility_seconds(&body(2_000_000.0, 3.0, Vec3::ZERO)), 6.0);
-        assert_eq!(agility_seconds(&body(1_000_000.0, 1.0, Vec3::ZERO)), 1.0);
-        assert_eq!(agility_seconds(&body(1.0, 1.0, Vec3::ZERO)), 0.05);
+    fn inertia_defaults_apply_only_to_missing_values_and_preserve_light_balls() {
+        assert_eq!(inertial_mass(&body(2_000_000.0, 3.0, Vec3::ZERO)), 6_000_000.0);
+        assert_eq!(inertial_mass(&body(10.0, 0.0, Vec3::ZERO)), 10.0);
+        assert_eq!(inertial_mass(&body(0.0, 1.0, Vec3::ZERO)), 1_000_000.0);
     }
 
     #[test]

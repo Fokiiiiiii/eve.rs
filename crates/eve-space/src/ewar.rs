@@ -6,7 +6,7 @@
 //! are the base: what the ship has is the base worked by what lands on it, the percentages of one attribute stacking with the game's penalty. The reference
 //! (`hostileModuleRuntime.js`) keeps the same state in `incomingEffects` and rebuilds the ship's numbers from it.
 use crate::modules::TICK;
-use crate::scene::{Command, Out, Scene, SessionId, TICKS_PER_SECOND};
+use crate::scene::{Out, Scene, SessionId, TICKS_PER_SECOND};
 use crate::wire::{id, real};
 
 /// What the client's HUD calls an ECM jam (the reference's `jammingType` of an ECM module).
@@ -191,8 +191,13 @@ impl Incoming {
 
     /// The points of warp scramble on the ship: it cannot warp while there are any.
     pub(crate) fn scramble_points(&self) -> f64 {
+        self.scramble_points_at(i64::MIN)
+    }
+
+    fn scramble_points_at(&self, at: i64) -> f64 {
         self.records
             .iter()
+            .filter(|record| record.until > at)
             .filter_map(|r| match r.what {
                 Lasting::Scramble { strength, .. } | Lasting::Tackle { strength, .. } => Some(strength),
                 _ => None,
@@ -209,6 +214,10 @@ impl Incoming {
     /// scrambled: a point the status cancels is not a scramble.
     pub(crate) fn scrambled_with(&self, status: f64) -> bool {
         self.scramble_points() + status > 1e-6
+    }
+
+    pub(crate) fn scrambled_at(&self, status: f64, at: i64) -> bool {
+        self.scramble_points_at(at) + status > 1e-6
     }
 
     /// The ships that jam this one (it can lock these and nothing else for as long as any does).
@@ -375,7 +384,7 @@ impl Scene {
         }
         pilot.incoming.upsert(source_ship, module_id, what, until);
         let mut out = self.retune(target, at);
-        // a ship that is still lining up for a warp it can no longer make is stopped (the reference stops it as the scramble lands)
+        // Tether breaks immediately. Alignment checks the remaining points on the next Destiny tick.
         if matches!(what, Lasting::Scramble { .. } | Lasting::Tackle { .. })
             && self
                 .pilots
@@ -383,7 +392,6 @@ impl Scene {
                 .is_some_and(|pilot| pilot.incoming.scrambled_with(self.scramble_status(target)))
         {
             out.extend(self.break_tether(target, at));
-            out.extend(self.cancel_alignment(target, at));
         }
         // and a microwarpdrive that is running on it is stopped when the scrambler blocks one
         if matches!(what, Lasting::Scramble { blocks_mwd: true, .. }) {
@@ -710,17 +718,6 @@ impl Scene {
             out.extend(self.tell_all(session, vec![action]));
         }
         out
-    }
-
-    /// A ship that is lining up for a warp (not yet in it) is stopped.
-    pub(crate) fn cancel_alignment(&mut self, session: SessionId, at: i64) -> Vec<Out> {
-        let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
-        if !pilot.flight.as_ref().is_some_and(crate::flight::Flight::is_aligning) {
-            return Vec::new();
-        }
-        pilot.flight = None;
-        pilot.warp_target = None;
-        self.command(session, Command::Stop, at)
     }
 }
 

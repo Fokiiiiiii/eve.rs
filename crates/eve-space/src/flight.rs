@@ -11,6 +11,7 @@ use crate::warp::{ENTRY_ALIGNMENT, ENTRY_SPEED_FRACTION, Profile, REST_SPEED};
 const TICKS_PER_SECOND: i64 = 10_000_000;
 /// How long before it drops out of warp the client is told the ship is massless again (the reference's lead).
 const DROPOUT_WARNING: f64 = 2.0;
+const MAX_ALIGN_TICKS: i64 = 180;
 
 /// The ship's warp: where it is going and how far along it is.
 #[derive(Debug, Clone)]
@@ -24,7 +25,7 @@ pub struct Flight {
 #[derive(Debug, Clone)]
 enum Phase {
     /// Turning to face the destination at speed; the entry is checked once a second.
-    Aligning { next_check: i64 },
+    Aligning { next_check: i64, deadline: i64 },
     /// In warp: the ship is where the profile puts it along the line from where it entered.
     Warping {
         started_at: i64,
@@ -46,7 +47,7 @@ pub enum Milestone {
     /// The ship has left warp; it is coasting, and the client can issue a new movement order.
     Dropped { at: i64, position: Vec3 },
     /// Alignment was cancelled before the ship could enter warp.
-    Disrupted { at: i64, position: Vec3, velocity: Vec3 },
+    Disrupted { at: i64 },
     /// The ship has slowed to a stop.
     Rest { at: i64, position: Vec3, velocity: Vec3 },
 }
@@ -92,14 +93,24 @@ impl Flight {
             raw_destination,
             stop_distance,
             gate_transit: false,
-            phase: Phase::Aligning { next_check: now + TICKS_PER_SECOND },
+            phase: Phase::Aligning {
+                next_check: now + TICKS_PER_SECOND,
+                deadline: now + MAX_ALIGN_TICKS * TICKS_PER_SECOND,
+            },
         }
     }
 
+    pub(crate) fn align_for_gate(now: i64, destination: Vec3) -> Self {
+        Self { gate_transit: true, ..Self::begin(now, destination, 0.0) }
+    }
+
     pub fn begin_gate(now: i64, destination: Vec3, ship: &mut Ship) -> Self {
-        let mut flight = Self::begin(now, destination, 0.0);
-        flight.gate_transit = true;
-        flight.start_warp(ship, now);
+        let mut flight = Self::align_for_gate(now, destination);
+        // EntityWarpIn presents a curve already five Destiny ticks into flight.
+        let lead = crate::scene::stamp_at(now).min(5);
+        ship.velocity =
+            motion::scale(motion::unit(destination).unwrap_or(ship.direction), crate::warp::ONE_AU);
+        flight.start_warp(ship, now - i64::from(lead) * TICKS_PER_SECOND);
         flight
     }
 
@@ -124,7 +135,7 @@ impl Flight {
             total_distance: total,
             factor: profile.factor,
             active: true,
-            started_at: now,
+            effect_stamp: i64::from(crate::scene::stamp_at(now)),
         };
         self.phase = Phase::Warping {
             started_at: now,
@@ -145,8 +156,11 @@ impl Flight {
         matches!(self.phase, Phase::Aligning { .. })
     }
 
-    pub(crate) fn alignment_check_due(&self, now: i64) -> bool {
-        matches!(self.phase, Phase::Aligning { next_check } if next_check <= now)
+    pub(crate) fn alignment_check_due(&self, now: i64) -> Option<i64> {
+        match self.phase {
+            Phase::Aligning { next_check, .. } if next_check <= now => Some(next_check),
+            _ => None,
+        }
     }
 
     /// Whether the Destiny ball is still in WARP mode. The client enters that mode when WarpTo applies,
@@ -187,7 +201,7 @@ impl Flight {
 
     /// Moves the ship on from `from` to `to`: it stands where the warp puts it at `to` (unless the warp ended: then at the moment it ended).
     pub fn advance(&mut self, ship: &mut Ship, from: i64, to: i64) -> Advance {
-        self.advance_checking_entry(ship, from, to, |_| false)
+        self.advance_checking_entry(ship, from, to, |_, _| false)
     }
 
     pub(crate) fn advance_checking_entry(
@@ -195,13 +209,13 @@ impl Flight {
         ship: &mut Ship,
         from: i64,
         to: i64,
-        disrupted: impl Fn(Vec3) -> bool,
+        disrupted: impl Fn(Vec3, i64) -> bool,
     ) -> Advance {
         let mut milestones = Vec::new();
         let mut at = from;
         loop {
             match &mut self.phase {
-                Phase::Aligning { next_check } => {
+                Phase::Aligning { next_check, deadline } => {
                     if *next_check > to {
                         let span = to - at;
                         let this = self.clone();
@@ -209,21 +223,21 @@ impl Flight {
                         return Advance { milestones, finished_at: None };
                     }
                     let check = *next_check;
+                    let timed_out = check > *deadline;
                     let this = self.clone();
                     this.fly(ship, check - at);
                     at = check;
-                    if this.lined_up(ship) {
-                        if disrupted(ship.position) {
-                            milestones.push(Milestone::Disrupted {
-                                at: check,
-                                position: ship.position,
-                                velocity: ship.velocity,
-                            });
-                            return Advance { milestones, finished_at: Some(check) };
-                        }
+                    if disrupted(ship.position, check) {
+                        milestones.push(Milestone::Disrupted { at: check });
+                        return Advance { milestones, finished_at: Some(check) };
+                    }
+                    if timed_out || this.lined_up(ship) {
                         self.start_warp(ship, check);
-                    } else if let Phase::Aligning { next_check } = &mut self.phase {
+                    } else if let Phase::Aligning { next_check, .. } = &mut self.phase {
                         *next_check += TICKS_PER_SECOND;
+                        if let Course::Warp { effect_stamp, .. } = &mut ship.course {
+                            *effect_stamp -= 1;
+                        }
                     }
                 }
                 Phase::Warping { started_at, origin, direction, profile, activation_speed, announced } => {
@@ -250,7 +264,7 @@ impl Flight {
                         ship.direction = *direction;
                         return Advance { milestones, finished_at: None };
                     }
-                    let at_dropout = (*started_at + ticks(dropout)).min(to);
+                    let at_dropout = (*started_at + ticks(dropout)).clamp(from, to);
                     if self.gate_transit {
                         // Gate transits land at the room entry even when a normal warp would coast past it.
                         ship.position = self.raw_destination;

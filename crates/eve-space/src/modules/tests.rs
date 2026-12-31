@@ -3220,7 +3220,12 @@ fn a_ship_that_is_scrambled_cannot_warp_and_a_scramble_stops_one_that_is_lining_
         holding(MODULE, Remote::Scramble { strength: 1.0, blocks_mwd: false }, "warpScrambler"),
         t + SECOND / 2,
     );
+    assert!(scene.pilots[&B].flight.is_some(), "the next Destiny tick checks the scramble");
+    let out = scene.poll(t + SECOND);
     assert!(scene.pilots[&B].flight.is_none(), "the warp is called off");
+    assert!(out.contains(&Out::WarpExited { session: B }));
+    assert!(out.iter().any(|event| matches!(event, Out::Notify { session: B, .. })
+        && crate::scene::tests::action_names(event) == ["Stop"]));
 }
 
 #[test]
@@ -3243,8 +3248,18 @@ fn warp_regression_hull_core_strength_cancels_points_until_the_total_exceeds_it(
     point(&mut scene, MODULE + 1);
     assert!(scene.pilots[&B].flight.is_some(), "two points do not cancel alignment");
     point(&mut scene, MODULE + 2);
-    assert!(scene.pilots[&B].flight.is_none(), "three points cancel alignment");
-    assert!(matches!(scene.command(B, warp, t).last(), Some(Out::Refused { reason: "WARP_SCRAMBLED", .. })));
+    let source = scene.pilots[&A].ship.spec.ship_id;
+    let target = scene.pilots[&B].ship.spec.ship_id;
+    scene.release(source, MODULE + 2, target, t + SECOND / 2);
+    scene.poll(t + SECOND);
+    assert!(scene.pilots[&B].flight.is_some(), "the third point ended before the alignment check");
+    scene.pilots.get_mut(&B).unwrap().ship.spec.hull_warp_scramble_status = 0.0;
+    scene.poll(t + 2 * SECOND);
+    assert!(scene.pilots[&B].flight.is_none(), "the remaining points overcome the reduced strength");
+    assert!(matches!(
+        scene.command(B, warp, t + 2 * SECOND).last(),
+        Some(Out::Refused { reason: "WARP_SCRAMBLED", .. })
+    ));
 }
 
 #[test]
@@ -4315,6 +4330,36 @@ fn a_tractor_refuses_what_it_cannot_pull() {
 }
 
 #[test]
+fn keeping_at_cargo_transfer_range_brings_a_ship_close_enough_to_loot_a_wreck() {
+    let (mut scene, t) = crowd();
+    let wreck = tractor_wreck(&scene, WRECK);
+    scene.place_wreck(wreck, t);
+    let reach = 2_500.0; // appConst.maxCargoContainerTransferDistance
+    assert!(scene.distance_to_wreck(A, WRECK, t).unwrap() > reach);
+    scene.command(A, crate::scene::Command::FollowBall { target_id: WRECK, range: reach }, t);
+    let at = t + 20 * TICKS_PER_SECOND;
+    assert!(scene.distance_to_wreck(A, WRECK, at).unwrap() < reach);
+}
+
+#[test]
+fn keeping_at_tractor_range_brings_a_locked_wreck_into_the_beams_reach() {
+    let (mut scene, t) = crowd();
+    let wreck = tractor_wreck(&scene, WRECK);
+    scene.place_wreck(wreck, t);
+    let t = lock_for_tractor(&mut scene, WRECK, t);
+    let range = 2_000.0;
+    assert!(scene.distance_to_wreck(A, WRECK, t).unwrap() > range);
+    scene.command(A, crate::scene::Command::FollowBall { target_id: WRECK, range }, t);
+    let at = t + 25 * TICKS_PER_SECOND;
+    assert!(scene.distance_to_wreck(A, WRECK, at).unwrap() < range);
+    let mut tractor = afterburner();
+    tractor.action = Some(Action::Tractor { velocity: 500.0, hold: 500.0, range });
+    tractor.target_id = WRECK;
+    scene.activate(A, tractor, at);
+    assert_eq!(scene.wrecks[&WRECK].pull.unwrap().source_ship, scene.pilots[&A].ship.spec.ship_id);
+}
+
+#[test]
 fn a_tractor_locked_on_a_wreck_out_of_its_reach_is_refused_with_the_range() {
     let (mut scene, t) = crowd();
     let wreck = tractor_wreck(&scene, WRECK);
@@ -4349,7 +4394,7 @@ fn a_tractor_measures_its_reach_from_the_hulls_of_the_ship_and_the_wreck() {
 }
 
 #[test]
-fn a_tractor_pulls_its_locked_wreck_to_the_hold_distance_and_lets_go_when_stopped() {
+fn a_tractor_pulls_its_locked_wreck_toward_the_hold_distance_and_lets_go_when_stopped() {
     let (mut scene, t) = crowd();
     let wreck = tractor_wreck(&scene, WRECK);
     scene.place_wreck(wreck, t);
@@ -4363,7 +4408,17 @@ fn a_tractor_pulls_its_locked_wreck_to_the_hold_distance_and_lets_go_when_stoppe
     assert!(!accepted.iter().any(|out| matches!(out, Out::Refused { .. })), "the beam is accepted");
     let source = scene.pilots[&A].ship.spec.ship_id;
     assert_eq!(scene.wrecks[&WRECK].pull.map(|pull| pull.source_ship), Some(source));
-    // over a minute the wreck comes in to 500 m from the ship's surface
+    let presentation = accepted
+        .iter()
+        .filter(|out| matches!(out, Out::Notify { session: A, name: "DoDestinyUpdate", .. }))
+        .map(crate::scene::tests::action_names)
+        .find(|actions| actions.iter().any(|name| name == "SetBallFree"))
+        .expect("the pilot sees the wreck start moving");
+    assert_eq!(
+        presentation,
+        ["SetMaxSpeed", "SetBallFree", "SetBallMass", "SetMaxSpeed", "SetSpeedFraction", "FollowBall"]
+    );
+    // The 500 m hold point is approached under reduced thrust within one second's travel.
     let mut now = t;
     for _ in 0..240 {
         now += TICKS_PER_SECOND / 4;
@@ -4371,7 +4426,8 @@ fn a_tractor_pulls_its_locked_wreck_to_the_hold_distance_and_lets_go_when_stoppe
     }
     let apart = scene.distance_to_wreck(A, WRECK, now).unwrap();
 
-    assert!((apart - 499.5).abs() < 5.0, "the wreck is held at the hold distance, {apart} m");
+    // Initial error = 3000 - 47 - 20 - 500 m. Integrate the 10 kg wreck for 240 quarter-seconds.
+    assert!((apart - 589.90238).abs() < 0.001, "tractor gap: {apart} m");
     // stopping the beam lets the wreck go where it is
     let stop = scene.stop_module(A, module, now);
     assert!(scene.wrecks[&WRECK].pull.is_none(), "the pull ends with the beam");
@@ -5626,6 +5682,61 @@ fn cloak_notice(out: &Out) -> Option<(&'static str, Vec<Value>)> {
         }
         _ => None,
     }
+}
+
+#[test]
+fn covert_cloak_checks_proximity_while_aligning_and_ignores_it_in_active_warp() {
+    for in_flight in [false, true] {
+        let (mut scene, t) = crowd_with_a_planet();
+        let warp = Command::WarpTo { target_id: PLANET, range: 0.0 };
+        assert!(scene.command(A, warp, t).iter().any(|event| matches!(event, Out::Accepted { .. })));
+        let now = if in_flight { t + 9 * SECOND } else { t };
+        scene.poll(now);
+        assert_eq!(scene.pilots[&A].flight.as_ref().unwrap().is_warping(), in_flight);
+        let mut covert = cloaking_device();
+        covert.module_type = 11_578;
+        covert.effect_id = 980;
+        covert.action = Some(Action::Cloak { warp_safe: true, targeting_delay_ms: 10_000.0 });
+        let here = scene.pilots[&A].ship.position;
+        let beside = eve_destiny::Vec3 { x: here.x + 1_000.0, ..here };
+        scene.pilots.get_mut(&B).unwrap().ship.position = beside;
+        assert_eq!(refusal_of(&scene.activate(A, cloaking_device(), now)), "CLOAK_WARP_BLOCKED");
+        if !in_flight {
+            assert_eq!(refusal_of(&scene.activate(A, covert.clone(), now)), "CLOAK_PROXIMITY_BLOCKED");
+            scene.pilots.get_mut(&B).unwrap().ship.position.x += 5_000.0;
+        }
+        assert!(accepted(&scene.activate(A, covert, now)));
+        scene.pilots.get_mut(&B).unwrap().ship.position = beside;
+        let events = scene.poll(now + SECOND / 4);
+        assert_eq!(events.iter().any(|event| cloak_notice(event).is_some()), !in_flight);
+        assert_eq!(scene.pilots[&A].cloak == crate::visibility::CloakState::Cloaked, in_flight);
+    }
+}
+
+#[test]
+fn a_cargo_container_and_a_mineable_rock_each_block_cloaking_at_two_kilometres() {
+    let (mut scene, t) = crowd();
+    let mut can = tractor_wreck(&scene, WRECK);
+    can.group_id = crate::wreck::CONTAINER_GROUP;
+    let ship = &scene.pilots[&A].ship;
+    can.position.x = ship.position.x + ship.spec.radius + can.radius + 2_000.0;
+    let rock = crate::wreck::Asteroid {
+        id: WRECK + 1,
+        type_id: 1230,
+        group_id: 450,
+        category_id: 25,
+        name: String::new(),
+        graphic_id: None,
+        position: can.position,
+        direction: can.direction,
+        radius: can.radius,
+        units_remaining: 1,
+    };
+    scene.place_wreck(can, t);
+    assert_eq!(refusal_of(&scene.activate(A, cloaking_device(), t)), "CLOAK_PROXIMITY_BLOCKED");
+    scene.wrecks.remove(&WRECK);
+    scene.place_asteroid(rock, t);
+    assert_eq!(refusal_of(&scene.activate(A, cloaking_device(), t)), "CLOAK_PROXIMITY_BLOCKED");
 }
 
 #[test]

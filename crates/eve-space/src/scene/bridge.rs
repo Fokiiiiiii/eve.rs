@@ -178,7 +178,9 @@ impl Scene {
             if self.warp_disrupted_at(pilot.ship.position, now) {
                 return refused("WARP_DISRUPTED_BY_BUBBLE");
             }
-            if range_between(anchor.ship.position, pilot.ship.position) > CONDUIT_RANGE_METERS {
+            if docking::surface_distance(&anchor.ship, pilot.ship.position, pilot.ship.spec.radius)
+                > CONDUIT_RANGE_METERS
+            {
                 return refused("OUT_OF_CONDUIT_RANGE");
             }
             ships.push(passenger);

@@ -368,7 +368,7 @@ fn the_boundary_cancels_a_follow_an_orbit_or_a_warp_order() {
             stop_distance: 0.0,
             total_distance: 1_000.0,
             factor: 1,
-            started_at: NOON,
+            effect_stamp: i64::from(super::stamp_at(NOON)),
             active: true,
         },
     ] {

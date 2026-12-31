@@ -1,8 +1,6 @@
 //! Stargates: where a warp to one ends, how near a ship has to be to jump, and where a ship that has jumped appears.
 //!
-//! The reference's rules (`warpTargets.js`, `transitions.js`), which the client cannot check for itself: a ship warping to a gate ends at a
-//! random point of a half sphere on the side of the gate it comes from, and one that has jumped appears in a cone in front of the gate it
-//! comes out of. Both draw random numbers; what matters to the client is where the points may be, so the draws are the scene's own.
+//! Pilot warps use the near surface as their aim before the usual warp jitter. Jump arrivals use a cone facing out of the gate.
 use std::f64::consts::PI;
 
 use eve_destiny::Vec3;
@@ -12,21 +10,12 @@ use crate::world::{Body, Detail};
 
 /// How far off a gate's surface a ship may be and still jump.
 pub const JUMP_RANGE: f64 = 2_500.0;
-/// How far the landing point of a warp to a gate may be from the gate's sphere.
-const LANDING_SCATTER: f64 = 2_500.0;
 /// How far off the gate's surface a ship that has jumped appears.
 pub(crate) const ARRIVAL_CLEARANCE: f64 = 12_000.0;
 /// The half angle of the cone in front of a gate that ships appear in.
 const ARRIVAL_CONE: f64 = PI / 4.0;
 /// The radius given to a gate whose type has none.
 const DEFAULT_RADIUS: f64 = 15_000.0;
-/// The nearest a ship may land to the point a warp is aimed at when the pilot asked for no range.
-const MIN_STOP_DISTANCE: f64 = 1.0;
-
-/// How far short of the point a warp is aimed at the ship stops, from one draw in `[0, 1)`: up to [`LANDING_SCATTER`], never less than a metre.
-fn stop_for(draw: f64) -> f64 {
-    (draw * LANDING_SCATTER).max(MIN_STOP_DISTANCE)
-}
 
 /// The size of a gate as ships meet it.
 pub fn radius(gate: &Body) -> f64 {
@@ -64,17 +53,8 @@ pub fn forward(gate: &Body) -> Vec3 {
     unit(gate.position, Vec3::new(1.0, 0.0, 0.0))
 }
 
-/// Where a warp to a gate is aimed and how far short of it the ship stops: `(raw destination, stop distance)`. The ship ends at a random point
-/// of a half sphere as wide as [`LANDING_SCATTER`] set on the gate's sphere on the side it comes from (further out when the pilot asked for
-/// more than the jump range), and the point warped to is a little beyond it, so the ship never comes out nearer than it was aimed.
-pub fn warp_landing(
-    gate: &Body,
-    ship_position: Vec3,
-    ship_direction: Vec3,
-    range: f64,
-    random: &mut PythonRandom,
-) -> (Vec3, f64) {
-    let stop = stop_for(random.random());
+/// Aim at the near surface. Only a requested range beyond jump reach moves the aim farther out.
+pub fn warp_exit_point(gate: &Body, ship_position: Vec3, ship_direction: Vec3, range: f64) -> Vec3 {
     let from_gate = unit(
         Vec3::new(
             ship_position.x - gate.position.x,
@@ -85,24 +65,7 @@ pub fn warp_landing(
     );
     let range = range.max(0.0);
     let surface = radius(gate) + if range > JUMP_RANGE { range } else { 0.0 };
-    let envelope = add(gate.position, scale(from_gate, surface));
-
-    // a random point of the sphere, folded onto the side the ship is on
-    let theta = random.random() * PI * 2.0;
-    let vertical = random.random() * 2.0 - 1.0;
-    let reach = LANDING_SCATTER * random.random().cbrt();
-    let planar = (1.0 - vertical * vertical).max(0.0).sqrt() * reach;
-    let mut point = Vec3::new(theta.cos() * planar, vertical * reach, theta.sin() * planar);
-    let side = dot(point, from_gate);
-    if side < 0.0 {
-        point = Vec3::new(
-            point.x - from_gate.x * side * 2.0,
-            point.y - from_gate.y * side * 2.0,
-            point.z - from_gate.z * side * 2.0,
-        );
-    }
-    let landing = add(envelope, point);
-    (add(landing, scale(from_gate, -stop)), stop)
+    add(gate.position, scale(from_gate, surface))
 }
 
 /// Where a ship that has jumped appears and which way it faces: along a direction in the cone in front of the gate, at the gate's radius, the
@@ -237,30 +200,15 @@ mod tests {
     }
 
     #[test]
-    fn a_warp_to_a_gate_ends_within_the_scatter_of_a_point_on_its_sphere_on_the_side_the_ship_comes_from() {
+    fn a_warp_to_a_gate_aims_at_its_near_surface_before_jitter() {
         let gate = gate();
-        let ship = Vec3::new(-5.0e10, 1.0e10, -2.0e10);
-        let from_gate = unit(
-            Vec3::new(ship.x - gate.position.x, ship.y - gate.position.y, ship.z - gate.position.z),
-            Vec3::ZERO,
-        );
+        let ship = add(gate.position, Vec3::new(-1.0e9, 0.0, 0.0));
+        let aim = warp_exit_point(&gate, ship, Vec3::ZERO, 0.0);
+        assert_eq!(aim, add(gate.position, Vec3::new(-12_000.0, 0.0, 0.0)));
         for seed in 0..200 {
-            let (raw, stop) =
-                warp_landing(&gate, ship, Vec3::new(1.0, 0.0, 0.0), 0.0, &mut PythonRandom::new(seed));
-            assert!((1.0..=2_500.0).contains(&stop), "stop distance {stop}");
-            // the landing point: the aim pulled back towards the ship by the stop distance
-            let landing = add(raw, scale(from_gate, stop));
-            let envelope = add(gate.position, scale(from_gate, 12_000.0));
-            assert!(distance(landing, envelope) <= 2_500.0 + 1e-6, "seed {seed}");
-            assert!(
-                dot(
-                    Vec3::new(landing.x - envelope.x, landing.y - envelope.y, landing.z - envelope.z),
-                    from_gate
-                ) >= -1e-6,
-                "seed {seed}: the point is on the gate's far side"
-            );
-            // and it is within jump range of the gate's surface
-            assert!(surface_distance(&gate, landing, 0.0) <= JUMP_RANGE + 1e-6, "seed {seed}");
+            let landing = crate::warp::jitter(aim, &mut PythonRandom::new(seed));
+            assert!(distance(landing, aim) <= 2_500.0);
+            assert!(surface_distance(&gate, landing, 0.0) <= JUMP_RANGE);
         }
     }
 
@@ -268,32 +216,16 @@ mod tests {
     fn a_range_within_the_jump_range_changes_nothing_and_one_beyond_it_sets_the_sphere_that_far_out() {
         let gate = gate();
         let ship = Vec3::new(-5.0e10, 0.0, 0.0);
-        let land = |range: f64| warp_landing(&gate, ship, Vec3::ZERO, range, &mut PythonRandom::new(3));
+        let land = |range: f64| warp_exit_point(&gate, ship, Vec3::ZERO, range);
         assert_eq!(land(0.0), land(1_000.0));
         assert_eq!(land(0.0), land(2_500.0), "the jump range itself is not beyond it");
-        // the same draws, so the aims differ by the range alone: the sphere is the gate's radius plus the range out from the gate
-        let (near, far) = (land(0.0), land(20_000.0));
-        let moved = distance(near.0, far.0);
+        let moved = distance(land(0.0), land(20_000.0));
         assert!((moved - 20_000.0).abs() < 1e-3, "the sphere went 20 000 m further out: {moved} m");
-        assert_eq!(near.1, far.1, "the stop distance is the same draw");
     }
 
     #[test]
-    fn a_stop_distance_is_up_to_the_scatter_and_never_below_a_metre() {
-        assert_eq!(stop_for(0.0), 1.0);
-        assert_eq!(stop_for(0.0001), 1.0);
-        assert_eq!(stop_for(0.5), 1_250.0);
-        assert!(stop_for(0.999_999) < 2_500.0);
-    }
-
-    #[test]
-    fn the_same_seed_gives_the_same_points() {
+    fn the_same_seed_gives_the_same_arrival() {
         let gate = gate();
-        let ship = Vec3::new(-5.0e10, 1.0e10, -2.0e10);
-        assert_eq!(
-            warp_landing(&gate, ship, Vec3::ZERO, 0.0, &mut PythonRandom::new(9)),
-            warp_landing(&gate, ship, Vec3::ZERO, 0.0, &mut PythonRandom::new(9))
-        );
         assert_eq!(
             arrival(&gate, 30.0, &mut PythonRandom::new(9)),
             arrival(&gate, 30.0, &mut PythonRandom::new(9))

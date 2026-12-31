@@ -78,16 +78,18 @@ public class CynoJumpHostTests
 
     /// <summary>A jump drive hull (a Revelation by default) in space, with its fleet, its fuel in the fuel bay and the given fuel units.</summary>
     private static async Task<(ClientSession Session, Eve.Characters.Created Character, long Ship, string Bound)> JumperAsync(
-        Rig rig, long fuel, int? economizer = null, int hull = Revelation, int fuelType = Helium, int? generator = null, long strontium = 0, int account = 1, string name = "Space Tester", int sessionId = 1)
+        Rig rig, long fuel, int? lowSlot = null, int hull = Revelation, int fuelType = Helium, int? generator = null, long strontium = 0, int account = 1, string name = "Space Tester", int sessionId = 1)
     {
         var character = await rig.NewCharacterAsync(name: name, account: account, shipTypeId: hull);
         var ship = character.ShipId;
-        if (economizer is not null)
+        if (lowSlot is not null)
         {
-            // an economizer needs Jump Fuel Conservation at level one (the SDE: its requiredSkill1 is 21610, at 277 = 1)
+            var requirement = lowSlot == 11_295
+                ? new Eve.Skills.CharacterSkill(3_394, 2, 0)
+                : new Eve.Skills.CharacterSkill(21_610, 1, 0);
             await using var connection = await rig.Source.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
-            await rig.Skills.GrantAsync(connection, transaction, character.CharacterId, [new Eve.Skills.CharacterSkill(21_610, 1, 0)]);
+            await rig.Skills.GrantAsync(connection, transaction, character.CharacterId, [requirement]);
             await transaction.CommitAsync();
         }
         // the fuel goes into the fuel bay, and a module into a high slot, while the ship is docked, as the client moves them
@@ -96,11 +98,11 @@ public class CynoJumpHostTests
             var stack = (await rig.Ships.GrantAsync(character.CharacterId, fuelType, fuel, singleton: false))!.Single().After;
             Assert.IsType<Eve.Ships.ShipChanged>(await rig.Ships.MoveAsync(character.CharacterId, stack.Id, Rig.Station, ship, FuelBayFlag, fuel));
         }
-        if (economizer is { } module)
+        if (lowSlot is { } module)
         {
             var fitted = (await rig.Ships.GrantAsync(character.CharacterId, module, 1, singleton: true))!.Single().After;
             var fit = await rig.Ships.MoveAsync(character.CharacterId, fitted.Id, Rig.Station, ship, Eve.Inventory.ItemFlags.LowSlot0, 1);
-            Assert.True(fit is Eve.Ships.ShipChanged, fit is Eve.Ships.ShipRefused refused ? $"the economizer is refused: {refused.Reason} {refused.Fit}" : fit.ToString());
+            Assert.True(fit is Eve.Ships.ShipChanged, fit is Eve.Ships.ShipRefused refused ? $"the low-slot module is refused: {refused.Reason} {refused.Fit}" : fit.ToString());
             await SetModuleStateAsync(rig, fitted.Id, Eve.Dogma.ItemState.Online);
         }
         if (generator is { } portal)
@@ -437,7 +439,7 @@ public class CynoJumpHostTests
     {
         await using var rig = await Rig.CreateAsync();
         // a Limited Jump Drive Economizer (SDE 34122, a bonus of 4 percent) fitted in a low slot; the economizers fit only a Rorqual or a jump freighter (SDE 1298, 1299)
-        var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000, economizer: 34_122, hull: Rorqual, fuelType: Oxygen);
+        var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000, lowSlot: 34_122, hull: Rorqual, fuelType: Oxygen);
         await FleetOfAsync(rig, character.CharacterId);
         await LightAsync(rig, Field, character.CharacterId, ship);
         await Drive(rig).JumpToFieldAsync(session, Field, character.CharacterId, Destination, oid, CancellationToken.None);
@@ -526,11 +528,12 @@ public class CynoJumpHostTests
     }
 
     [PgTheory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
     public async Task A_titan_bridge_charges_for_completed_passage_and_refunds_interrupted_passage(
-        bool countdownStoreUnavailable, bool interrupted)
+        bool countdownStoreUnavailable, bool interrupted, bool plated)
     {
         using var localTimers = Rig.CooldownElapsedTimers();
         await using var rig = await Rig.CreateAsync(localTimers: localTimers);
@@ -538,7 +541,9 @@ public class CynoJumpHostTests
         await FleetOfAsync(rig, character.CharacterId);
         await LightAsync(rig, Field, character.CharacterId, ship);
         var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(character.CharacterId))!.Value;
-        var (passengerSession, passengerCharacter, passengerShip, passengerOid) = await JumperAsync(rig, fuel: 0, hull: Ibis, account: 2, name: "Fleetmate", sessionId: 2);
+        var (passengerSession, passengerCharacter, passengerShip, passengerOid) = await JumperAsync(
+            rig, fuel: 0, hull: plated ? 603 : Ibis, account: 2, name: "Fleetmate", sessionId: 2,
+            lowSlot: plated ? 11_295 : null);
         // a fleetmate joins by an invitation to a wing and a squad (the fleet tests' pattern)
         var wing = await rig.FleetStore.CreateWingAsync(fleet, character.CharacterId);
         var squad = await rig.FleetStore.CreateSquadAsync(fleet, character.CharacterId, wing);
@@ -557,12 +562,16 @@ public class CynoJumpHostTests
         Assert.Equal(50, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, 16_275));
         Assert.Single(bridges.Open);
 
-        // the fleetmate passes through: the isotopes come from the Titan (one light year, the Ibis's mass, the portal's mass factor 1.5e-9 and the Titan's 3 000)
-        await rig.Statics.EnsureTypesAsync([Ibis], CancellationToken.None);
-        var mass = rig.Statics.Type(Ibis)!.Attributes[JumpDriveRules.MassAttribute];
-        var expectedFuel = (long)Math.Ceiling(Math.Round(1 * mass * 1.5e-9 * 3_000, 6));
+        // SDE 3396210: Merlin mass 997,000 kg plus 140,000 kg from the 200mm plate (796).
+        // At one light year this costs ceil(5.1165) = 6, versus ceil(4.4865) = 5 without the plate.
+        var expectedFuel = (long)Math.Ceiling((plated ? 997_000 + 140_000 : 1_163_000) * 1.5e-9 * 3_000);
         Events.Of(session);
         rig.Sim.Heard.Clear();
+        // DistanceBetween measures the gap between both hulls. Place the passenger exactly at the limit.
+        rig.Sim.PositionAnswers[ship] = [0, 0, 0];
+        rig.Sim.PositionRadiusAnswers[ship] = 6_800;
+        rig.Sim.PositionRadiusAnswers[passengerShip] = 50;
+        rig.Sim.PositionAnswers[passengerShip] = [6_800 + 50 + 2_500, 0, 0];
         bool? competingDebit = null;
         rig.Sim.BridgeJumpHandler = async (_, cancellationToken) =>
         {
@@ -688,7 +697,9 @@ public class CynoJumpHostTests
         var bridges = Bridges(rig);
         await bridges.OpenAsync(session, Field, Destination, CancellationToken.None);
         rig.Sim.PositionAnswers[ship] = [0, 0, 0];
-        rig.Sim.PositionAnswers[passengerShip] = [2_501, 0, 0];
+        rig.Sim.PositionRadiusAnswers[ship] = 6_800;
+        rig.Sim.PositionRadiusAnswers[passengerShip] = 50;
+        rig.Sim.PositionAnswers[passengerShip] = [6_800 + 50 + 2_501, 0, 0];
         rig.Sim.Heard.Clear();
 
         await Assert.ThrowsAnyAsync<MachoWrappedException>(() => bridges.JumpThroughAsync(passengerSession, ship, Field, Destination, null, CancellationToken.None));
@@ -739,7 +750,7 @@ public class CynoJumpHostTests
     public async Task An_offline_economizer_does_not_reduce_jump_drive_fuel()
     {
         await using var rig = await Rig.CreateAsync();
-        var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000, economizer: 34_122, hull: Rorqual, fuelType: Oxygen);
+        var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000, lowSlot: 34_122, hull: Rorqual, fuelType: Oxygen);
         var economizer = (await rig.Ships.FittedModulesAsync(character.CharacterId, ship)).Single(module => module.TypeId == 34_122);
         await SetModuleStateAsync(rig, economizer.ItemId, Eve.Dogma.ItemState.Offline);
         await FleetOfAsync(rig, character.CharacterId);
@@ -1524,7 +1535,9 @@ public class CynoJumpHostTests
         var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(anchor.CharacterId))!.Value;
         var (passengerSession, passenger, passengerShip, _) = await JumperAsync(rig, 0, hull: hull, account: 2, name: "Passenger", sessionId: 2);
         await JoinFleetAsync(rig, fleet, anchor.CharacterId, passenger.CharacterId);
-        rig.Sim.PositionAnswers[passengerShip] = [meters, 0, 0];
+        rig.Sim.PositionRadiusAnswers[ship] = 1_000;
+        rig.Sim.PositionRadiusAnswers[passengerShip] = 100;
+        rig.Sim.PositionAnswers[passengerShip] = [1_000 + 100 + meters, 0, 0];
 
         await Conduits(rig, passenger.CharacterId, passengerSession).GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None);
 

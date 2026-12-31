@@ -97,9 +97,9 @@ def wait_for_warp_arrival(who, ballpark, target_id, ship_id, *, kind="item", min
     assert math.dist(arrived, warp_point) == pytest.approx(stop_distance, abs=1_000), (arrived, warp_point, stop_distance)
     if kind == "position":
         destination = tuple(target_id[axis] for axis in ("x", "y", "z"))
-        assert warp_point == pytest.approx(destination), (warp_point, destination)
-        assert math.dist(arrived, destination) == pytest.approx(expected_range, abs=1_000), (arrived, destination)
-    return events
+        # appConst.warpJitterRadius bounds the aim. The stop distance is measured from that aim.
+        assert math.dist(warp_point, destination) <= 2_500, (warp_point, destination)
+    return warp_point
 
 
 def gate_ids(events):
@@ -177,15 +177,30 @@ def test_undock_coordinate_warp_arrival_and_next_order():
         assert initial[1] > 0 and initial[3] > 0, initial
 
         point = {"x": initial[2][0] + 1_000_000, "y": initial[2][1], "z": initial[2][2]}
-        wait_for_warp_arrival(who, ballpark, point, ship_id, kind="position", min_range=25_000)
+        aim = wait_for_warp_arrival(who, ballpark, point, ship_id, kind="position", min_range=25_000)
         who.call_bound(ballpark, "UpdateStateRequest")
         positioned = ego_ball(wait_quietly(who, 2.0), ship_id)
         assert positioned[0] == 2, positioned
         assert positioned[1] == pytest.approx(initial[1])
         assert positioned[3] == pytest.approx(initial[3])
-        distance = math.dist(positioned[2], (point["x"], point["y"], point["z"]))
+        distance = math.dist(positioned[2], aim)
         assert distance == pytest.approx(25_000, abs=1_000), distance
         assert positioned[4] == 0.0
+
+        # movementFunctions._Ship_GoToPoint sends three absolute coordinates on the bound park.
+        destination = (positioned[2][0] + 10_000, positioned[2][1], positioned[2][2])
+        who.call_bound(ballpark, "CmdGotoPoint", *destination)
+        orders = wait_quietly(who, 3.0)
+        points = [
+            tuple(number(value) for value in args["$tuple"][1:4])
+            for event in orders if event["name"] == "DoDestinyUpdate"
+            for _, name, args in actions_of(event)[0]
+            if name == "GotoPoint" and number(args["$tuple"][0]) == ship_id
+        ]
+        assert points == [destination]
+        who.call_bound(ballpark, "UpdateStateRequest")
+        moving = ego_ball(wait_quietly(who, 2.0), ship_id)
+        assert math.dist(moving[2], destination) < 10_000
 
         wait_for_warp_arrival(who, ballpark, STATION, ship_id)
         who.call_bound(ballpark, "CmdDock", STATION)

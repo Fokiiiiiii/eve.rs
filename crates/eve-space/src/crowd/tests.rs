@@ -1527,7 +1527,14 @@ fn tractor_start_and_release_share_the_same_notification_in_entry_order() {
         for notification in &started {
             assert_eq!(
                 names(notification),
-                ["SetMaxSpeed", "SetBallFree", "SetBallMass", "SetSpeedFraction", "FollowBall"]
+                [
+                    "SetMaxSpeed",
+                    "SetBallFree",
+                    "SetBallMass",
+                    "SetMaxSpeed",
+                    "SetSpeedFraction",
+                    "FollowBall"
+                ]
             );
         }
         assert_eq!(scene.wreck(id).unwrap().pull.unwrap().source_ship, source);

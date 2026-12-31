@@ -576,18 +576,9 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         }
         else if (bookmark.X is { } x && bookmark.Y is { } y && bookmark.Z is { } z
             && double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z)
-            && space.ShipIdOf(call.Session) is { } shipId
-            && await space.PositionOfAsync(call.Session, shipId, call.Cancellation) is { } ship
-            && ship.SolarSystemId == bookmark.SolarSystemId)
+            && (x != 0 || y != 0 || z != 0))
         {
-            var dx = x - ship.X;
-            var dy = y - ship.Y;
-            var dz = z - ship.Z;
-            var length = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-            if (double.IsFinite(length) && length > 0)
-            {
-                await space.QueueCommandAsync(call.Session, SimCommands.GotoDirection, call.Cancellation, dx / length, dy / length, dz / length);
-            }
+            await space.QueueCommandAsync(call.Session, SimCommands.ApproachBookmark, call.Cancellation, x, y, z);
         }
         return None;
     }

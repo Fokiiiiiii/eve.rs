@@ -9,6 +9,18 @@ public class JumpDriveRulesTests
 {
     private const long Minute = 60_000;
 
+    [Theory]
+    [InlineData(2_500, 2_500, true)]
+    [InlineData(2_501, 2_500, false)]
+    [InlineData(10_000, 10_000, true)]
+    [InlineData(10_001, 10_000, false)]
+    public void Fleet_jump_range_is_measured_between_hull_surfaces(double gap, double range, bool eligible)
+    {
+        var anchor = new WarpCoordinates(1, 100, -200, 300) { Radius = 6_800 };
+        var passenger = new WarpCoordinates(1, 100, -200, 300 + 6_800 + gap + 50) { Radius = 50 };
+        Assert.Equal(eligible, anchor.WithinSurfaceRange(passenger, range));
+    }
+
     [Fact]
     public void Calibration_adds_twenty_percent_of_the_base_range_a_level_so_level_five_doubles_it()
     {

@@ -12,6 +12,9 @@ use crate::world::{Body, BodyKind};
 pub const ONE_AU: f64 = 149_597_870_700.0;
 /// The nearest a warp may end to where the ship starts (the service's rule: a warp of less is not offered).
 pub const MINIMUM_WARP_DISTANCE: f64 = 150_000.0;
+/// appConst.warpJitterRadius, in metres.
+const WARP_JITTER_RADIUS: f64 = 2_500.0;
+
 /// The share of its top speed a ship needs before it may enter warp.
 pub const ENTRY_SPEED_FRACTION: f64 = 0.75;
 /// How far off dead ahead the ship's heading may be (as `1 - cosine`) when it enters warp.
@@ -158,6 +161,15 @@ impl LazyPythonRandom {
 
 // ─── where a warp ends ──────────────────────────────────────────────────────
 
+/// Draw uniformly by volume around the requested point, independently of the scene's other random draws.
+pub(crate) fn jitter(point: Vec3, random: &mut PythonRandom) -> Vec3 {
+    let theta = random.random() * std::f64::consts::TAU;
+    let vertical = random.random() * 2.0 - 1.0;
+    let reach = WARP_JITTER_RADIUS * random.random().cbrt();
+    let planar = (1.0 - vertical * vertical).sqrt() * reach;
+    Vec3::new(point.x + theta.cos() * planar, point.y + vertical * reach, point.z + theta.sin() * planar)
+}
+
 fn is_asteroid_belt(body: &Body) -> bool {
     body.kind == BodyKind::Belt || body.group_id == GROUP_ASTEROID_BELT
 }
@@ -287,7 +299,7 @@ pub struct Progress {
     /// Metres along the line to the end of the warp.
     pub traveled: f64,
     pub speed: f64,
-    /// The speed has fallen below what a ship can drop out at: the warp is over.
+    /// The ship has reached dropout speed or the end of the deceleration window.
     pub complete: bool,
 }
 
@@ -344,6 +356,9 @@ impl Profile {
             };
         }
         let seconds = (elapsed - self.accel_seconds - self.cruise_seconds).max(0.0);
+        if elapsed >= self.overrun_seconds() {
+            return Progress { traveled: self.total_distance, speed: 0.0, complete: true };
+        }
         let speed = (self.max_speed * (-self.decel_rate * seconds).exp()).max(0.0);
         Progress {
             traveled: self.accel_distance
@@ -354,14 +369,21 @@ impl Profile {
         }
     }
 
-    /// The second of the warp at which the ship drops out: the speed has fallen to the dropout speed.
+    // Destiny terminates the warp one tick past the nominal deceleration phase.
+    fn overrun_seconds(&self) -> f64 {
+        self.accel_seconds
+            + self.cruise_seconds
+            + (self.max_speed / self.decel_rate).ln() / self.decel_rate
+            + 1.0
+    }
+
+    /// The earlier of the speed threshold and the end of the deceleration window.
     pub fn dropout_seconds(&self) -> f64 {
-        let decel = if self.dropout_speed > 0.0 && self.max_speed > self.dropout_speed {
-            (self.max_speed / self.dropout_speed).ln() / self.decel_rate
-        } else {
-            0.0
-        };
-        self.accel_seconds + self.cruise_seconds + decel
+        if self.dropout_speed <= 0.0 {
+            return self.overrun_seconds();
+        }
+        let decel = (self.max_speed / self.dropout_speed).max(1.0).ln() / self.decel_rate;
+        (self.accel_seconds + self.cruise_seconds + decel).min(self.overrun_seconds())
     }
 }
 
@@ -521,6 +543,18 @@ mod tests {
         let middle = profile.progress(profile.accel_seconds + profile.cruise_seconds / 2.0, 0.0);
         assert_eq!(middle.speed, profile.cruise_speed);
         assert!(!middle.complete);
+    }
+
+    #[test]
+    fn warp_overrun_stops_at_the_destination_even_without_a_dropout_speed() {
+        // At 3 AU/s, a 399,999 m warp peaks at 300,000 m/s with a decay rate of 1/s.
+        let profile = Profile::new(399_999.0, 3.0, 0.0);
+        let end = 100_000_f64.ln() / 3.0 + 300_000_f64.ln() + 1.0;
+        assert!(!profile.progress(end - 0.01, 0.0).complete);
+        let progress = profile.progress(end + 0.01, 0.0);
+        assert!(progress.complete);
+        assert_eq!((progress.traveled, progress.speed), (399_999.0, 0.0));
+        assert!((profile.dropout_seconds() - end).abs() < 1e-9);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use crate::world::Body;
 impl Scene {
     pub(crate) fn speed_limit_actions(ship: &mut Ship, stamp: u32, actions: &mut Vec<Value>) {
         let ship_id = id(ship.spec.ship_id);
+        ship.guidance_speed = None;
         let limit = ship.spec.max_velocity;
         actions.push(payload::action(stamp, "SetMaxSpeed", [ship_id.clone(), real(limit)]));
         if limit == 0.0 {
@@ -112,7 +113,7 @@ impl Scene {
         } else {
             BTreeMap::new()
         };
-        self.settle_pilot_after_with_pulls(session, now, depth, &pulls);
+        self.settle_pilot_after_with_pulls(session, now, depth, &pulls, &BTreeMap::new());
     }
 
     fn settle_pilot_after_with_pulls(
@@ -121,6 +122,7 @@ impl Scene {
         now: i64,
         depth: u8,
         pulls: &BTreeMap<i64, Vec<i64>>,
+        starts: &BTreeMap<SessionId, (i64, Vec3, bool)>,
     ) {
         let system = Arc::clone(&self.system);
         let course_target = match self.pilots.get(&session).map(|pilot| pilot.ship.course) {
@@ -135,20 +137,34 @@ impl Scene {
             course_target.and_then(|target| self.session_of(target).filter(|other| *other != session));
         if let Some(other) = followed {
             if depth < MAX_FOLLOW_CHAIN {
-                self.settle_pilot_after_with_pulls(other, now, depth + 1, pulls);
+                self.settle_pilot_after_with_pulls(other, now, depth + 1, pulls, starts);
             }
             if !self.can_track_ship(session, other) {
                 let told = self.stop_tracking(session, now);
                 self.backlog.extend(told);
             }
         }
-        let ship_target = self.course_target_of(session);
+        let mut ship_target = self.course_target_of(session);
         let Some(pilot) = self.pilots.get(&session) else { return };
-        let bubbles: Vec<_> = if pilot.settled_at < now
-            && pilot.flight.as_ref().is_some_and(|flight| flight.alignment_check_due(now))
+        // Follow and orbit read the target's pre-step slot, even if that ship was visited first.
+        if let Some(target) = &mut ship_target
+            && let Some(&(at, position, _)) = followed.and_then(|other| starts.get(&other))
+            && at == pilot.settled_at
+            && now > at
+            && now - at <= TICKS_PER_SECOND - at.rem_euclid(TICKS_PER_SECOND)
+        {
+            *target = Target::at_rest(position, target.radius);
+        }
+        let check = pilot.flight.as_ref().and_then(|flight| flight.alignment_check_due(now));
+        let scrambled = check.is_some_and(|at| {
+            pilot.incoming.scrambled_at(self.scramble_status(session), at)
+                || self.overlay(session, pilot.ship.spec.ship_id, crate::modules::WARP_SCRAMBLE_STATUS) > 0.0
+        });
+        let bubbles: Vec<_> = if let Some(at) = check
+            && !scrambled
             && !self.warp_immune(session)
         {
-            self.active_warp_bubbles(now).collect()
+            self.warp_bubbles(at).collect()
         } else {
             Vec::new()
         };
@@ -157,8 +173,12 @@ impl Scene {
         let was_warping = pilot.flight.is_some();
         let was_aligning = pilot.flight.as_ref().is_some_and(Flight::is_aligning);
         let before = pilot.ship.position;
-        let milestones = settle(pilot, &system, ship_target, now, |position| {
-            bubbles.iter().any(|(centre, range)| crate::deployable::distance(position, *centre) <= *range)
+        let milestones = settle(pilot, &system, ship_target, now, |position, at| {
+            scrambled
+                || bubbles.iter().any(|(centre, range, _, expiry)| {
+                    expiry.is_none_or(|end| end > at)
+                        && crate::deployable::distance(position, *centre) <= *range
+                })
         });
         let warp_completed = was_warping
             && pilot.flight.is_none()
@@ -262,7 +282,7 @@ impl Scene {
             BTreeMap::new()
         };
         for &session in starts.keys() {
-            self.settle_pilot_after_with_pulls(session, now, 0, &pulls);
+            self.settle_pilot_after_with_pulls(session, now, 0, &pulls, &starts);
         }
         starts
     }
@@ -435,6 +455,28 @@ impl Scene {
         {
             return vec![Out::Refused { session, command: code, reason: "IMMOBILE" }];
         }
+        let command = match command {
+            Command::FollowBall { target_id, range } if range.is_finite() && range > 50.0 => {
+                let boundary = self.system.body(target_id).is_some_and(|body| match body.kind {
+                    BodyKind::Stargate => range == crate::gate::JUMP_RANGE,
+                    BodyKind::Station | BodyKind::Structure => range == docking_range(body.kind),
+                    _ => false,
+                }) || self.deployables.get(&target_id).is_some_and(|body| {
+                    body.role == crate::deployable::Role::AccelerationGate
+                        && range == crate::deployable::Deployable::GATE_ACTIVATION_RANGE
+                }) || self.wrecks.get(&target_id).is_some_and(|wreck| wreck.pull.is_none());
+                if boundary {
+                    // Leave one tick of braking room inside a stationary interaction's reach.
+                    // Use the client's 50 m approachRange as the nearest aim point.
+                    let (fraction, _) = resumed_speed(&pilot.ship, 1.0);
+                    let braking_room = pilot.ship.spec.max_velocity * fraction * motion::DESTINY_TICK_SECONDS;
+                    Command::FollowBall { target_id, range: (range - braking_room).max(50.0).floor() }
+                } else {
+                    command
+                }
+            }
+            _ => command,
+        };
         let mut out = self.cancel_stargate_jump_cloak(session, now);
         let pilot = self.pilots.get_mut(&session).expect("the caller checked");
         if coasting {
@@ -448,25 +490,41 @@ impl Scene {
             pilot.flight = None;
             pilot.warp_target = None;
         }
-        let ship_id = id(pilot.ship.spec.ship_id);
-        match steer(&mut pilot.ship, target, command) {
-            Steering::Refused(reason) => out.push(Out::Refused { session, command: code, reason }),
-            Steering::Nothing => out.push(Out::Accepted { session, command: code, at: now }),
-            Steering::Actions(actions) => {
-                let stamp = self.next_stamp(now);
-                let actions: Vec<Value> = actions
-                    .into_iter()
-                    .map(|(name, args)| {
-                        let mut all = vec![ship_id.clone()];
-                        all.extend(args);
-                        payload::action(stamp, name, all)
-                    })
-                    .collect();
-                out.extend(self.tell_all(session, actions));
+        match self.apply_steering(session, target, command, now) {
+            Ok(actions) => {
+                out.extend(actions);
                 out.push(Out::Accepted { session, command: code, at: now });
             }
+            Err(reason) => out.push(Out::Refused { session, command: code, reason }),
         }
         out
+    }
+
+    pub(crate) fn apply_steering(
+        &mut self,
+        session: SessionId,
+        target: Option<Target>,
+        command: Command,
+        now: i64,
+    ) -> Result<Vec<Out>, &'static str> {
+        let pilot = self.pilots.get_mut(&session).ok_or("NO_SHIP_IN_SPACE")?;
+        let actions = match steer(&mut pilot.ship, target, command) {
+            Steering::Refused(reason) => return Err(reason),
+            Steering::Nothing => return Ok(Vec::new()),
+            Steering::Actions(actions) => actions,
+        };
+        pilot.ship.guidance_speed = None;
+        let ship_id = id(pilot.ship.spec.ship_id);
+        let stamp = self.next_stamp(now);
+        let actions = actions
+            .into_iter()
+            .map(|(name, args)| {
+                let mut all = vec![ship_id.clone()];
+                all.extend(args);
+                payload::action(stamp, name, all)
+            })
+            .collect();
+        Ok(self.tell_all(session, actions))
     }
 }
 
@@ -483,7 +541,7 @@ pub(super) fn settle(
     system: &SolarSystem,
     ship_target: Option<Target>,
     now: i64,
-    disrupted: impl Fn(Vec3) -> bool,
+    disrupted: impl Fn(Vec3, i64) -> bool,
 ) -> Vec<Milestone> {
     let from = pilot.settled_at;
     if now <= from {
@@ -501,11 +559,17 @@ pub(super) fn settle(
             // the warp is over: what is left of the time is a stopped ship's
             pilot.flight = None;
             pilot.ship.course = Course::Stop;
-            pilot.ship.speed_fraction = 0.0;
             if advance.milestones.iter().any(|milestone| matches!(milestone, Milestone::Disrupted { .. })) {
                 pilot.warp_target = None;
+            } else {
+                pilot.ship.speed_fraction = 0.0;
             }
-            motion::advance(&mut pilot.ship, (now - rested) as f64 / TICKS_PER_SECOND as f64, None);
+            motion::advance_at(
+                &mut pilot.ship,
+                (now - rested) as f64 / TICKS_PER_SECOND as f64,
+                None,
+                rested,
+            );
         }
         return advance.milestones;
     }
@@ -514,7 +578,7 @@ pub(super) fn settle(
             .or_else(|| system.body(target).map(|body| Target::at_rest(body.position, body.radius))),
         Course::Goto | Course::GotoPoint { .. } | Course::Stop | Course::Warp { .. } => None,
     };
-    motion::advance(&mut pilot.ship, seconds, target);
+    motion::advance_at(&mut pilot.ship, seconds, target, from);
     Vec::new()
 }
 

@@ -129,7 +129,7 @@ public sealed class SpaceBridges(
 
         await statics.EnsureTypesAsync([hullType], cancellationToken);
         if (statics.Type(hullType) is not { } hull || !hull.Attributes.TryGetValue(JumpDriveRules.RangeAttribute, out var baseRange) || baseRange <= 0
-            || !hull.Attributes.TryGetValue(JumpDriveRules.FuelPerLightYearAttribute, out var fuelPerLightYear)
+            || !hull.Attributes.ContainsKey(JumpDriveRules.FuelPerLightYearAttribute)
             || !hull.Attributes.TryGetValue(JumpDriveRules.FuelTypeAttribute, out var jumpFuel))
             throw Notify("Your ship has no jump drive.");
 
@@ -180,8 +180,10 @@ public sealed class SpaceBridges(
 
         var capacitor = generator.Attributes.TryGetValue(JumpDriveRules.ModuleCapacitorAttribute, out var need) ? need : 0;
         var immobile = titan ? (long)lifetime : 0;
-        var conservation = await PerLevelAsync(JumpDriveRules.FuelConservationSkill, JumpDriveRules.FuelBonusAttribute, cancellationToken);
-        var conservationLevel = await LevelAsync(JumpDriveRules.FuelConservationSkill, character, cancellationToken);
+        var provider = await space.ScanFittingAsync(session, shipId, cancellationToken) ?? throw Refusal("DeniedShipChanged");
+        var fuelPerLightYear = provider.World.Get(shipId, JumpDriveRules.FuelPerLightYearAttribute);
+        if (!double.IsFinite(fuelPerLightYear) || fuelPerLightYear <= 0)
+            throw new InvalidOperationException("The bridge ship has no valid fuel consumption rate.");
         var activation = new Activation(character, shipId, activationType, activationFuel);
         var key = $"bridge-open:{shipId}:{Guid.NewGuid():N}";
         if (activationFuel > 0)
@@ -234,7 +236,7 @@ public sealed class SpaceBridges(
             fieldId,
             (int)passengerAttribute,
             (int)jumpFuel,
-            fuelPerLightYear * (1 + conservation * conservationLevel),
+            fuelPerLightYear,
             generator.Attributes.TryGetValue(JumpDriveRules.PortalMassFactorAttribute, out var massFactor) ? massFactor : 0,
             generator.Attributes.TryGetValue(JumpDriveRules.PortalAdditionalConsumptionAttribute, out var additional) ? additional : 0,
             hull.Attributes.TryGetValue(JumpDriveRules.JumpThroughFatigueAttribute, out var bridgeMultiplier) ? bridgeMultiplier : 1.0,
@@ -290,7 +292,7 @@ public sealed class SpaceBridges(
         {
             throw Notify("That fleet bridge is no longer available.");
         }
-        if (Distance(passengerPosition.Value, bridgePosition.Value) > JumpDriveRules.BridgeRangeMeters)
+        if (!passengerPosition.Value.WithinSurfaceRange(bridgePosition.Value, JumpDriveRules.BridgeRangeMeters))
         {
             throw Notify("You are too far away from the fleet bridge.");
         }
@@ -312,7 +314,10 @@ public sealed class SpaceBridges(
         {
             throw Notify("Your jump drive is still cooling down.");
         }
-        if (!hull.Attributes.TryGetValue(JumpDriveRules.MassAttribute, out var mass) || mass <= 0)
+        var passenger = await space.ScanFittingAsync(session, shipId, cancellationToken) ?? throw Refusal("DeniedShipChanged");
+        var mass = Math.Max(hull.Attributes.GetValueOrDefault(JumpDriveRules.MassAttribute),
+            passenger.World.Get(shipId, JumpDriveRules.MassAttribute));
+        if (!double.IsFinite(mass) || mass <= 0)
         {
             throw new InvalidOperationException("The passenger hull has no valid jump bridge mass.");
         }
@@ -513,7 +518,4 @@ public sealed class SpaceBridges(
     private static MachoWrappedException Refusal(string name) => MachoErrors.ThrowUserError(name);
 
     private static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
-
-    private static double Distance(WarpCoordinates a, WarpCoordinates b) =>
-        Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y) + (a.Z - b.Z) * (a.Z - b.Z));
 }

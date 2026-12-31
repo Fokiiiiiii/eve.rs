@@ -4,8 +4,8 @@
 
 `oracle/fixtures/scenarios/movement.json` holds each order (`CmdAlignTo`, `CmdOrbit`, `CmdFollowBall`, `CmdStop`, `CmdSetSpeedFraction`) and what
 the client was sent while it waited. The older `approach.json` records a second `CmdDock` from an earlier reference build, so this test uses its
-out-of-range call only for the `DockingApproach` error shape. The current EveJS station approach sends `GotoPoint`; eve.rs retains its documented
-`FollowBall` motion, and both must accept the dock on arrival without another command.
+out-of-range call only for the `DockingApproach` error shape. The station approach sends `GotoPoint` to the station centre
+and must accept the dock on arrival without another command.
 
 Skipped unless EVE_LIVE_HOST is set. The approach test takes about five minutes (the station's bounding sphere is 70 km across, so the ship has
 to fly a long way to be out of range) and runs only with EVE_LIVE_SLOW=1.
@@ -211,7 +211,7 @@ def test_a_station_dock_from_beyond_the_range_is_accepted_on_arrival_without_a_s
             if event["name"] == "DoDestinyUpdate"
             for _, name, _ in actions_of(event)[0]
         ]
-        expected_approach = "GotoPoint" if base.REFERENCE else "FollowBall"
+        expected_approach = "GotoPoint"
         assert expected_approach in approach_actions, f"{where}: expected {expected_approach}, got {approach_actions}"
 
         # The server completes the accepted dock after its normal delay; the client does not issue another CmdDock.

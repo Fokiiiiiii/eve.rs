@@ -105,7 +105,7 @@ fn enqueue_crime_event(queue: &mut Vec<(i64, i64)>, event: (i64, i64)) {
     queue.push(event);
 }
 
-fn unix_millis_to_filetime(unix_ms: i64) -> i64 {
+pub(crate) fn unix_millis_to_filetime(unix_ms: i64) -> i64 {
     unix_ms
         .saturating_mul(TICKS_PER_SECOND / 1_000)
         .saturating_add(UNIX_EPOCH_SECONDS.saturating_mul(TICKS_PER_SECOND))
@@ -934,6 +934,7 @@ pub(crate) struct Pilot {
     pub(crate) flight: Option<Flight>,
     /// What the ship's last warp was to (the body), kept until the next warp: where it came to rest is judged against it.
     pub(crate) warp_target: Option<i64>,
+    warp_orders: u64,
     /// The jump the ship has begun, until it leaves for the other system.
     pub(crate) jump: Option<PendingJump>,
     /// The ship arrived already in space (through a gate or on login), not by undocking.
@@ -1003,6 +1004,7 @@ impl Pilot {
             docking_approach: None,
             flight: None,
             warp_target: None,
+            warp_orders: 0,
             jump: None,
             jumped_in: false,
             jump_cloak_until: None,
@@ -1618,7 +1620,13 @@ impl Scene {
                 out.extend(self.retune(session, at));
                 out
             }
-            Milestone::Disrupted { at, position, velocity } | Milestone::Rest { at, position, velocity } => {
+            Milestone::Disrupted { at } => {
+                let stamp = self.next_stamp(at);
+                let mut out = self.tell_all(session, vec![payload::action(stamp, "Stop", [ship_id])]);
+                out.push(Out::WarpExited { session });
+                out
+            }
+            Milestone::Rest { at, position, velocity } => {
                 let stamp = self.next_stamp(at);
                 let actions = vec![
                     payload::action(
@@ -1634,11 +1642,7 @@ impl Scene {
                     payload::action(stamp, "SetSpeedFraction", [ship_id.clone(), real(0.0)]),
                     payload::action(stamp, "Stop", [ship_id]),
                 ];
-                let mut out = self.tell_all(session, actions);
-                if matches!(milestone, Milestone::Disrupted { .. }) {
-                    out.push(Out::WarpExited { session });
-                }
-                out
+                self.tell_all(session, actions)
             }
         }
     }

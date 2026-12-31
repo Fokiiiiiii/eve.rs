@@ -72,7 +72,7 @@ impl Scene {
                     && pilot.flight.is_none()
                     && pilot.docking.is_none()
                     && pilot.jump.is_none()
-                    && !pilot.jump_cloaked
+                    && pilot.effective_cloak() != crate::visibility::CloakState::Cloaked
             })
             .map(|(session, pilot)| (*session, &mut pilot.ship))
             .collect();

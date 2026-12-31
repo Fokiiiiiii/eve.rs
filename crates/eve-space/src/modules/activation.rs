@@ -545,7 +545,7 @@ impl Scene {
                 return vec![Out::Refused { session, command: CODE, reason }];
             }
         }
-        if matches!(effect.action.as_ref(), Some(Action::Cloak { .. })) {
+        if let Some(Action::Cloak { warp_safe, .. }) = effect.action {
             // A cloaked ship cannot activate another cloaking module.
             if pilot.cloak != crate::visibility::CloakState::Uncloaked {
                 return vec![Out::Refused { session, command: CODE, reason: "MODULE_ALREADY_ACTIVE" }];
@@ -564,13 +564,16 @@ impl Scene {
             if pilot.no_jump_until > now {
                 return vec![Out::Refused { session, command: CODE, reason: "NO_JUMP_OR_CLOAK" }];
             }
-            if pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode()) {
-                return vec![Out::Refused { session, command: CODE, reason: "CLOAK_WARP_BLOCKED" }];
-            }
             if !self.targeters_of(pilot.ship.spec.ship_id).is_empty() {
                 return vec![Out::Refused { session, command: CODE, reason: "CLOAK_TARGET_LOCKED" }];
             }
-            if self.cloak_trigger(session, crate::scene::CLOAK_PROXIMITY_METERS).is_some() {
+            if !warp_safe && pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode()) {
+                return vec![Out::Refused { session, command: CODE, reason: "CLOAK_WARP_BLOCKED" }];
+            }
+            let in_flight = pilot.flight.as_ref().is_some_and(|flight| flight.is_warping());
+            if !(warp_safe && in_flight)
+                && self.cloak_trigger(session, crate::scene::CLOAK_PROXIMITY_METERS).is_some()
+            {
                 return vec![Out::Refused { session, command: CODE, reason: "CLOAK_PROXIMITY_BLOCKED" }];
             }
         } else if pilot.cloak != crate::visibility::CloakState::Uncloaked {

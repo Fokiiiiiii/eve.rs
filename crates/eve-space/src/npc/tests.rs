@@ -309,9 +309,10 @@ fn a_ship_can_approach_orbit_and_align_to_another_ship_and_not_to_itself_or_to_n
 }
 
 #[test]
-fn a_ship_that_follows_another_ship_comes_to_rest_at_the_range_it_was_given() {
+fn a_ship_that_follows_another_ship_brakes_and_returns_toward_the_requested_range() {
     let mut scene = with_a_player();
     scene.command(PLAYER, Command::Stop, NOON);
+    scene.pilots.get_mut(&PLAYER).unwrap().ship.velocity = Vec3::ZERO;
     let mut place = near_the_player(&mut scene);
     place.position.x += 20_000.0;
     let (npc, _) = scene.spawn_npc(frigate(), NpcIdentity::default(), place, NOON);
@@ -329,7 +330,10 @@ fn a_ship_that_follows_another_ship_comes_to_rest_at_the_range_it_was_given() {
         + (there.position.z - player.position.z).powi(2))
     .sqrt();
     let surface = gap - there.spec.radius - player.spec.radius;
-    assert!((surface - 1_000.0).abs() < 50.0, "the surfaces are a kilometre apart: {surface}");
+    // From 25 km at rest, tau = 3.72 s, standoff = 1,085 m. For each second,
+    // dv = (v_goal - v) * (1 - exp(-1/tau)), dx = v_goal - tau * dv.
+    assert!((surface - 916.292_148).abs() < 1e-5, "{surface}");
+    assert!((there.velocity.x - 0.369_261).abs() < 1e-5);
 }
 
 #[test]

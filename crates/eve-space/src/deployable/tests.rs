@@ -236,7 +236,8 @@ fn audit_movement_a_new_probe_cancels_alignment_but_not_immune_or_active_warps()
         assert!(accepted(&scene.activate(A, probe, deploy_at)));
         assert!(scene.warp_disrupted_at(centre, deploy_at));
 
-        let out = scene.poll(t + 9 * SECOND);
+        let check = if immune || already_warping { 9 } else { 1 };
+        let out = scene.poll(t + check * SECOND);
         let pilot = &scene.pilots[&B];
         if immune || already_warping {
             assert!(pilot.flight.as_ref().is_some_and(crate::flight::Flight::is_warping));
@@ -269,9 +270,11 @@ fn warp_regression_a_destination_bubble_stops_or_drags_only_near_the_landing() {
         };
         assert_eq!(raw_destination, target_point);
         if intercepted {
-            assert!((1_980_000.0..=1_980_001.0).contains(&target_point.x), "{target_point:?}");
+            let from_centre = crate::deployable::distance(target_point, Vec3::new(2_000_000.0, 0.0, 0.0));
+            assert!((19_999.0..=20_000.0).contains(&from_centre), "{target_point:?}");
+            assert!(target_point.x < 2_000_000.0);
         } else {
-            assert_eq!(target_point.x, aim);
+            assert!(crate::deployable::distance(target_point, Vec3::new(aim, 0.0, 0.0)) <= 2_500.0);
         }
         assert!(out.iter().any(|event| {
             let Out::Notify { session: B, name: "DoDestinyUpdate", args, .. } = event else { return false };
@@ -304,7 +307,7 @@ fn warp_regression_hull_immunity_ignores_the_departure_and_destination_bubbles()
     let out = scene.command(B, Command::WarpToPoint { destination, range: 0.0 }, t);
     assert!(accepted(&out), "{out:?}");
     assert!(matches!(scene.pilots[&B].ship.course, crate::ship::Course::Warp { target_point, .. }
-        if target_point == destination));
+        if crate::deployable::distance(target_point, destination) <= 2_500.0));
 }
 
 #[test]
@@ -401,6 +404,41 @@ fn a_bomb_goes_off_where_it_is_and_hurts_the_ships_in_its_blast_but_not_its_laun
     };
     assert_eq!((told(B), told(A)), (1, 1), "the blast hits the ship in its radius, and not its launcher");
     assert!(out.iter().any(|o| format!("{o:?}").contains("TerminalPlayDestructionEffect")));
+}
+
+#[test]
+fn a_players_missile_hits_a_ship_moving_across_its_path() {
+    let (mut scene, t) = same_grid_crowd();
+    let target = scene.pilots[&B].ship.spec.ship_id;
+    let start = scene.pilots[&B].ship.position;
+    scene.command(B, Command::GotoDirection(Vec3::new(0.0, 1.0, 0.0)), t);
+    launch_from_a(&mut scene, target, 100.0, fof_missile(), t);
+    assert_eq!(scene.missiles.len(), 1);
+    let (out, _) = poll_for(&mut scene, t, 10.0);
+    assert!(scene.pilots[&B].ship.position.y > start.y + 1_000.0);
+    assert_eq!(damage_told(&out, B), 1);
+}
+
+#[test]
+fn a_bomb_hits_a_moving_ship_that_enters_its_blast_before_detonation() {
+    let (mut scene, t) = same_grid_crowd();
+    let a = scene.pilots[&A].ship.position;
+    place(&mut scene, B, Vec3::new(a.x + 200.0, a.y - 2_600.0, a.z));
+    scene.command(B, Command::GotoDirection(Vec3::new(0.0, 1.0, 0.0)), t);
+    let bomb = Action::Bomb {
+        ball: Spec { charge_type_id: 27_920, group_id: 90, name: "Electron Bomb".to_string(), radius: 40.0 },
+        kind: BombKind::Damage,
+        lifetime_ms: 12_000.0,
+        blast_radius: 400.0,
+        damage: [5_800.0, 0.0, 0.0, 0.0],
+        ecm: [0.0; 4],
+        neutralize: 0.0,
+    };
+    let launched = scene.activate(A, module(MODULE, bomb, 10_000.0), t);
+    assert!(accepted(&launched), "{launched:?}");
+    let (out, _) = poll_for(&mut scene, t, 12.0);
+    assert_eq!(damage_told(&out, B), 1);
+    assert!(scene.deployables.is_empty());
 }
 
 #[test]

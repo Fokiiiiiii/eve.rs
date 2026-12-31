@@ -8,7 +8,7 @@
 use crate::drones::{DEPARTING, DroneFlight, DroneWorkProfile, FIGHTER_RECOVERY_DISTANCE, Task};
 use crate::modules::Action;
 use crate::payload;
-use crate::scene::{Out, Scene, SessionId};
+use crate::scene::{Command, Out, Scene, SessionId};
 use crate::ship::{CompanionKind, Course, ShipSpec, Squadron};
 use crate::wire::{id, int, real};
 
@@ -253,21 +253,22 @@ impl Scene {
             let source =
                 if self.controlled_structure_id(controller).is_some() { controller } else { session };
             match order {
-                FighterOrder::Orbit { target, distance } => {
-                    if self.target_of(target, source).is_none() {
-                        results.push((fighter_id, Some(NO_TARGET)));
-                        continue;
+                FighterOrder::Orbit { target, distance: range } | FighterOrder::Follow { target, range } => {
+                    let command = if matches!(order, FighterOrder::Orbit { .. }) {
+                        Command::Orbit { target_id: target, distance: range }
+                    } else {
+                        Command::FollowBall { target_id: target, range }
+                    };
+                    match self.apply_steering(session, self.target_of(target, source), command, now) {
+                        Ok(actions) => {
+                            self.clear_task(session);
+                            out.extend(actions);
+                        }
+                        Err(_) => {
+                            results.push((fighter_id, Some(NO_TARGET)));
+                            continue;
+                        }
                     }
-                    self.clear_task(session);
-                    out.extend(self.circle(session, target, distance.max(0.0), 1.0, now));
-                }
-                FighterOrder::Follow { target, range } => {
-                    if self.target_of(target, source).is_none() {
-                        results.push((fighter_id, Some(NO_TARGET)));
-                        continue;
-                    }
-                    self.clear_task(session);
-                    out.extend(self.follow(session, target, range.max(0.0), now));
                 }
                 FighterOrder::Stop => {
                     self.clear_task(session);
@@ -358,9 +359,16 @@ impl Scene {
         }
     }
 
-    /// The squadron follows `target` at `range`, telling whoever sees it (the action the reference sends for a follow).
+    /// Fighters retain their current speed fraction. Drone work and return orders use full speed.
     pub(crate) fn follow(&mut self, session: SessionId, target: i64, range: f64, now: i64) -> Vec<Out> {
+        if self.is_fighter(session) {
+            let command = Command::FollowBall { target_id: target, range };
+            return self
+                .apply_steering(session, self.target_of(target, session), command, now)
+                .unwrap_or_default();
+        }
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        pilot.ship.guidance_speed = None;
         pilot.ship.course = Course::Follow { target, range };
         pilot.ship.speed_fraction = 1.0;
         let fighter_id = pilot.ship.spec.ship_id;
@@ -378,6 +386,7 @@ impl Scene {
     fn goto_point(&mut self, session: SessionId, point: [f64; 3], now: i64) -> Vec<Out> {
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         let target = eve_destiny::Vec3::new(point[0], point[1], point[2]);
+        pilot.ship.guidance_speed = None;
         pilot.ship.course = Course::GotoPoint { point: target };
         if pilot.ship.speed_fraction <= 0.0 {
             pilot.ship.speed_fraction = 1.0;

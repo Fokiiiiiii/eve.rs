@@ -16,6 +16,8 @@ struct Policy {
     candidates: Vec<TetherCandidate>,
 }
 
+const TETHER_RANGE_TOLERANCE_METERS: f64 = 0.001;
+
 fn deadline(now: i64, milliseconds: u64) -> i64 {
     let ticks_per_ms = TICKS_PER_SECOND / 1_000;
     let duration = milliseconds.min((i64::MAX / ticks_per_ms) as u64) as i64 * ticks_per_ms;
@@ -136,7 +138,7 @@ impl Scene {
 
     fn local_tether_eligible(&self, session: SessionId, now: i64) -> bool {
         let Some(pilot) = self.pilots.get(&session) else { return false };
-        pilot.flight.is_none()
+        !pilot.flight.as_ref().is_some_and(Flight::is_in_warp_mode)
             && pilot.jump.is_none()
             && !self.link_effects_active(session, now)
             && pilot.protected_until <= now
@@ -196,7 +198,7 @@ impl Scene {
                 candidate.structure_id == structure_id
                     && self
                         .tether_surface_distance(session, structure_id)
-                        .is_some_and(|apart| apart <= candidate.range)
+                        .is_some_and(|apart| apart <= candidate.range + TETHER_RANGE_TOLERANCE_METERS)
             })
     }
 
@@ -232,7 +234,8 @@ impl Scene {
                     .iter()
                     .filter_map(|candidate| {
                         let apart = self.tether_surface_distance(session, candidate.structure_id)?;
-                        (apart <= candidate.range).then_some((apart, candidate.structure_id))
+                        (apart <= candidate.range + TETHER_RANGE_TOLERANCE_METERS)
+                            .then_some((apart, candidate.structure_id))
                     })
                     .min_by(|left, right| left.0.total_cmp(&right.0).then_with(|| left.1.cmp(&right.1)))
                     .map(|(_, structure_id)| structure_id)

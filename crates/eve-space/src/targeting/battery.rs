@@ -337,7 +337,7 @@ impl Scene {
             let target_cloak = subject
                 .session
                 .and_then(|session| self.pilots.get(&session))
-                .map_or(CloakState::Uncloaked, |pilot| pilot.cloak);
+                .map_or(CloakState::Uncloaked, |pilot| pilot.effective_cloak());
             let observer = Presence { position: battery.position, warping: false };
             let target = Presence { position: subject.position, warping: false };
             if !crate::visibility::can_select_target(observer, target, CloakState::Uncloaked, target_cloak) {

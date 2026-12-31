@@ -112,7 +112,8 @@ pub enum Course {
         total_distance: f64,
         factor: i64,
         active: bool,
-        started_at: i64,
+        /// Negative alignment countdown, then the Destiny tick at warp entry.
+        effect_stamp: i64,
     },
 }
 
@@ -284,6 +285,8 @@ pub struct Ship {
     /// A unit vector.
     pub direction: Vec3,
     pub speed_fraction: f64,
+    /// Thrust selected at the start of a partially simulated Destiny tick.
+    pub(crate) guidance_speed: Option<f64>,
     pub course: Course,
     /// What it can take and has taken.
     pub health: Health,
@@ -311,6 +314,7 @@ impl Ship {
             velocity,
             direction,
             speed_fraction,
+            guidance_speed: None,
             course,
             health,
         }
@@ -361,10 +365,10 @@ impl Ship {
                     total_distance,
                     factor,
                     active,
-                    started_at,
+                    effect_stamp,
                 } => Some(WarpState {
-                    effect_stamp: if active { f64::from(crate::scene::stamp_at(started_at)) } else { -1.0 },
-                    total_distance,
+                    effect_stamp: effect_stamp as f64,
+                    total_distance: if active { total_distance } else { 0.0 },
                     stop_distance,
                     warp_speed: Some(factor as f64),
                     native_command_is_goto: false,

@@ -296,13 +296,20 @@ impl Scene {
         let distance = surface_distance(&pilot.ship, station.position, station.radius);
         let docking_range = docking_range(station.kind);
         if distance > docking_range {
-            let out = self.approach(session, station_id, distance, docking_range, now);
-            if station.kind == crate::world::BodyKind::Station
-                && out.iter().any(|event| matches!(event, Out::Approaching { .. }))
-            {
+            // Aim through the docking boundary: braking at its edge can leave a slow ship just outside.
+            let station_approach = station.kind == BodyKind::Station;
+            let approach = if station_approach {
+                Command::ApproachBookmark { target_id: None, point: Some(station.position) }
+            } else {
+                Command::FollowBall { target_id: station_id, range: docking_range }
+            };
+            let mut out = self.steer_pilot(session, approach, now);
+            if station_approach && out.iter().any(|event| matches!(event, Out::Accepted { .. })) {
                 self.pilots.get_mut(&session).expect("the caller checked").docking_approach =
                     Some(station_id);
             }
+            out.retain(|event| !matches!(event, Out::Accepted { .. }));
+            out.push(Out::Approaching { session, command: code, distance });
             return out;
         }
         let mut out = self.accept_docking(session, station_id, now);
@@ -405,24 +412,6 @@ impl Scene {
             out.extend(self.announce_departure(session, pilot.ship.spec.ship_id, now));
             out.extend(self.release_drones(session, None, now));
         }
-        out
-    }
-
-    /// A docking asked for from too far: the ship follows the station and the host is told how far off it was for the client's message. The
-    /// approach remains pending until arrival, when the current docking checks run again.
-    pub(super) fn approach(
-        &mut self,
-        session: SessionId,
-        station_id: i64,
-        distance: f64,
-        docking_range: f64,
-        now: i64,
-    ) -> Vec<Out> {
-        let code = Command::Dock { station_id }.code();
-        let follow = Command::FollowBall { target_id: station_id, range: docking_range };
-        let mut out = self.steer_pilot(session, follow, now);
-        out.retain(|o| !matches!(o, Out::Accepted { .. }));
-        out.push(Out::Approaching { session, command: code, distance });
         out
     }
 }

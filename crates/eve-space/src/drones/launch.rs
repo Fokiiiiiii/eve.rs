@@ -325,6 +325,7 @@ impl Scene {
         now: i64,
     ) -> Vec<Out> {
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        pilot.ship.guidance_speed = None;
         pilot.ship.course = Course::Orbit { target, distance };
         pilot.ship.speed_fraction = speed_fraction;
         let drone_id = pilot.ship.spec.ship_id;
@@ -556,12 +557,7 @@ impl Scene {
                         ai.task = Task::Bay;
                         ai.follow = None;
                     }
-                    // one already in reach is taken in where it is; one further out flies straight in
-                    if self.apart(session, controller).is_some_and(|gap| gap <= SCOOP_DISTANCE) {
-                        out.extend(self.go_home(session, DEPARTING, now));
-                    } else {
-                        out.extend(self.approach_controller(session, now));
-                    }
+                    out.extend(self.approach_controller(session, now));
                 }
                 DroneCommand::Reconnect => {
                     let Some(controller_ship) =

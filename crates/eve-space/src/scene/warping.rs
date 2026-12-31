@@ -10,7 +10,7 @@ impl Scene {
             return refused("BAD_RANGE");
         }
         let Some(pilot) = self.pilots.get(&session) else { return refused("NO_SHIP_IN_SPACE") };
-        let Some((raw, stop)) = self.warp_target_point(session, pilot, target_id, range, now) else {
+        let Some((raw, stop)) = self.warp_target_point(session, pilot, target_id, range) else {
             return refused("TARGET_NOT_FOUND");
         };
         self.begin_warp(session, code, Some(target_id), raw, stop, now)
@@ -41,7 +41,7 @@ impl Scene {
         stop: f64,
         now: i64,
     ) -> Vec<Out> {
-        self.begin_warp_with(session, code, target_id, raw, stop, now, false)
+        self.begin_warp_with(session, code, target_id, raw, stop, now, None)
     }
 
     /// Start a normal warp or an acceleration gate transit, with the same ship state checks.
@@ -54,8 +54,9 @@ impl Scene {
         raw: Vec3,
         stop: f64,
         now: i64,
-        gate_transit: bool,
+        gate_id: Option<i64>,
     ) -> Vec<Out> {
+        let gate_transit = gate_id.is_some();
         let refused = |reason| vec![Out::Refused { session, command: code, reason }];
         let Some(pilot) = self.pilots.get(&session) else { return refused("NO_SHIP_IN_SPACE") };
         if pilot.docking.is_some() {
@@ -91,7 +92,19 @@ impl Scene {
         if !distance_to_destination.is_finite() || stop < 0.0 || stop > distance_to_destination {
             return refused("BAD_WARP_POINT");
         }
-        let toward = motion::unit(to_destination).unwrap_or(ship.direction);
+        // Check the order as requested. Bubbles, capacitor and the wire all use the same final aim.
+        let immediate = distance_to_destination - stop < warp::MINIMUM_WARP_DISTANCE;
+        if !gate_transit && immediate {
+            return refused("WARP_DISTANCE_TOO_CLOSE");
+        }
+        let pilot_warp = !gate_transit && !crate::npc::is_npc_session(session);
+        let raw = if pilot_warp {
+            let seed = seed_of(ship.spec.ship_id, pilot.warp_orders as i64, now);
+            warp::jitter(raw, &mut PythonRandom::new(seed))
+        } else {
+            raw
+        };
+        let toward = motion::unit(movement::vector_sub(raw, ship.position)).unwrap_or(ship.direction);
         let end = Vec3::new(raw.x - toward.x * stop, raw.y - toward.y * stop, raw.z - toward.z * stop);
         let total = ((end.x - ship.position.x).powi(2)
             + (end.y - ship.position.y).powi(2)
@@ -99,9 +112,6 @@ impl Scene {
         .sqrt();
         if !finite_vector(end) || !total.is_finite() {
             return refused("BAD_WARP_POINT");
-        }
-        if !gate_transit && total < warp::MINIMUM_WARP_DISTANCE {
-            return refused("WARP_DISTANCE_TOO_CLOSE");
         }
         let immune = self.warp_immune(session);
         if !immune && let Some((source_type, reach, away)) = self.warp_bubble_over(ship.position, now) {
@@ -138,7 +148,7 @@ impl Scene {
 
         let mut cost = 0.0;
         let mut partial = false;
-        if !gate_transit && !crate::npc::is_npc_session(session) {
+        if pilot_warp {
             let per_au = ship.spec.mass * ship.spec.warp_capacitor_need;
             if per_au.is_finite() && per_au > 0.0 {
                 let charge = pilot.modules.capacitor.as_ref().map_or(0.0, |cap| cap.charge_at(now));
@@ -175,6 +185,9 @@ impl Scene {
         }
         let stamp = self.next_stamp(now);
         let pilot = self.pilots.get_mut(&session).expect("checked above");
+        if pilot_warp {
+            pilot.warp_orders = pilot.warp_orders.wrapping_add(1);
+        }
         pilot.ship.course = Course::Warp {
             raw_destination: raw,
             target_point: end,
@@ -182,12 +195,14 @@ impl Scene {
             total_distance: total,
             factor: profile.factor,
             active: false,
-            started_at: 0,
+            effect_stamp: -1,
         };
         pilot.ship.speed_fraction = 1.0;
         pilot.ship.direction = toward;
-        pilot.flight = Some(if gate_transit {
+        pilot.flight = Some(if immediate {
             Flight::begin_gate(now, raw, &mut pilot.ship)
+        } else if gate_transit {
+            Flight::align_for_gate(now, raw)
         } else {
             Flight::begin(now, raw, stop)
         });
@@ -207,24 +222,26 @@ impl Scene {
         } else {
             None
         };
-        let movement = if gate_transit {
-            payload::action(
+        let gate_effect =
+            gate_id.map(|gate| warp_effect(stamp, id(gate), ship_id.clone(), "effects.WarpGateEffect"));
+        let mut own = Vec::with_capacity(4);
+        if immediate {
+            own.push(payload::action(
                 stamp,
                 "EntityWarpIn",
-                [ship_id.clone(), real(raw.x), real(raw.y), real(raw.z), int(profile.factor)],
-            )
+                [ship_id, real(raw.x), real(raw.y), real(raw.z), int(profile.factor)],
+            ));
+            own.extend(gate_effect);
         } else {
-            payload::action(
+            own.extend(gate_effect);
+            own.push(warp_effect(stamp, ship_id.clone(), Value::None, "effects.Warping"));
+            own.push(payload::action(stamp, "SetSpeedFraction", [ship_id.clone(), real(1.0)]));
+            own.push(payload::action(
                 stamp,
                 "WarpTo",
-                [ship_id.clone(), real(raw.x), real(raw.y), real(raw.z), real(stop), int(profile.factor)],
-            )
-        };
-        let own = vec![
-            warping_effect(stamp, &ship_id),
-            payload::action(stamp, "SetSpeedFraction", [ship_id.clone(), real(1.0)]),
-            movement,
-        ];
+                [ship_id, real(raw.x), real(raw.y), real(raw.z), real(stop), int(profile.factor)],
+            ));
+        }
         // The order starts the Destiny warp mode for the pilot and every current observer on the same stamp.
         out.extend(self.tell_all(session, own));
         out.extend(capacitor_update);
@@ -280,7 +297,6 @@ impl Scene {
         pilot: &Pilot,
         target_id: i64,
         range: f64,
-        now: i64,
     ) -> Option<(Vec3, f64)> {
         let ship_radius = pilot.ship.spec.radius.max(0.0);
         let entity_stop_distance =
@@ -291,8 +307,7 @@ impl Scene {
             return Some(match warp::warp_in_point(body) {
                 Some(point) => (point, range.max(0.0)),
                 None if body.kind == BodyKind::Stargate => {
-                    let mut random = PythonRandom::new(seed_of(ship.spec.ship_id, target_id, now));
-                    gate::warp_landing(body, ship.position, ship.direction, range, &mut random)
+                    (gate::warp_exit_point(body, ship.position, ship.direction, range), 0.0)
                 }
                 None => (body.position, warp::stop_distance(body, ship.spec.radius, range)),
             });
@@ -329,20 +344,14 @@ impl Scene {
             .map(|target| (target.ship.position, entity_stop_distance(target.ship.spec.radius)))
     }
 
-    pub(super) fn resolve_warp_target(
-        &self,
-        session: SessionId,
-        target_id: i64,
-        range: f64,
-        now: i64,
-    ) -> Vec<Out> {
+    pub(super) fn resolve_warp_target(&self, session: SessionId, target_id: i64, range: f64) -> Vec<Out> {
         let command = Command::ResolveWarpTarget { target_id, range }.code();
         let refused = |reason| vec![Out::Refused { session, command, reason }];
         if !range.is_finite() {
             return refused("BAD_RANGE");
         }
         let Some(pilot) = self.pilots.get(&session) else { return refused("NO_SHIP_IN_SPACE") };
-        let Some((raw, stop)) = self.warp_target_point(session, pilot, target_id, range, now) else {
+        let Some((raw, stop)) = self.warp_target_point(session, pilot, target_id, range) else {
             return refused("TARGET_NOT_FOUND");
         };
         let toward = motion::unit(Vec3::new(
@@ -363,24 +372,22 @@ impl Scene {
     }
 }
 
-/// The seed of the draws that pick a point for a ship at a gate: what and where and when, so the same calls at the same times give the same
-/// points (the reference draws them from the clock).
-pub(super) fn seed_of(ship_id: i64, gate_id: i64, now: i64) -> u64 {
-    (ship_id as u64).rotate_left(11) ^ (gate_id as u64).rotate_left(37) ^ (now as u64)
+/// Keep gate arrivals and per-ship warp orders reproducible at a given simulation time.
+pub(super) fn seed_of(ship_id: i64, discriminator: i64, now: i64) -> u64 {
+    (ship_id as u64).rotate_left(11) ^ (discriminator as u64).rotate_left(37) ^ (now as u64)
 }
 
-/// The effect the client plays on a ship that goes into warp.
-pub(super) fn warping_effect(stamp: u32, ship_id: &Value) -> Value {
+fn warp_effect(stamp: u32, source: Value, target: Value, effect: &str) -> Value {
     payload::action(
         stamp,
         "OnSpecialFX",
         [
-            ship_id.clone(),
+            source,
             Value::None,
             Value::None,
+            target,
             Value::None,
-            Value::None,
-            Value::Str("effects.Warping".into()),
+            text(effect),
             int(0),
             int(1),
             int(0),

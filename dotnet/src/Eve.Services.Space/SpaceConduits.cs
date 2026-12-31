@@ -134,7 +134,7 @@ public sealed class SpaceConduits(
                 continue;
             if (await space.PositionOfAsync(memberSession, memberShip, cancellationToken) is not { } memberAt
                 || memberAt.SolarSystemId != origin
-                || Distance(anchorAt, memberAt) > JumpDriveRules.ConduitRangeMeters)
+                || !anchorAt.WithinSurfaceRange(memberAt, JumpDriveRules.ConduitRangeMeters))
                 continue;
             if (await space.ScanFittingAsync(memberSession, memberShip, cancellationToken) is not { } memberFitting
                 || memberFitting.World.Get(memberShip, passengerAttribute) <= 0
@@ -199,9 +199,6 @@ public sealed class SpaceConduits(
     private bool HasActiveIndustrialCore(ShipSnapshot snapshot) => snapshot.Fitted.Any(module =>
         snapshot.World.Item(module.Id) is { State: >= ItemState.Active }
         && statics.Type(module.TypeId)?.EffectIds.Any(id => Effects.ShipEffect.IsIndustrialCore(statics.Effect(id)?.Name)) == true);
-
-    private static double Distance(WarpCoordinates a, WarpCoordinates b) =>
-        Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y) + (a.Z - b.Z) * (a.Z - b.Z));
 
     /// <summary>A skill's level of a character, 0 when it lacks the skill.</summary>
     private async Task<int> LevelAsync(int skillTypeId, long characterId, CancellationToken cancellationToken)

@@ -84,7 +84,7 @@ impl ProximityIndex {
 }
 
 impl Scene {
-    /// The nearest ship out of warp, body other than a belt, or wreck on this grid within `metres` of the ship's surface.
+    /// The nearest ship out of warp, physical body, wreck, cargo container or rock on this grid within `metres` of the ship's surface.
     pub(crate) fn cloak_trigger(&self, session: SessionId, metres: f64) -> Option<CloakTrigger> {
         self.cloak_trigger_from(
             session,
@@ -103,6 +103,7 @@ impl Scene {
     ) -> Option<CloakTrigger> {
         let ship = &self.pilots.get(&session)?.ship;
         let (at, radius) = ([ship.position.x, ship.position.y, ship.position.z], ship.spec.radius);
+        let grid = crate::visibility::grid_of(ship.position);
         let ships = ship_ids
             .filter(|(other, pilot)| {
                 *other != session && !pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode())
@@ -127,23 +128,24 @@ impl Scene {
                 )?;
                 Some(CloakTrigger { item_id: body.id, type_id: body.type_id, distance: gap })
             });
-        let grid = crate::visibility::grid_of(ship.position);
-        let wrecks = wreck_ids.filter_map(|wreck| {
-            if wreck.group_id != crate::wreck::WRECK_GROUP {
+        let nearby = |item_id, type_id, position: Vec3, object_radius| {
+            if crate::visibility::grid_of(position) != grid {
                 return None;
             }
-            let position = wreck.position;
-            let gap =
-                crate::geo::surface_gap(at, radius, [position.x, position.y, position.z], wreck.radius)?;
-            (gap <= metres && crate::visibility::grid_of(position) == grid).then_some(CloakTrigger {
-                item_id: wreck.id,
-                type_id: wreck.kind.type_id,
-                distance: gap,
-            })
-        });
+            let distance =
+                crate::geo::surface_gap(at, radius, [position.x, position.y, position.z], object_radius)?;
+            Some(CloakTrigger { item_id, type_id, distance })
+        };
+        let wrecks =
+            wreck_ids.filter_map(|wreck| nearby(wreck.id, wreck.kind.type_id, wreck.position, wreck.radius));
+        let rocks = self
+            .asteroids
+            .values()
+            .filter_map(|rock| nearby(rock.id, rock.type_id, rock.position, rock.radius));
         ships
             .chain(bodies)
             .chain(wrecks)
+            .chain(rocks)
             .filter(|trigger| trigger.distance <= metres)
             .min_by(|a, b| a.distance.total_cmp(&b.distance))
     }
@@ -184,7 +186,7 @@ impl Scene {
             .filter(|session| {
                 let pilot = &self.pilots[session];
                 pilot.cloak == crate::visibility::CloakState::Cloaked
-                    && !pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode())
+                    && !pilot.flight.as_ref().is_some_and(Flight::is_warping)
             })
             .collect();
         if cloaked.is_empty() {

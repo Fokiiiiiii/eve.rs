@@ -5001,7 +5001,8 @@ fn audit_movement_bookmark_approach_prefers_live_items_and_moves_to_saved_points
     let mut simulation = undocked();
     let scene = simulation.scenes.get_mut(&SceneKey::solar_system(SYSTEM)).unwrap();
     scene.bind(SESSION, NOON);
-    let ship = &scene.pilots[&SESSION].ship;
+    let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
+    ship.velocity = Vec3::ZERO;
     let start = ship.position;
     let point = Vec3::new(start.x + 1_000.0, start.y + 300.0, start.z);
     let send = |simulation: &mut Sim, args| {
@@ -5044,8 +5045,10 @@ fn audit_movement_bookmark_approach_prefers_live_items_and_moves_to_saved_points
         assert!(has_action(&out, "GotoPoint"), "{out:?}");
     }
     let pilot = simulation.scenes.get_mut(&scene_key).unwrap().ship(SESSION, NOON + 60 * SECOND).unwrap();
-    assert!((pilot.position.x - point.x).hypot(pilot.position.y - point.y) < 5.0);
-    assert!(pilot.velocity.x.hypot(pilot.velocity.y).hypot(pilot.velocity.z) < 1.0);
+    // From rest, 60 one-second steps toward a point sqrt(1000^2 + 300^2) m away.
+    let distance = (pilot.position.x - point.x).hypot(pilot.position.y - point.y);
+    assert!((distance - 70.31269).abs() < 0.001);
+    assert!((pilot.velocity.x.hypot(pilot.velocity.y).hypot(pilot.velocity.z) - 1.01573).abs() < 0.001);
 }
 
 #[test]

@@ -230,10 +230,11 @@ pub struct Deployable {
 }
 
 impl Deployable {
+    pub(crate) const GATE_ACTIVATION_RANGE: f64 = 2_500.0;
+
     /// The reference's DEFAULT_ACCELERATION_GATE_ACTIVATION_RANGE_METERS, plus both hull radii.
     pub(crate) fn acceleration_gate_reach(&self, ship_radius: f64) -> f64 {
-        const GATE_ACTIVATION_RANGE: f64 = 2_500.0;
-        (self.spec.radius + ship_radius + GATE_ACTIVATION_RANGE).max(GATE_ACTIVATION_RANGE)
+        (self.spec.radius + ship_radius + Self::GATE_ACTIVATION_RANGE).max(Self::GATE_ACTIVATION_RANGE)
     }
 }
 
@@ -1749,28 +1750,30 @@ impl Scene {
     }
 
     pub(crate) fn active_warp_bubbles(&self, now: i64) -> impl Iterator<Item = (Vec3, f64)> + '_ {
-        self.warp_bubbles(now).map(|(centre, range, _)| (centre, range))
+        self.warp_bubbles(now).map(|(centre, range, ..)| (centre, range))
     }
 
     /// The active warp disruption fields: their centres and ranges, and the type of the module or the deployable each comes from.
-    fn warp_bubbles(&self, now: i64) -> impl Iterator<Item = (Vec3, f64, i32)> + '_ {
+    pub(crate) fn warp_bubbles(&self, now: i64) -> impl Iterator<Item = (Vec3, f64, i32, Option<i64>)> + '_ {
         self.pilots
             .values()
             .flat_map(|pilot| {
                 pilot.modules.running.iter().filter_map(|run| match run.effect.action.as_ref() {
                     Some(crate::modules::Action::WarpBubble { range }) => {
-                        Some((pilot.ship.position, *range, run.effect.module_type))
+                        Some((pilot.ship.position, *range, run.effect.module_type, None))
                     }
                     _ => None,
                 })
             })
             .chain(self.deployables.values().filter_map(move |deployable| {
-                let range = match deployable.role {
-                    Role::WarpSource { range } if deployable.ends_at > now => range,
-                    Role::MobileWarpSource { range, active: true } => range,
+                let (range, expiry) = match deployable.role {
+                    Role::WarpSource { range } if deployable.ends_at > now => {
+                        (range, Some(deployable.ends_at))
+                    }
+                    Role::MobileWarpSource { range, active: true } => (range, None),
                     _ => return None,
                 };
-                Some((deployable.position, range, deployable.spec.charge_type_id))
+                Some((deployable.position, range, deployable.spec.charge_type_id, expiry))
             }))
     }
 
@@ -1782,7 +1785,7 @@ impl Scene {
     /// The field over a position the ship has the longest way out of: the type it comes from, its range and how far the position is from its centre.
     pub(crate) fn warp_bubble_over(&self, position: Vec3, now: i64) -> Option<(i32, f64, f64)> {
         self.warp_bubbles(now)
-            .map(|(centre, range, source)| (source, range, distance(position, centre)))
+            .map(|(centre, range, source, _)| (source, range, distance(position, centre)))
             .filter(|(_, range, away)| away <= range)
             .max_by(|(_, a, from_a), (_, b, from_b)| (a - from_a).total_cmp(&(b - from_b)))
     }

@@ -70,6 +70,8 @@ impl Scene {
             payload::action(stamp, "SetMaxSpeed", [id(wreck_id), real(velocity)]),
             payload::action(stamp, "SetBallFree", [id(wreck_id), int(1)]),
             payload::action(stamp, "SetBallMass", [id(wreck_id), real(PULLED_MASS)]),
+            // The client applies the speed both before freeing the ball and after its mass changes.
+            payload::action(stamp, "SetMaxSpeed", [id(wreck_id), real(velocity)]),
             payload::action(stamp, "SetSpeedFraction", [id(wreck_id), real(1.0)]),
             payload::action(stamp, "FollowBall", [id(wreck_id), id(source), int(hold.trunc() as i64)]),
         ];

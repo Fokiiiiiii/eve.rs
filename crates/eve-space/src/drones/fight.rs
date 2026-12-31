@@ -23,34 +23,23 @@ impl Scene {
         // what the drone is now: in range it fights (and fires at once), a target that runs out of reach is chased
         let wanted = if in_range {
             COMBAT
-        } else if activity == COMBAT && apart > chase + 1.0 {
+        } else if apart > chase + 1.0 {
             PURSUIT
-        } else if activity == PURSUIT && apart <= chase + 1.0 {
-            APPROACHING
         } else {
-            activity
+            APPROACHING
         };
         let mut out = Vec::new();
         if wanted != activity {
             self.set_activity(session, wanted);
-            if wanted == COMBAT
-                && let Some(ai) = self.drones.get_mut(&session)
-            {
-                ai.next_shot = now;
-                ai.next_remote = now;
-            }
             out.extend(self.told_state(session));
-            if wanted == PURSUIT
-                && let Some(movement) = self.drones.get(&session).map(|ai| ai.movement_range)
-            {
-                out.extend(self.circle(session, target, movement, 1.0, now));
-            }
         }
-        if wanted != COMBAT {
-            out.extend(self.fly_into_range(session, target, apart, now));
+        let target_speed = self.kinematics_of(target_session).map_or(0.0, |target| {
+            target.velocity.iter().map(|component| component * component).sum::<f64>().sqrt()
+        });
+        out.extend(self.steer_combat_orbit(session, target, in_range, target_speed, now));
+        if !in_range {
             return out;
         }
-        out.extend(self.hold_combat_orbit(session, target, now));
         // the weapon and the remote effect each run on their own clocks
         let (next_shot, next_remote) =
             self.drones.get(&session).map_or((i64::MAX, i64::MAX), |ai| (ai.next_shot, ai.next_remote));
@@ -106,7 +95,7 @@ impl Scene {
             self.set_activity(session, COMBAT);
             out.extend(self.told_state(session));
         }
-        out.extend(self.hold_combat_orbit(session, target, now));
+        out.extend(self.steer_combat_orbit(session, target, true, 0.0, now));
         let next_shot = self.drones.get(&session).map_or(i64::MAX, |ai| ai.next_shot);
         if now >= next_shot
             && let Some(effect) = self.drone_effect(session, target)
@@ -138,16 +127,27 @@ impl Scene {
         self.follow(session, target, movement, now)
     }
 
-    /// A drone that fights circles its target at its orbit speed (`entityCruiseSpeed`), as the reference tells the client right after the first shot
-    /// (`drone_flight.json`: `SetSpeedFraction` 660 / 2,800); full speed is for the chase.
-    fn hold_combat_orbit(&mut self, session: SessionId, target: i64, now: i64) -> Vec<Out> {
+    /// Combat stays in Orbit mode: Follow braking would leave a fast target outside weapon range.
+    fn steer_combat_orbit(
+        &mut self,
+        session: SessionId,
+        target: i64,
+        in_range: bool,
+        target_speed: f64,
+        now: i64,
+    ) -> Vec<Out> {
         let Some(movement) = self.drones.get(&session).map(|ai| ai.movement_range) else { return Vec::new() };
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         let Some(link) = pilot.ship.npc.as_ref().and_then(|npc| npc.drone.as_ref()) else {
             return Vec::new();
         };
-        // a type without an orbit speed of its own keeps its full speed
-        let speed = if link.cruise_fraction > 0.0 { link.cruise_fraction } else { 1.0 };
+        // Cruise only when the weapon is in reach and entityCruiseSpeed can keep up.
+        let cruise = link.cruise_fraction;
+        let speed = if in_range && cruise > 0.0 && target_speed <= pilot.ship.spec.max_velocity * cruise {
+            cruise
+        } else {
+            1.0
+        };
         if !matches!(pilot.ship.course, Course::Orbit { target: circled, .. } if circled == target) {
             return self.circle(session, target, movement, speed, now);
         }
@@ -155,6 +155,7 @@ impl Scene {
             return Vec::new();
         }
         pilot.ship.speed_fraction = speed;
+        pilot.ship.guidance_speed = None;
         let drone_id = pilot.ship.spec.ship_id;
         let stamp = self.next_stamp(now);
         self.tell_all(session, vec![payload::action(stamp, "SetSpeedFraction", [id(drone_id), real(speed)])])

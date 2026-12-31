@@ -485,7 +485,7 @@ fn speed(ship: &Ship) -> f64 {
     (ship.velocity.x.powi(2) + ship.velocity.y.powi(2) + ship.velocity.z.powi(2)).sqrt()
 }
 
-fn action_names(out: &Out) -> Vec<String> {
+pub(crate) fn action_names(out: &Out) -> Vec<String> {
     let Out::Notify { args, .. } = out else { return Vec::new() };
     let Some(Value::List(actions)) = args.first() else { return Vec::new() };
     actions
@@ -691,6 +691,30 @@ fn a_ship_told_to_stop_slows_down_and_one_told_to_go_gathers_speed() {
 }
 
 #[test]
+fn stopping_damps_vertical_velocity_once_per_tick_across_position_queries() {
+    let mut scene = scene();
+    let pilot = scene.pilots.get_mut(&SESSION).unwrap();
+    pilot.ship.position = Vec3::ZERO;
+    pilot.ship.velocity = Vec3::new(107.0, 107.0, 0.0);
+    pilot.ship.spec.mass = 1_000_000.0;
+    pilot.ship.spec.agility = 1.0;
+    pilot.ship.course = Course::Stop;
+    let mut batched = pilot.ship.clone();
+    for quarter in 1..=8 {
+        scene.ship(SESSION, NOON + quarter * SECOND / 4).unwrap();
+    }
+    motion::advance(&mut batched, 2.0, None);
+    let queried = &scene.pilots[&SESSION].ship;
+    let drag = (-1.0_f64).exp();
+    let damping = 93.0 / 107.0;
+    for state in [queried, &batched] {
+        assert!((state.velocity.x - 107.0 * drag * drag).abs() < 1e-8);
+        assert!((state.velocity.y - 107.0 * (damping * drag).powi(2)).abs() < 1e-8);
+        assert!((state.position.y - 93.0 * (1.0 - drag) * (1.0 + damping * drag)).abs() < 1e-8);
+    }
+}
+
+#[test]
 fn a_ship_at_full_speed_keeps_its_place_on_a_straight_line() {
     let mut scene = scene();
     let before = scene.ship(SESSION, NOON).unwrap().clone();
@@ -818,6 +842,32 @@ fn add_other_ship(scene: &mut Scene) -> SessionId {
 }
 
 #[test]
+fn a_follower_uses_the_targets_position_before_the_tick_even_when_the_target_accelerates() {
+    for parts in [1, 4] {
+        let mut scene = scene();
+        let other = add_other_ship(&mut scene);
+        let follower = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
+        follower.position = Vec3::new(10_000.0, 0.0, 0.0);
+        follower.velocity = Vec3::ZERO;
+        follower.spec.mass = 1_000_000.0;
+        follower.spec.agility = 1.0;
+        follower.spec.max_velocity = 100.0;
+        let target = &mut scene.pilots.get_mut(&other).unwrap().ship;
+        target.position = Vec3::new(11_144.0, 0.0, 0.0);
+        target.velocity = Vec3::ZERO;
+        target.direction = Vec3::new(1.0, 0.0, 0.0);
+        let command = Command::FollowBall { target_id: spec().ship_id + 1, range: 1_000.0 };
+        scene.command(SESSION, command, NOON);
+        for part in 1..=parts {
+            scene.poll(NOON + SECOND * part / parts);
+        }
+        // The initial error is 1,144 - 2 * 47 - 1,000 = 50 m, giving 1/16 thrust.
+        let ship = &scene.pilots[&SESSION].ship;
+        assert!((ship.position.x - 10_000.0 - 6.25 * (-1.0_f64).exp()).abs() < 1e-8);
+    }
+}
+
+#[test]
 fn audit_movement_collision_preserves_orbit_and_follow() {
     for course in
         [Course::Follow { target: STATION, range: 500.0 }, Course::Orbit { target: STATION, distance: 800.0 }]
@@ -853,11 +903,20 @@ fn audit_movement_collision_preserves_orbit_and_follow() {
 
 #[test]
 fn audit_movement_jump_cloak_excludes_both_overlap_and_swept_collisions() {
-    for (start, velocity, span) in [(-50.0, 0.0, 0), (-1_000.0, 20_000.0, seconds(1))] {
+    for (jump, start, velocity, span) in [
+        (true, -50.0, 0.0, 0),
+        (true, -1_000.0, 20_000.0, seconds(1)),
+        (false, -50.0, 0.0, 0),
+        (false, -1_000.0, 20_000.0, seconds(1)),
+    ] {
         let mut scene = scene();
         let other = add_other_ship(&mut scene);
         let pilot = scene.pilots.get_mut(&other).unwrap();
-        pilot.jump_cloaked = true;
+        if jump {
+            pilot.jump_cloaked = true;
+        } else {
+            pilot.cloak = crate::visibility::CloakState::Cloaked;
+        }
         pilot.ship.position = Vec3::ZERO;
         pilot.ship.velocity = Vec3::ZERO;
         pilot.ship.course = Course::Stop;
@@ -875,6 +934,7 @@ fn audit_movement_jump_cloak_excludes_both_overlap_and_swept_collisions() {
         assert_eq!(scene.pilots[&other].ship.position, Vec3::ZERO);
         assert_eq!(scene.pilots[&other].ship.velocity, Vec3::ZERO);
         scene.cancel_stargate_jump_cloak(other, NOON + span);
+        scene.pilots.get_mut(&other).unwrap().cloak = crate::visibility::CloakState::Uncloaked;
         let pilot = scene.pilots.get_mut(&SESSION).unwrap();
         pilot.ship.position = Vec3::new(start, 0.0, 0.0);
         pilot.ship.velocity = Vec3::new(velocity, 0.0, 0.0);
@@ -1269,7 +1329,7 @@ fn docking_needs_the_station_to_be_close_and_to_exist() {
     scene.pilots.get_mut(&SESSION).unwrap().ship.position =
         Vec3::new(1_000_000.0 + 1_000.0 + 47.0 + 10_000.0, 0.0, 0.0);
     let out = scene.command(SESSION, Command::Dock { station_id: STATION }, NOON);
-    assert_eq!(action_names(&out[0]), ["FollowBall"], "it goes there by itself");
+    assert_eq!(actions_of(&out[0]), [("GotoPoint".into(), vec![real(1_000_000.0), real(0.0), real(0.0)])]);
     assert_eq!(out[1], Out::Approaching { session: SESSION, command: 4, distance: 10_000.0 });
     assert_eq!(out.len(), 2);
     let out = scene.command(SESSION, Command::Dock { station_id: 42 }, NOON);
@@ -1510,7 +1570,7 @@ fn actions_of(out: &Out) -> Vec<(String, Vec<Value>)> {
 }
 
 /// The complete wire arguments of an action, including its first object ID.
-fn full_actions_of(out: &Out) -> Vec<(String, Vec<Value>)> {
+pub(super) fn full_actions_of(out: &Out) -> Vec<(String, Vec<Value>)> {
     let Out::Notify { args, .. } = out else { return Vec::new() };
     let Some(Value::List(actions)) = args.first() else { return Vec::new() };
     actions
@@ -1741,28 +1801,41 @@ fn a_visible_asteroid_is_a_warp_target_at_the_entity_stop_distance() {
     assert!(matches!(
         scene.ship(SESSION, NOON).unwrap().course,
         Course::Warp { raw_destination, stop_distance, .. }
-            if raw_destination == target && stop_distance == radius + 2.0 * ship_radius
+            if distance_between(raw_destination, target) <= 2_500.0 && stop_distance == radius + 2.0 * ship_radius
     ));
 }
 
 #[test]
-fn a_warp_to_an_arbitrary_coordinate_uses_the_supplied_point() {
+fn warp_jitter_is_applied_once_after_the_minimum_distance_check() {
     let mut scene = scene_with_a_planet();
-    let destination = Vec3::new(2_000_000.0, 3_000_000.0, 4_000_000.0);
-
-    let told = scene.command(SESSION, Command::WarpToPoint { destination, range: 0.0 }, NOON);
-
-    assert!(matches!(told.last(), Some(Out::Accepted { command: 21, .. })));
-    assert!(matches!(
-        scene.ship(SESSION, NOON).unwrap().course,
-        Course::Warp { raw_destination, target_point, .. }
-            if raw_destination == destination && target_point == destination
-    ));
+    let origin = scene.ship(SESSION, NOON).unwrap().position;
+    let destination = Vec3::new(origin.x + 150_000.0, origin.y, origin.z);
+    let mut landings = Vec::new();
+    for _ in 0..64 {
+        let short = Command::WarpToPoint { destination, range: 1.0 };
+        assert!(matches!(
+            scene.command(SESSION, short, NOON).last(),
+            Some(Out::Refused { reason: "WARP_DISTANCE_TOO_CLOSE", .. })
+        ));
+        let order = Command::WarpToPoint { destination, range: 0.0 };
+        let told = scene.command(SESSION, order, NOON);
+        assert!(matches!(told.last(), Some(Out::Accepted { command: 21, .. })));
+        let Course::Warp { raw_destination, target_point, .. } = scene.pilots[&SESSION].ship.course else {
+            panic!("missing warp");
+        };
+        assert_eq!(raw_destination, target_point);
+        assert!(distance_between(destination, target_point) <= 2_500.0);
+        assert!(!landings.contains(&target_point));
+        landings.push(target_point);
+        scene.command(SESSION, Command::Stop, NOON);
+    }
+    assert!(landings.iter().any(|p| p.x < destination.x));
+    assert!(landings.iter().any(|p| p.x > destination.x));
 }
 
 #[test]
 fn warp_regression_capacitor_is_spent_once_and_limits_the_warp_at_range() {
-    for (charge, reached_au, remaining) in [(75.0, 2.0, 25.0), (25.0, 1.0, 0.0)] {
+    for (charge, reached_au, partial) in [(75.0, 2.0, false), (25.0, 1.0, true)] {
         let mut scene = scene_with_a_planet();
         let pilot = scene.pilots.get_mut(&SESSION).unwrap();
         pilot.ship.spec.warp_capacitor_need = 25.0 / pilot.ship.spec.mass;
@@ -1773,13 +1846,17 @@ fn warp_regression_capacitor_is_spent_once_and_limits_the_warp_at_range() {
         let out = scene.command(SESSION, order, NOON);
         assert!(matches!(out.last(), Some(Out::Accepted { .. })), "{out:?}");
         let pilot = &scene.pilots[&SESSION];
-        let expected = point(reached_au);
-        assert!(
-            matches!(pilot.ship.course, Course::Warp { raw_destination, target_point, stop_distance, .. }
-            if distance_between(expected, raw_destination) < 0.01
-                && distance_between(Vec3::new(expected.x - 25_000.0, expected.y, expected.z), target_point) < 0.01
-                && stop_distance == 25_000.0)
-        );
+        let Course::Warp { raw_destination, target_point, stop_distance, .. } = pilot.ship.course else {
+            panic!("missing warp");
+        };
+        assert!(distance_between(point(reached_au), raw_destination) <= 2_500.0);
+        assert!((distance_between(raw_destination, target_point) - 25_000.0).abs() < 0.01);
+        assert_eq!(stop_distance, 25_000.0);
+        let travelled_au = distance_between(p, raw_destination) / warp::ONE_AU;
+        if partial {
+            assert!((travelled_au - 1.0).abs() < 1e-12);
+        }
+        let remaining = if partial { 0.0 } else { charge - 25.0 * travelled_au };
         let charge_update = out
             .iter()
             .position(|event| matches!(event, Out::Notify { name: "OnModuleAttributeChanges", .. }))
@@ -1789,7 +1866,7 @@ fn warp_regression_capacitor_is_spent_once_and_limits_the_warp_at_range() {
             Out::Notify { name: "OnEffectMessage", args, .. }
                 if args.as_ref() == [Value::Str("WarpingWithAvailablePower".into()), Value::Dict(vec![])])
         });
-        if remaining == 0.0 {
+        if partial {
             assert!(power_message.is_some_and(|at| at > charge_update));
         } else {
             assert_eq!(power_message, None);
@@ -1817,6 +1894,10 @@ fn a_short_coordinate_warp_stops_at_the_requested_range() {
     let told = scene.command(SESSION, Command::WarpToPoint { destination, range }, start);
     assert!(matches!(told.last(), Some(Out::Accepted { command: 21, .. })));
 
+    let Course::Warp { raw_destination, .. } = scene.pilots[&SESSION].ship.course else {
+        panic!("missing warp");
+    };
+    assert!(distance_between(raw_destination, destination) <= 2_500.0);
     let mut at = start;
     for _ in 0..2_400 {
         at += 2_500_000;
@@ -1827,10 +1908,7 @@ fn a_short_coordinate_warp_stops_at_the_requested_range() {
     }
 
     let ship = scene.ship(SESSION, at).unwrap();
-    let distance = ((destination.x - ship.position.x).powi(2)
-        + (destination.y - ship.position.y).powi(2)
-        + (destination.z - ship.position.z).powi(2))
-    .sqrt();
+    let distance = distance_between(raw_destination, ship.position);
     assert_eq!(ship.course, Course::Stop);
     assert!((distance - range).abs() < 1_000.0, "stopped {distance}m from the destination");
 }
@@ -1923,7 +2001,7 @@ fn a_fleet_member_ship_is_a_warp_target_in_its_system() {
     assert!(matches!(result.last(), Some(Out::Accepted { command: 8, .. })));
     assert!(matches!(
         scene.ship(SESSION, NOON).unwrap().course,
-        Course::Warp { raw_destination, .. } if raw_destination == target_position
+        Course::Warp { raw_destination, .. } if distance_between(raw_destination, target_position) <= 2_500.0
     ));
 }
 
@@ -1972,7 +2050,7 @@ fn a_visible_control_tower_is_a_warp_target_at_the_entity_stop_distance() {
     assert!(matches!(
         scene.ship(SESSION, NOON).unwrap().course,
         Course::Warp { raw_destination, stop_distance: actual, .. }
-            if raw_destination == target && actual == stop_distance
+            if distance_between(raw_destination, target) <= 2_500.0 && actual == stop_distance
     ));
 }
 
@@ -2012,7 +2090,7 @@ fn a_ship_can_follow_a_control_tower_after_dropping_out_of_warp() {
     let before_distance =
         ((before.x - target.x).powi(2) + (before.y - target.y).powi(2) + (before.z - target.z).powi(2))
             .sqrt();
-    let follow_standoff = 1_000.0 * 0.999 + spec().radius + 20_000.0;
+    let follow_standoff = 1_000.0 + spec().radius + 20_000.0;
     let before_error = (before_distance - follow_standoff).abs();
 
     let follow = scene.command(
@@ -2255,6 +2333,27 @@ fn a_ship_can_start_another_warp_after_the_drop_without_waiting_for_its_coast_to
 }
 
 #[test]
+fn warp_alignment_times_out_after_180_ticks_even_when_the_ship_is_still_slow() {
+    let mut scene = scene_with_a_planet();
+    let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
+    ship.velocity = Vec3::ZERO;
+    ship.spec.mass = 1_000_000_000.0;
+    ship.spec.agility = 1.0;
+    ship.spec.warp_capacitor_need = 0.0;
+    scene.command(SESSION, Command::WarpTo { target_id: PLANET, range: 0.0 }, NOON);
+    // With a 1,000 s time constant the speed after 180 s is still below 17% of maximum.
+    for tick in [0, 1, 12, 179] {
+        let warp = scene.ship(SESSION, NOON + seconds(tick)).unwrap().ball().warp_state.unwrap();
+        assert_eq!(warp.effect_stamp, -1.0 - tick as f64);
+        assert_eq!(warp.total_distance, 0.0);
+    }
+    let ship = scene.ship(SESSION, NOON + seconds(180)).unwrap();
+    assert!(matches!(ship.course, Course::Warp { active: false, .. }));
+    let ship = scene.ship(SESSION, NOON + seconds(181)).unwrap();
+    assert!(matches!(ship.course, Course::Warp { active: true, .. }));
+}
+
+#[test]
 fn a_ship_that_stands_still_enters_warp_only_when_it_has_speed_enough_and_faces_the_place() {
     let mut scene = scene_with_a_planet();
     let planet = scene.system().body(PLANET).unwrap().position;
@@ -2385,6 +2484,18 @@ fn a_speed_fraction_keeps_the_course_but_wakes_a_stopped_ship() {
 }
 
 #[test]
+fn docking_from_just_outside_range_does_not_brake_to_a_standstill_at_the_boundary() {
+    let mut scene = scene();
+    let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
+    ship.velocity = Vec3::ZERO;
+    ship.position = Vec3::new(1_000_000.0 + 1_047.0 + 520.0, 0.0, 0.0);
+    scene.command(SESSION, Command::Dock { station_id: STATION }, NOON);
+    // Full thrust covers about 34 m in the first second; the surface gap starts 20 m beyond range.
+    let arrival = scene.poll(NOON + SECOND);
+    assert!(arrival.iter().any(|event| matches!(event, Out::Notify { name: "OnDockingAccepted", .. })));
+}
+
+#[test]
 fn a_dock_request_from_out_of_range_is_accepted_on_arrival_without_a_second_command() {
     let mut scene = scene();
     let station = scene.system.body(STATION).unwrap().clone();
@@ -2439,6 +2550,14 @@ fn a_dock_request_from_out_of_range_is_accepted_on_arrival_without_a_second_comm
         completed.iter().any(|out| matches!(out, Out::Docked { session: SESSION, station_id: STATION, .. }))
     );
     assert!(scene.ship(SESSION, arrived_at + seconds(4)).is_none());
+}
+
+#[test]
+fn a_module_cloak_is_preserved_in_the_pilots_replacement_ballpark() {
+    let mut scene = scene();
+    scene.pilots.get_mut(&SESSION).unwrap().cloak = crate::visibility::CloakState::Cloaked;
+    let refreshed = scene.update_state(SESSION, NOON);
+    assert_eq!(cloak_mode_of(&set_state_buffer(&refreshed[0]), spec().ship_id), 1);
 }
 
 #[test]
@@ -3290,6 +3409,11 @@ fn binding_a_ship_that_came_through_a_gate_sends_the_ship_the_state_and_the_numb
     assert!(matches!(&bound[2], Out::Notify { args, .. } if args[1] == Value::Bool(false)));
     // the ship's own ball says it is stopped
     assert_eq!(there.ship(SESSION, NOON + seconds(6)).unwrap().course, Course::Stop);
+    let refreshed = there.update_state(SESSION, NOON + seconds(7));
+    assert_eq!(cloak_mode_of(&set_state_buffer(&refreshed[0]), spec().ship_id), 2);
+    there.command(SESSION, Command::GotoDirection(Vec3::new(0.0, 0.0, 1.0)), NOON + seconds(8));
+    let visible = there.update_state(SESSION, NOON + seconds(9));
+    assert_eq!(cloak_mode_of(&set_state_buffer(&visible[0]), spec().ship_id), 0);
 }
 
 #[test]
@@ -3560,6 +3684,27 @@ fn a_ship_sent_to_a_system_without_the_gate_is_given_back_and_goes_on_where_it_w
 }
 
 #[test]
+fn keeping_at_jump_range_brings_a_ship_close_enough_to_use_a_stargate() {
+    let mut scene = scene_by_a_gate();
+    let gate = scene.system().body(NEAR_GATE).unwrap().clone();
+    let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
+    let reach = crate::gate::JUMP_RANGE;
+    ship.position = Vec3::new(
+        gate.position.x + gate.radius + ship.spec.radius + reach + 20.0,
+        gate.position.y,
+        gate.position.z,
+    );
+    ship.velocity = Vec3::ZERO;
+    assert_eq!(refusal(&scene.command(SESSION, jump(NEAR_GATE, 0), NOON)), "TOO_FAR_FROM_STARGATE");
+    scene.command(SESSION, Command::FollowBall { target_id: NEAR_GATE, range: reach }, NOON);
+    let at = NOON + seconds(5);
+    let ship = scene.ship(SESSION, at).unwrap();
+    assert!(crate::gate::surface_distance(&gate, ship.position, ship.spec.radius) < reach);
+    let out = scene.command(SESSION, jump(NEAR_GATE, 0), at);
+    assert!(out.iter().any(|event| matches!(event, Out::Jumping { .. })), "{out:?}");
+}
+
+#[test]
 fn a_warp_to_a_gate_ends_within_jump_range_of_it_and_the_jump_is_accepted() {
     let mut scene = scene_by_a_gate();
     scene.command(SESSION, Command::SetSpeedFraction(0.0), NOON);
@@ -3655,7 +3800,10 @@ fn a_warp_to_a_gate_with_the_same_calls_ends_at_the_same_point() {
         scene.command(SESSION, Command::SetSpeedFraction(0.0), NOON);
         let told =
             scene.command(SESSION, Command::WarpTo { target_id: FAR_GATE, range: 0.0 }, NOON + seconds(1));
-        actions_of(&told[0])[1].1.clone()
+        let actions = actions_of(&told[0]);
+        assert_eq!(actions[2].0, "WarpTo");
+        assert_eq!(actions[2].1[3], real(0.0));
+        actions[2].1.clone()
     };
     assert_eq!(land(), land());
 }
@@ -4240,6 +4388,24 @@ fn interdiction_at(scene: &mut Scene, at: Vec3, now: i64) {
 }
 
 #[test]
+fn alignment_checks_probe_expiry_at_each_tick_of_a_delayed_poll() {
+    for (lifetime, cancelled) in [(2, false), (3, true)] {
+        let mut scene = scene();
+        let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
+        ship.position = Vec3::ZERO;
+        ship.velocity = Vec3::ZERO;
+        let destination = Vec3::new(1.0e9, 0.0, 0.0);
+        scene.command(SESSION, Command::WarpToPoint { destination, range: 0.0 }, NOON);
+        // At 339.25 m/s with tau = 4.6735 s, the ship crosses 70 m between ticks one and two.
+        interdiction_at(&mut scene, Vec3::new(16_070.0, 0.0, 0.0), NOON);
+        scene.deployables.get_mut(&9_000_001).unwrap().ends_at = NOON + seconds(lifetime);
+        let out = scene.poll(NOON + seconds(4));
+        assert_eq!(out.contains(&Out::WarpExited { session: SESSION }), cancelled);
+        assert_eq!(scene.pilots[&SESSION].flight.is_none(), cancelled);
+    }
+}
+
+#[test]
 fn a_titan_bridge_opens_where_the_ship_is_and_holds_the_ship_for_its_minute() {
     let mut scene = scene_by_a_gate();
     let destination = other_scene().solar_system_id();
@@ -4391,6 +4557,11 @@ fn a_conduit_jump_takes_the_fleet_ships_in_its_range_with_it_at_once() {
     other.modules[0].item_id += 2;
     scene.undock(contender, other, STATION, NOON).unwrap();
     let destination = other_scene().solar_system_id();
+    // Keep all three clear of the gate and of each other during collision settlement.
+    scene.pilots.get_mut(&SESSION).unwrap().ship.position = Vec3::ZERO;
+    scene.pilots.get_mut(&contender).unwrap().ship.position = Vec3::new(5_000.0, 0.0, 0.0);
+    let radii = scene.pilots[&SESSION].ship.spec.radius + scene.pilots[&passenger].ship.spec.radius;
+    scene.pilots.get_mut(&passenger).unwrap().ship.position = Vec3::new(radii + 10_000.0, 0.0, 0.0);
     let told = scene.command(SESSION, conduit_jump(CYNO_FIELD, destination, &[passenger_ship]), NOON);
     assert!(
         told.iter().any(|o| matches!(o, Out::Jumping { session, command: 32, .. } if *session == SESSION)),
@@ -4434,7 +4605,9 @@ fn a_conduit_jump_is_refused_for_a_passenger_beyond_its_range_or_not_in_space() 
     let mut scene = scene_by_a_gate();
     let passenger = add_other_ship(&mut scene);
     let destination = other_scene().solar_system_id();
-    scene.pilots.get_mut(&passenger).unwrap().ship.position = Vec3::new(20_000.0, 0.0, 0.0);
+    scene.pilots.get_mut(&SESSION).unwrap().ship.position = Vec3::ZERO;
+    let radii = scene.pilots[&SESSION].ship.spec.radius + scene.pilots[&passenger].ship.spec.radius;
+    scene.pilots.get_mut(&passenger).unwrap().ship.position = Vec3::new(radii + 10_001.0, 0.0, 0.0);
     assert_eq!(
         refused_by(&scene.command(
             SESSION,
@@ -5628,6 +5801,30 @@ fn a_structure_in_a_state_that_disables_docking_refuses_the_ship() {
 }
 
 #[test]
+fn approaching_an_upwell_structure_brings_a_ship_inside_docking_range() {
+    let mut scene = near_the_structure(35_832, 27, 111);
+    let structure = scene.system().body(STRUCTURE).unwrap().clone();
+    let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
+    ship.position.x =
+        structure.position.x + structure.radius + ship.spec.radius + STRUCTURE_DOCKING_RANGE + 20.0;
+    ship.spec.max_velocity = spec().max_velocity;
+    let request = Command::Dock { station_id: STRUCTURE };
+    let approach = scene.command(SESSION, request, NOON);
+    assert!(approach.iter().any(|event| matches!(event, Out::Approaching { .. })), "{approach:?}");
+    let at = NOON + seconds(5);
+    let ship = scene.ship(SESSION, at).unwrap();
+    assert!(
+        super::docking::surface_distance(ship, structure.position, structure.radius)
+            < STRUCTURE_DOCKING_RANGE
+    );
+    let dock = scene.command(SESSION, request, at);
+    assert!(
+        dock.iter().any(|event| matches!(event, Out::Notify { name: "OnDockingAccepted", .. })),
+        "{dock:?}"
+    );
+}
+
+#[test]
 fn a_structure_takes_the_hulls_its_undock_points_allow() {
     // The client's undock_point categories are the authoritative docking-size limit.
     let mut cases = vec![
@@ -6346,8 +6543,10 @@ fn tether_requires_host_permission_uses_surface_range_and_replaces_the_whole_lis
     assert!(scene.tick_tethers(NOON).is_empty());
     assert!(!scene.is_tethered(spec().ship_id, NOON));
     assert!(scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(499.0), NOON).is_empty());
-    let engaged = scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(500.0), NOON);
+    assert!(scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(499.998), NOON).is_empty());
+    let engaged = scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(499.999), NOON);
     assert_eq!(tether_changes(&engaged), [(SESSION, 0, STRUCTURE, false)]);
+    assert!(scene.is_tethered(spec().ship_id, NOON));
     assert!(scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(500.0), NOON).is_empty());
 
     let mut nearer = structure_placement(&scene, NOON);
@@ -6417,6 +6616,22 @@ fn tether_does_not_engage_while_another_ship_is_locking_it() {
     assert!(grant_tether(&mut scene, NOON).is_empty());
     scene.target_order(other, Order::Cancel(spec().ship_id), NOON);
     assert_eq!(tether_changes(&scene.tick_tethers(NOON)), [(SESSION, 0, STRUCTURE, false)]);
+}
+
+#[test]
+fn tether_can_engage_at_warp_dropout_before_the_ship_finishes_coasting() {
+    let mut scene = tether_scene();
+    let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
+    ship.spec.max_velocity = spec().max_velocity;
+    ship.position.x += 1_000_000.0;
+    let permission = scene.set_tether_policy(SESSION, 0, 60_000, tether_candidates(10_000.0), NOON);
+    assert!(tether_changes(&permission).is_empty());
+    let (events, now) = warp_until_drop(&mut scene, STRUCTURE);
+    let exit = events.iter().position(|event| matches!(event, Out::WarpExited { .. })).unwrap();
+    let changes = tether_changes(&events[exit + 1..]);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].2, STRUCTURE);
+    assert!(scene.is_tethered_session(SESSION, now));
 }
 
 #[test]
@@ -7089,7 +7304,7 @@ fn movement_warp_and_collision_invariants_hold_over_deterministic_inputs() {
         assert!(matches!(
             warping.pilots[&SESSION].ship.course,
             Course::Warp { raw_destination, stop_distance, total_distance, .. }
-                if raw_destination == destination
+                if distance_between(raw_destination, destination) <= 2_500.0
                     && stop_distance == case as f64 * 100.0
                     && total_distance >= crate::warp::MINIMUM_WARP_DISTANCE
         ));

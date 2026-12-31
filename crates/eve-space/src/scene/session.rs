@@ -84,6 +84,7 @@ impl Scene {
                 velocity: eve_destiny::Vec3::new(0.0, 0.0, 0.0),
                 direction: eve_destiny::Vec3::new(1.0, 0.0, 0.0),
                 speed_fraction: 0.0,
+                guidance_speed: None,
                 course: crate::ship::Course::Stop,
                 health,
             };
@@ -482,17 +483,17 @@ impl Scene {
         self.snapshot_asteroid_view(session);
         let stamp = self.next_stamp(now);
         let ships = self.ships_in_view(session);
-        let (ego, dbuffs) = if let Some(pilot) = self.pilots.get(&session) {
-            (pilot.ship.spec.ship_id, pilot.dbuffs.as_slice())
+        let (ship_id, cloak_mode, dbuffs) = if let Some(pilot) = self.pilots.get(&session) {
+            (pilot.ship.spec.ship_id, pilot.ego_cloak_mode(), pilot.dbuffs.as_slice())
         } else if let Some(observer) = self.controlled_structures.get(&session) {
-            (observer.structure_id, &[][..])
+            (observer.structure_id, 0, &[][..])
         } else {
             return self.with_backlog(Vec::new());
         };
-        let Ok(state) = payload::set_state_for_ego(
+        let Ok(state) = payload::set_state_for_ego_with_cloak_mode(
             stamp,
             &self.system,
-            ego,
+            payload::EgoShipState { ship_id, cloak_mode },
             &ships,
             payload::StateObjects {
                 wrecks: &self.wrecks_in_view(session),
@@ -557,7 +558,7 @@ impl Scene {
                 self.warp_to_point(session, destination, range, now)
             }
             Command::ResolveWarpTarget { target_id, range } => {
-                self.resolve_warp_target(session, target_id, range, now)
+                self.resolve_warp_target(session, target_id, range)
             }
             Command::PositionOf { target_id } => self.position_of(session, target_id),
             Command::DropPoint { distance } => self.drop_point(session, distance),

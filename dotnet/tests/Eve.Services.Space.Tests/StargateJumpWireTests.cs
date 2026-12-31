@@ -21,8 +21,12 @@ public sealed class StargateJumpWireTests
     private const long UnixMs = 1_800_000_000_000;
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    [Fact]
-    public async Task Bound_keyboard_steering_dispatches_the_world_heading()
+    [Theory]
+    [InlineData("CmdSteerDirection", SimCommands.GotoDirection, 0.6, -0.8, 0)]
+    [InlineData("CmdGotoPoint", SimCommands.ApproachBookmark, -12345.5, 0.25, 750)]
+    [InlineData("CmdAlignTo", SimCommands.ApproachBookmark, 125_000, -50_000, 0)]
+    [InlineData("CmdGotoPoint", SimCommands.ApproachBookmark, 0, 0, 0)]
+    public async Task Bound_movement_dispatches_the_world_heading_or_absolute_point(string method, byte code, double x, double y, int z)
     {
         var sim = new FakeSim();
         using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => UnixMs);
@@ -34,7 +38,11 @@ public sealed class StargateJumpWireTests
         space.EnterPilotForTest(session, Character, Ship, 587, System);
 
         var registry = new ServiceRegistry();
-        registry.Register(new BeyonceService(space, () => UnixMs));
+        registry.Register(new BeyonceService(space, () => UnixMs)
+        {
+            BookmarkTargetForCharacter = (_, id, _) => Task.FromResult<BookmarkWarpTarget?>(
+                id == 42 ? new BookmarkWarpTarget(System, null, x, y, z) : null),
+        });
         var dispatcher = new PacketDispatcher(registry, () => UnixMs);
         Assert.True(await dispatcher.DispatchAsync(CallPacket(
             "MachoBindObject", Py.Tuple(new PyInt(System), new PyInt(5)), PyNone.Instance, callId: 1), session));
@@ -42,15 +50,18 @@ public sealed class StargateJumpWireTests
         var oid = Rig.OidOf(bound.Items[0]);
         sink.Sent.Clear();
 
-        Assert.True(await dispatcher.DispatchAsync(CallPacket(
-            "CmdSteerDirection", Py.Tuple(new PyReal(0.6), new PyReal(-0.8), new PyInt(0)), PyNone.Instance, callId: 2, oid), session));
+        var args = method == "CmdAlignTo" ? Py.Tuple() : Py.Tuple(new PyReal(x), new PyReal(y), new PyInt(z));
+        PyValue kwargs = method == "CmdAlignTo"
+            ? new PyDict([new(new PyStr("dstID"), PyNone.Instance), new(new PyStr("bookmarkID"), new PyLong(42))])
+            : PyNone.Instance;
+        Assert.True(await dispatcher.DispatchAsync(CallPacket(method, args, kwargs, callId: 2, oid), session));
         Assert.Equal(PyNone.Instance, CallResult(Assert.Single(sink.Sent.OfType<PyObject>())));
         var command = Assert.Single(sim.Heard.OfType<SimCommand>());
-        Assert.Equal(SimCommands.GotoDirection, command.Code);
-        Assert.Equal([0.6, -0.8, 0.0], command.Args);
+        Assert.Equal(code, command.Code);
+        Assert.Equal([x, y, (double)z], command.Args);
 
         Assert.True(await dispatcher.DispatchAsync(CallPacket(
-            "CmdSteerDirection", Py.Tuple(new PyReal(double.NaN), new PyInt(0), new PyInt(1)), PyNone.Instance, callId: 3, oid), session));
+            method, Py.Tuple(new PyReal(double.NaN), new PyInt(0), new PyInt(1)), PyNone.Instance, callId: 3, oid), session));
         Assert.Single(sim.Heard.OfType<SimCommand>());
     }
 

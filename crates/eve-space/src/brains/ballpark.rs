@@ -499,7 +499,34 @@ impl Ballpark for SceneWorld<'_> {
         if !self.has_ball(target_id) {
             return Err(WorldError::User("TargetNotFound".to_string()));
         }
-        self.command(ball_id, Command::Orbit { target_id, distance: approach_range });
+        let course = self
+            .session_of(ball_id)
+            .zip(self.session_of(target_id))
+            .and_then(|(source, target)| {
+                let ship = &self.scene.pilots.get(&source)?.ship;
+                let target = &self.scene.pilots.get(&target)?.ship;
+                let weapons = &ship.npc.as_ref()?.combat.weapons;
+                if !weapons.iter().any(|weapon| weapon.turret.missile.is_some()) {
+                    return None;
+                }
+                let offset = Vec3::new(
+                    target.position.x - ship.position.x,
+                    target.position.y - ship.position.y,
+                    target.position.z - ship.position.z,
+                );
+                let toward = crate::motion::unit(offset)?;
+                let away_speed = toward.x * target.velocity.x
+                    + toward.y * target.velocity.y
+                    + toward.z * target.velocity.z;
+                let separation = toward.x * offset.x + toward.y * offset.y + toward.z * offset.z;
+                let radius = approach_range + ship.spec.radius + target.spec.radius;
+                let radial_fraction = (1.0 - (radius / separation).powi(2)).max(0.0).sqrt();
+                // A missile ship must close on a fleeing target if the orbit's inward thrust cannot do so.
+                (away_speed > ship.spec.max_velocity * radial_fraction)
+                    .then_some(Command::FollowBall { target_id, range: approach_range })
+            })
+            .unwrap_or(Command::Orbit { target_id, distance: approach_range });
+        self.command(ball_id, course);
         if let Some((range, observer)) = notify {
             self.notify_when_in_range(RangeNotification {
                 ball: ball_id,

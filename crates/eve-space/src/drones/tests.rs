@@ -495,8 +495,8 @@ fn a_drone_brought_to_the_bay_is_scooped_once_it_is_near_and_the_host_is_told() 
 
 #[test]
 fn a_fast_drone_brought_to_the_bay_flies_into_reach_and_is_scooped() {
-    // a drone this fast circling its controller at 700 m settles wider than the 2,500 m it is scooped at
     let mut scene = scene_with_a_player();
+    let here = hold_the_controller(&mut scene);
     let mut drone = hobgoblin();
     drone.max_velocity = 3_500.0;
     let flight = DroneFlight {
@@ -509,9 +509,14 @@ fn a_fast_drone_brought_to_the_bay_flies_into_reach_and_is_scooped() {
         effect: None,
     };
     scene.launch_drone(PLAYER, drone, flight, LATER).unwrap();
-    scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnHome, LATER);
     let session = scene.session_of(DRONE_SHIP).unwrap();
-    let sent = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnBay, LATER + 20 * SECOND);
+    // Start outside scoop range independently of the radius of a full-speed home orbit.
+    let at = LATER + 20 * SECOND;
+    scene.settle_all(at);
+    let ship = &mut scene.pilots.get_mut(&session).unwrap().ship;
+    ship.position = Vec3::new(here.x + 5_000.0, here.y, here.z);
+    assert!(scene.apart(session, PLAYER).unwrap() > SCOOP_DISTANCE);
+    let sent = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnBay, at);
     assert!(names_of(&sent).contains(&"FollowBall".to_string()), "{sent:?}");
     let told = run(&mut scene, LATER + 20 * SECOND, 20);
     assert!(
@@ -2147,7 +2152,7 @@ fn check_manual_salvage(recall_before_reply: bool) {
 #[test]
 fn mine_repeatedly_rejects_depleted_rocks_and_cancels_when_control_range_is_lost() {
     let (mut scene, drone, _) = work_drone();
-    let pilot_position = scene.ship(PLAYER, LATER).unwrap().position;
+    let pilot_position = hold_the_controller(&mut scene);
     let depleted = 90_006;
     scene.place_asteroid(ore_asteroid(depleted, pilot_position, 0), LATER);
     let refused =
@@ -2156,8 +2161,9 @@ fn mine_repeatedly_rejects_depleted_rocks_and_cancels_when_control_range_is_lost
     assert_eq!(scene.drones[&drone].task, Task::Idle);
 
     let target = 90_007;
-    let drone_position = scene.ship(drone, LATER + SECOND).unwrap().position;
-    scene.place_asteroid(ore_asteroid(target, drone_position, 100), LATER + SECOND);
+    // Place the rock at a known distance from the controller throughout the work cycle.
+    let rock = Vec3::new(pilot_position.x + 1_000.0, pilot_position.y, pilot_position.z);
+    scene.place_asteroid(ore_asteroid(target, rock, 100), LATER + SECOND);
     let accepted =
         scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::MineRepeatedly { target }, LATER + SECOND);
     assert!(accepted.iter().any(

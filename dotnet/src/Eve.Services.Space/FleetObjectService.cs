@@ -219,8 +219,6 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         if (call.Arg(0) is not (PyList or PyTuple))
             throw MachoErrors.ThrowUserError("FleetError");
         var invitees = Sequence(call.Arg(0));
-        if (invitees.Count > FleetStore.MaxMembers)
-            throw MachoErrors.ThrowUserError("FleetError");
         var inviteeIds = invitees.Select(PositiveIntegerId).ToArray();
         if (inviteeIds.Any(id => id is not > 0))
             throw MachoErrors.ThrowUserError("FleetError");

@@ -246,7 +246,9 @@ public class CalendarMgrServiceTests
         var nextAttendee = 90_000_004L;
         Assert.IsType<PyNone>(await manager.CallAsync(Request(
             "UpdateEventParticipants", Session(), new PyLong(created.Value),
-            new PyList([new PyLong(nextAttendee)]), new PyList([new PyInt(OtherCharacterId)]))));
+            new PyList([new PyLong(nextAttendee)]),
+            new PyList(Enumerable.Range(100_100, 51).Select(id => (PyValue)new PyInt(id))
+                .Append(new PyInt(OtherCharacterId)).ToArray()))));
         Assert.Equal(CalendarResponseStates.Uninvited, ResponseStatus(store, created.Value, OtherCharacterId));
         Assert.Equal(CalendarResponseStates.Undecided, ResponseStatus(store, created.Value, nextAttendee));
 

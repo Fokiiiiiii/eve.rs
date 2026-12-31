@@ -6308,10 +6308,6 @@ public class SpaceServiceTests
             var tooManyMembers = Enumerable.Range(1, Eve.Services.Space.FleetStore.MaxMembers + 1)
                 .Select(id => (PyValue)new PyLong(leaderId + 100 + id)).ToArray();
             await Assert.ThrowsAsync<MachoWrappedException>(() => FleetObjectCallAsync(
-                fleet, fleetId, leaderSession, "MassInvite",
-                [new PyList(tooManyMembers), new PyLong(firstWing), new PyLong(firstSquad),
-                 new PyInt(Eve.Services.Space.FleetStore.Member)]));
-            await Assert.ThrowsAsync<MachoWrappedException>(() => FleetObjectCallAsync(
                 fleet, fleetId, leaderSession, "MassMoveMembers",
                 [new PyList(tooManyMembers), new PyLong(firstWing), new PyLong(firstSquad),
                  new PyInt(Eve.Services.Space.FleetStore.Member)]));
@@ -6336,7 +6332,7 @@ public class SpaceServiceTests
             Assert.Empty(Events.Of(memberSession));
 
             var inviteResult = await FleetObjectCallAsync(fleet, fleetId, leaderSession, "MassInvite",
-                [new PyList([new PyLong(memberId), new PyLong(memberId), new PyLong(leaderId), new PyLong(memberId)]),
+                [new PyList([.. tooManyMembers, new PyLong(memberId), new PyLong(memberId), new PyLong(leaderId)]),
                  new PyLong(firstWing), new PyLong(firstSquad), new PyInt(Eve.Services.Space.FleetStore.Member)]);
             Assert.Equal(new PyList([new PyLong(memberId)]), inviteResult);
             var inviteEvent = Assert.Single(Events.Of(memberSession));

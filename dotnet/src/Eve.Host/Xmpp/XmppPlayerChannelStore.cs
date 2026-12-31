@@ -62,6 +62,7 @@ internal sealed record XmppPlayerChannel(
 
 internal sealed class XmppPlayerChannelStore
 {
+    internal const string RoomDoesNotExist = "player room does not exist";
     public const int MaxDisplayNameBytes = 128;
     private const int MaxDisplayNameCharacters = 60;
     private const string ChannelColumns = "channel_id,display_name,owner_character_id,owner_character_ids,invited_character_ids,admin_character_ids,denied_character_ids,muted_character_ids,allowed_corporation_ids,denied_corporation_ids,allowed_alliance_ids,denied_alliance_ids,description,password,password_required,members_only,members_by_default,allow_invites,subject,voiced_character_ids";
@@ -693,7 +694,7 @@ internal sealed class XmppPlayerChannelStore
     internal string? JoinRefusal(string roomName, long characterId, long corporationId, long allianceId)
     {
         if (Get(roomName) is not { } channel)
-            return "player room does not exist";
+            return RoomDoesNotExist;
         if (channel.IsBanned(characterId, corporationId, allianceId))
             return "player room ban applies to character or affiliation";
         return channel.MembersOnly && !channel.Allows(characterId, corporationId, allianceId)

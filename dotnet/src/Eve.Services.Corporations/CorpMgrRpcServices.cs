@@ -74,8 +74,6 @@ public sealed partial class CorpMgrService
             PyObjectEx value when PyValue.PythonSetItems(value) is { } set => set.Items,
             _ => throw new CorporationError("CORPMGR_BULK_ARGUMENT_INVALID"),
         };
-        if (identifiers.Count > 500)
-            throw new CorporationError("CORPMGR_BULK_LIMIT_EXCEEDED");
         var corporationIds = identifiers.Select(value => value switch
         {
             PyInt { Value: > 0 } id => id.Value,

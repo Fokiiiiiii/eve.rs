@@ -6,12 +6,14 @@ namespace Eve.Services.Skills;
 /// <summary>What the client shows when a queue is refused: the names of its messages.</summary>
 public static class SkillErrors
 {
-    public static MachoWrappedException Of(QueueError error) => error switch
+    public static MachoWrappedException Of(QueueError error, int? skillTypeId = null) => error switch
     {
         QueueError.TooManySkills => MachoErrors.ThrowUserError("QueueTooManySkills", ("num", new PyInt(Training.MaxQueueLength))),
         QueueError.TooLong => MachoErrors.ThrowUserError("QueueTooLong"),
         QueueError.SkillNotUploaded => MachoErrors.ThrowUserError("QueueSkillNotUploaded"),
-        QueueError.PastMaximumLevel => MachoErrors.ThrowUserError("QueueCannotTrainPastMaximumLevel"),
+        QueueError.PastMaximumLevel when skillTypeId is { } typeId =>
+            MachoErrors.ThrowUserError("QueueCannotTrainPastMaximumLevel",
+                ("typeName", Py.Tuple(new PyInt(4), new PyInt(typeId)))),
         QueueError.PreviouslyTrained => MachoErrors.ThrowUserError("QueueCannotTrainPreviouslyTrainedSkills"),
         QueueError.OutOfOrder => MachoErrors.ThrowUserError("QueueCannotPlaceSkillLevelsOutOfOrder"),
         QueueError.BeforeRequirements => MachoErrors.ThrowUserError("QueueCannotPlaceSkillBeforeRequirements"),
@@ -27,7 +29,7 @@ public static class SkillErrors
     /// <summary>The error for an outcome that was not a saved queue.</summary>
     public static MachoWrappedException Of(SaveOutcome outcome) => outcome switch
     {
-        QueueRefused refused => Of(refused.Error),
+        QueueRefused refused => Of(refused.Error, refused.SkillTypeId),
         TrainingBusy busy => Busy(busy),
         _ => throw new ArgumentException("the outcome is not a refusal", nameof(outcome)),
     };

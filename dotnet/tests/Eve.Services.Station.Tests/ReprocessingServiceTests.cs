@@ -459,7 +459,8 @@ public sealed class ReprocessingServiceTests
         var stack = await rig.CreateAsync(Character, ReprocessingRig.Station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 250);
         var session = Session(Character, ReprocessingRig.Station);
 
-        var answer = (PyList)await CallPlant(rig.Service(), session, ReprocessingRig.Station, "Reprocess", Ids1(stack), new PyInt(ReprocessingRig.Station), new PyInt(0), PyNone.Instance, PyNone.Instance);
+        var answer = (PyList)await CallPlant(rig.Service(), session, ReprocessingRig.Station, "Reprocess",
+            Ids1(stack), new PyInt(ReprocessingRig.Station), PyNone.Instance, new PyInt(ReprocessingRig.Station), PyNone.Instance);
 
         Assert.Equal(new long[] { stack }, ((PyList)answer.Items[0]).Items.Select(v => ((PyLong)v).Value).ToArray());
         Assert.Equal(50, (await rig.Items.GetAsync(stack))!.Quantity);
@@ -524,7 +525,12 @@ public sealed class ReprocessingServiceTests
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await CallPlant(rig.Service(), session, ReprocessingRig.Station, "Reprocess", Ids1(stack), new PyInt(ReprocessingRig.Station), new PyInt(0), PyNone.Instance, PyNone.Instance));
 
-        Assert.Equal("CustomNotify", refused.Error.UserErrorMessage);
+        Assert.Equal("NotEnoughMoney", refused.Error.UserErrorMessage);
+        var payload = Assert.IsType<PyObjectEx>(refused.Error.Payload);
+        var header = Assert.IsType<PyTuple>(payload.Header);
+        var arguments = Assert.IsType<PyDict>(Assert.IsType<PyTuple>(header.Items[1]).Items[1]);
+        Assert.Equal(new PyReal(103.75), arguments.Entries.Single(entry => entry.Key == new PyStr("amount")).Value);
+        Assert.Equal(new PyReal(10), arguments.Entries.Single(entry => entry.Key == new PyStr("balance")).Value);
         Assert.Equal(250, (await rig.Items.GetAsync(stack))!.Quantity);
         Assert.Equal(10m, await rig.IskAsync(Character));
         Assert.Equal(0, await rig.JournalCountAsync(ReprocessingService.ReprocessingTaxRefType, Character));

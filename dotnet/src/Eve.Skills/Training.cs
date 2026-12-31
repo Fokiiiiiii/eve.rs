@@ -234,7 +234,7 @@ public static class Training
             return QueueError.TooManySkills;
         }
         var whole = Project(new QueueState(entries, true, now), skills, catalog, rates, now);
-        if (whole.EndTime is { } end && end - now > MaxQueueTicks)
+        if (whole.Entries.LastOrDefault()?.Start is { } start && start - now > MaxQueueTicks)
         {
             return QueueError.TooLong;
         }
@@ -260,7 +260,7 @@ public static class Training
             {
                 return QueueError.OutOfOrder;
             }
-            if (type.Needs.Any(need => levels.GetValueOrDefault(need.TypeId) < need.Level))
+            if (skill.SkillPoints == 0 && type.Needs.Any(need => levels.GetValueOrDefault(need.TypeId) < need.Level))
             {
                 return QueueError.BeforeRequirements;
             }

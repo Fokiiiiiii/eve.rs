@@ -460,7 +460,7 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
         if (walletOwnerId != actor.CharacterId && walletOwnerId != actor.CorporationId ||
             walletOwnerId == actor.CharacterId && division != 1000 ||
             walletOwnerId == actor.CorporationId && division is < 1000 or > 1006)
-            throw MachoErrors.ThrowUserError("IndustryInvalidAccount");
+            throw new IndustryJobUserErrorException(IndustryJobValidationCode.AccountInvalid);
         return new IndustryJobWallet(walletOwnerId, division);
     }
 

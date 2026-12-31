@@ -45,7 +45,8 @@ public sealed partial class WarRegistryService
     public async ValueTask<PyValue> GetWarNegotiation(ServiceCall call)
     {
         var ownerId = EntityOf(call.Session);
-        await RequireWarDirectorAsync(call, ownerId);
+        if (call.Session.CharacterId is not > 0 || ownerId <= 0)
+            return PyNone.Instance;
         var id = Integral(call.Arg(0)) ?? 0;
         var negotiation = id > 0 ? await negotiations.GetAsync(id, call.Cancellation) : null;
         if (negotiation is not null && negotiation.OwnerId1 != ownerId && negotiation.OwnerId2 != ownerId)

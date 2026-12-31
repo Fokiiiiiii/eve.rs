@@ -670,6 +670,14 @@ public sealed class XmppOrganizationRoomTests
             var invited = Connect(hub, 77, "invited-token", invitedOutput);
             var address = $"{room}@conference.chat.example";
 
+            staff.OnStanza(Parse("<presence id='missing' to='player_999999@conference.chat.example/43'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+            var unavailable = Parse(Assert.Single(staffOutput, stanza => stanza.Contains("id='missing'", StringComparison.Ordinal)));
+            var joinError = unavailable.Children.Single(child => child.Name == "error");
+            Assert.Equal("403", joinError.Attribute("code"));
+            Assert.Equal("cancel", joinError.Attribute("type"));
+            Assert.Contains(joinError.Children, child => child.Name == "forbidden");
+            staffOutput.Clear();
+
             creator.OnStanza(Join(42, "creator-initial"));
             AssertOwnerPresence(creatorOutput, "creator-initial");
             creator.OnStanza(Parse($"<presence to='{address}/42' type='unavailable'/>"));

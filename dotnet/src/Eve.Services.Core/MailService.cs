@@ -229,22 +229,7 @@ public sealed class MailService(
             PyNone => [],
             _ => [value],
         };
-        if (values.Count > MaxCharacterRecipients)
-            throw MailLimitRefusal("MAIL_RECIPIENT_LIMIT_EXCEEDED");
-        var ids = new List<long>(values.Count);
-        foreach (var recipientValue in values)
-        {
-            var id = recipientValue switch
-            {
-                PyInt integer when integer.Value > 0 => integer.Value,
-                PyLong integer when integer.Value > 0 => integer.Value,
-                _ => 0
-            };
-            if (id <= 0)
-                throw MailLimitRefusal("MAIL_RECIPIENT_INVALID");
-            ids.Add(id);
-        }
-        return ids.Distinct().ToArray();
+        return values.Select(PositiveId).Where(id => id > 0).Distinct().Take(MaxCharacterRecipients).ToArray();
     }
 
 private static IReadOnlyList<long>? OptionalRecipientIds(PyValue value)
@@ -344,9 +329,6 @@ private static IReadOnlyList<long>? OptionalRecipientIds(PyValue value)
         return text.Length > maximumCharacters ? text[..maximumCharacters] : text;
     }
 
-    private static MachoWrappedException MailLimitRefusal(string refusalCode) =>
-        MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(refusalCode)));
-
     private static IReadOnlyList<PyValue> Items(PyValue value) => value switch
     {
         PyList list => list.Items,
@@ -442,9 +424,6 @@ public static class MailboxMutation
     private const long FirstCustomLabelMask = 16;
     private const int MaxCustomLabels = 25;
     private const int MaxLabelSize = 40;
-
-    private static MachoWrappedException MailLimitRefusal(string refusalCode) =>
-        MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(refusalCode)));
 
     public static MailboxMutationResult Apply(JsonObject state, MailboxMutationRequest request)
     {
@@ -575,7 +554,7 @@ public static class MailboxMutation
         var ownLabelCount = labels.Select(pair => ParseId(pair.Key))
             .Count(id => id > 0 && (id & MailSystemLabelMask) == 0);
         if (ownLabelCount >= MaxCustomLabels)
-            throw MailLimitRefusal("MAIL_LABEL_LIMIT_EXCEEDED");
+            return MailboxMutationResult.Empty;
 
         var candidate = FirstCustomLabelMask;
         while (labels.ContainsKey(candidate.ToString(CultureInfo.InvariantCulture)))

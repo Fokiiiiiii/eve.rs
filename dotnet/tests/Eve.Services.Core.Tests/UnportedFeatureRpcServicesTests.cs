@@ -324,37 +324,32 @@ public sealed class UnportedFeatureRpcServicesTests
     }
 
     [Fact]
-    public async Task Epic_arc_status_refuses_malformed_agent_ids_before_callback()
+    public async Task Epic_arc_status_returns_a_boolean_for_the_session_character()
     {
-        var callbackCalls = 0;
-        IService service = new EpicArcStatusService((_, characterId, _) =>
+        var lookups = new List<(long Agent, long Character)>();
+        IService service = new EpicArcStatusService((agent, character, _) =>
         {
-            Assert.Equal(42, characterId);
-            callbackCalls++;
-            return ValueTask.FromResult(true);
+            lookups.Add((agent, character));
+            return ValueTask.FromResult(agent == 300);
         });
+        const string method = "AgentHasEpicMissionsForCharacter";
         var session = new ClientSession { CharacterId = 42 };
-        foreach (var call in new[]
-        {
-            new ServiceCall { Method = "AgentHasEpicMissionsForCharacter", Args = [], Session = session },
-            new ServiceCall { Method = "AgentHasEpicMissionsForCharacter", Args = [new PyInt(300), new PyInt(42)], Session = session },
-            new ServiceCall { Method = "AgentHasEpicMissionsForCharacter", Args = [new PyInt(300)], Kwargs = Py.Dict(("characterID", new PyInt(42))), Session = session },
-        })
-        {
-            var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
-            Assert.Equal("EPIC_ARC_STATUS_ARGUMENTS_INVALID", error.Error.UserErrorMessage);
-        }
 
-        foreach (var invalid in new PyValue[] { new PyInt(0), new PyInt(-1), new PyReal(300), PyNone.Instance })
-        {
-            var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call(
-                "AgentHasEpicMissionsForCharacter", session, invalid)).AsTask());
-            Assert.Equal("EPIC_ARC_STATUS_AGENT_INVALID", error.Error.UserErrorMessage);
-        }
+        Assert.Same(PyBool.False, await service.CallAsync(Call(method, session)));
+        foreach (var invalid in new PyValue[] { new PyInt(0), new PyInt(-1), PyNone.Instance })
+            Assert.Same(PyBool.False, await service.CallAsync(Call(method, session, invalid)));
+        Assert.Empty(lookups);
 
-        Assert.Equal(0, callbackCalls);
-        Assert.Equal(PyBool.True, await service.CallAsync(Call("AgentHasEpicMissionsForCharacter", session, new PyLong(300))));
-        Assert.Equal(1, callbackCalls);
+        var request = new ServiceCall
+        {
+            Method = method,
+            Args = [new PyLong(300)],
+            Kwargs = Py.Dict(("machoVersion", new PyInt(1)), ("characterID", new PyInt(99))),
+            Session = session,
+        };
+        Assert.Same(PyBool.True, await service.CallAsync(request));
+        Assert.Same(PyBool.False, await service.CallAsync(Call(method, session, new PyInt(301))));
+        Assert.Equal([(300L, 42L), (301L, 42L)], lookups);
     }
 
     [Fact]

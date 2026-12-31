@@ -676,21 +676,21 @@ public class MarketRpcTests
     }
 
     [PgFact]
-    public async Task Market_history_multi_refuses_more_than_500_type_ids()
+    public async Task Market_history_multi_returns_all_requested_type_ids()
     {
         await using var r = await TradeRig.Create();
         var actor = await r.Actor("Bounded History Reader");
         var seat = await SeatAsync(r, actor);
         var typeIds = new PyList(Enumerable.Range(1, 501).Select(id => (PyValue)new PyInt(id)).ToArray());
 
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        var result = Assert.IsType<PyDict>(
             await seat.Proxy.GetHistoryForManyTypeIDs(Call(seat.Session, "GetHistoryForManyTypeIDs", 3, typeIds)));
 
-        Assert.Equal("MARKET_BULK_LIMIT_EXCEEDED", refusal.Error.UserErrorMessage);
+        Assert.Equal(typeIds.Items, result.Entries.Select(entry => entry.Key));
     }
 
     [PgFact]
-    public async Task Market_history_multi_refuses_malformed_type_lists_before_reading()
+    public async Task Market_history_multi_ignores_invalid_type_identifiers()
     {
         await using var r = await TradeRig.Create();
         var actor = await r.Actor("Malformed History Reader");
@@ -700,15 +700,18 @@ public class MarketRpcTests
             Call(seat.Session, "GetHistoryForManyTypeIDs", 2, clientSet)));
         foreach (var input in new PyValue[]
         {
-            new PyStr("34"),
+            new PyStr("invalid"),
             new PyList([new PyInt(34), new PyInt(-1)]),
             new PyTuple([new PyInt(34), new PyReal(double.NaN)]),
             new PyList([new PyLong((long)int.MaxValue + 1)]),
         })
         {
-            var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-                seat.Proxy.GetHistoryForManyTypeIDs(Call(seat.Session, "GetHistoryForManyTypeIDs", 3, input)).AsTask());
-            Assert.Equal("MARKET_TYPE_ID_INVALID", refusal.Error.UserErrorMessage);
+            var filtered = Assert.IsType<PyDict>(
+                await seat.Proxy.GetHistoryForManyTypeIDs(Call(seat.Session, "GetHistoryForManyTypeIDs", 3, input)));
+            if (input is PyList { Items.Count: 2 } or PyTuple { Items.Count: 2 })
+                Assert.Equal(new PyInt(Tritanium), Assert.Single(filtered.Entries).Key);
+            else
+                Assert.Empty(filtered.Entries);
         }
     }
 
@@ -758,87 +761,73 @@ public class MarketRpcTests
         await AssertRefused(seat.Proxy.PlaceBuyOrder(Call(
             seat.Session, "PlaceBuyOrder", 5, new PyInt(r.Station.Id), invalidTypeAsReal, new PyReal(5),
             new PyInt(1), new PyInt(-1), new PyInt(1), new PyInt(90), PyBool.False, PyNone.Instance)).AsTask());
-        await AssertRefused(seat.Proxy.BuyMultipleItems(Call(
+        Assert.Empty(Assert.IsType<PyList>(await seat.Proxy.BuyMultipleItems(Call(
             seat.Session, "BuyMultipleItems", 3, new PyInt(r.Station.Id),
             new PyList([new PyDict([
                 new KeyValuePair<PyValue, PyValue>(new PyStr("typeID"), invalidType),
                 new KeyValuePair<PyValue, PyValue>(new PyStr("quantity"), new PyInt(1)),
                 new KeyValuePair<PyValue, PyValue>(new PyStr("price"), new PyReal(5)),
-            ])]), PyBool.False)).AsTask());
-        await AssertRefused(seat.Proxy.BuyMultipleItems(Call(
+            ])]), PyBool.False))).Items);
+        Assert.Empty(Assert.IsType<PyList>(await seat.Proxy.BuyMultipleItems(Call(
             seat.Session, "BuyMultipleItems", 6, new PyInt(r.Station.Id),
             new PyList([new PyDict([
                 new KeyValuePair<PyValue, PyValue>(new PyStr("typeID"), invalidTypeAsReal),
                 new KeyValuePair<PyValue, PyValue>(new PyStr("quantity"), new PyInt(1)),
                 new KeyValuePair<PyValue, PyValue>(new PyStr("price"), new PyReal(5)),
-            ])]), PyBool.False)).AsTask());
+            ])]), PyBool.False))).Items);
         Assert.Empty((await r.Book.BookAsync(r.Station.RegionId, Tritanium, r.Now)).Bids);
     }
 
     [PgFact]
-    public async Task Buy_multi_refuses_more_than_500_entries()
+    public async Task Buy_multi_returns_an_order_for_each_requested_line()
     {
         await using var r = await TradeRig.Create();
         var actor = await r.Actor("Bounded Multi Buyer");
         var seat = await SeatAsync(r, actor);
         var entries = new PyList(Enumerable.Repeat(Line(Tritanium, 1, 10), 501).ToArray());
 
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
-            await seat.Proxy.BuyMultipleItems(
-                Call(seat.Session, "BuyMultipleItems", 3, new PyInt(r.Station.Id), entries, PyBool.False)));
+        var result = Assert.IsType<PyList>(await seat.Proxy.BuyMultipleItems(
+            Call(seat.Session, "BuyMultipleItems", 3, new PyInt(r.Station.Id), entries, PyBool.False)));
 
-        Assert.Equal("MARKET_BULK_LIMIT_EXCEEDED", refusal.Error.UserErrorMessage);
-    }
-
-    [PgFact]
-    public async Task Multi_sell_refuses_more_than_500_entries_before_work()
-    {
-        await using var r = await TradeRig.Create();
-        var actor = await r.Actor("Bounded Multi Seller");
-        var seat = await SeatAsync(r, actor);
-        var entries = new PyList(Enumerable.Repeat(Line(Tritanium, 1, 10), 501).ToArray());
-
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
-            await seat.Proxy.PlaceMultiSellOrder(
-                Call(seat.Session, "PlaceMultiSellOrder", 3, entries, PyBool.False, new PyInt(1), PyNone.Instance)));
-
-        Assert.Equal("MARKET_BULK_LIMIT_EXCEEDED", refusal.Error.UserErrorMessage);
-    }
-
-    [PgFact]
-    public async Task Buy_multi_refuses_malformed_batches_before_any_order_is_written()
-    {
-        await using var r = await TradeRig.Create();
-        var actor = await r.Actor("Malformed Multi Buyer", 10000m);
-        var seat = await SeatAsync(r, actor);
-
-        foreach (var input in new PyValue[]
-        {
-            new PyStr("not-a-list"),
-            new PyList([Line(Tritanium, 1, 10), new PyStr("not-an-order")]),
-            new PyList([Line(Tritanium, -1, 10)]),
-            new PyList([Line(Tritanium, 1, 10, minVolume: -1)]),
-        })
-        {
-            var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => seat.Proxy.BuyMultipleItems(
-                Call(seat.Session, "BuyMultipleItems", 3, new PyInt(r.Station.Id), input, PyBool.False)).AsTask());
-            Assert.Equal("MARKET_BULK_ARGUMENT_INVALID", refusal.Error.UserErrorMessage);
-        }
-
+        Assert.Equal(501, result.Items.Count);
+        var orders = result.Items.Select(Fields).ToArray();
+        Assert.Equal(501, orders.Select(row => Num(Field(row, "orderID"))).Distinct().Count());
+        Assert.All(orders, row => Assert.Equal(1, Num(Field(row, "volRemaining"))));
         Assert.Empty((await r.Book.BookAsync(r.Station.RegionId, Tritanium, r.Now)).Bids);
     }
 
     [PgFact]
-    public async Task Multi_sell_refuses_a_non_sequence_payload_instead_of_returning_false()
+    public async Task Buy_multi_skips_invalid_lines_and_preserves_valid_orders()
+    {
+        await using var rig = await TradeRig.Create();
+        var actor = await rig.Actor(10_000m);
+        var seat = await SeatAsync(rig, actor);
+        var entries = new PyList([
+            new PyStr("not-an-order"),
+            Line(Tritanium, -1, 10),
+            Line(Tritanium, 1, 10, minVolume: -1),
+        ]);
+
+        var result = Assert.IsType<PyList>(await seat.Proxy.BuyMultipleItems(
+            Call(seat.Session, "BuyMultipleItems", 3, new PyInt(rig.Station.Id), entries, PyBool.False)));
+
+        var order = Fields(Assert.Single(result.Items));
+        Assert.Equal(1, Num(Field(order, "volRemaining")));
+        Assert.Empty((await rig.Book.BookAsync(rig.Station.RegionId, Tritanium, rig.Now)).Bids);
+        Assert.Empty(Assert.IsType<PyList>(await seat.Proxy.BuyMultipleItems(
+            Call(seat.Session, "BuyMultipleItems", 4, new PyInt(rig.Station.Id), PyNone.Instance, PyBool.False))).Items);
+    }
+
+    [PgFact]
+    public async Task Multi_sell_matches_the_empty_response_and_refuses_missing_item_details()
     {
         await using var r = await TradeRig.Create();
         var actor = await r.Actor("Malformed Multi Seller");
         var seat = await SeatAsync(r, actor);
 
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => seat.Proxy.PlaceMultiSellOrder(
+        Assert.Equal(PyBool.False, await seat.Proxy.PlaceMultiSellOrder(
             Call(seat.Session, "PlaceMultiSellOrder", 3, new PyStr("not-a-list"), PyBool.False,
-                new PyInt(1), PyNone.Instance)).AsTask());
-        Assert.Equal("MARKET_BULK_ARGUMENT_INVALID", refusal.Error.UserErrorMessage);
+                new PyInt(1), PyNone.Instance)));
 
         var itemId = await r.Stock(actor, 2);
         var validLine = Py.KeyVal(
@@ -847,29 +836,26 @@ public class MarketRpcTests
         var mixedRefusal = await Assert.ThrowsAsync<MachoWrappedException>(() => seat.Proxy.PlaceMultiSellOrder(
             Call(seat.Session, "PlaceMultiSellOrder", 4, new PyList([validLine, new PyStr("not-an-order")]),
                 PyBool.False, new PyInt(1), PyNone.Instance)).AsTask());
-        Assert.Equal("MARKET_BULK_ARGUMENT_INVALID", mixedRefusal.Error.UserErrorMessage);
+        var (label, arguments) = UserError(mixedRefusal);
+        Assert.Equal("CustomInfo", label);
+        Assert.Equal(new PyStr("Sell order request is missing required item details."), Field(arguments, "info"));
         Assert.Equal(r.Station.Id, (await r.Items.GetAsync(itemId))!.LocationId);
     }
 
     [PgFact]
-    public async Task Multi_sell_refuses_duplicate_item_ids_before_any_order_is_written()
+    public async Task Multi_sell_can_split_one_stack_across_two_lines()
     {
-        await using var r = await TradeRig.Create();
-        var actor = await r.Actor("Duplicate Multi Seller");
-        var seat = await SeatAsync(r, actor);
-        var itemId = await r.Stock(actor, 2);
-        var line = Py.KeyVal(
-            ("stationID", new PyInt(r.Station.Id)), ("typeID", new PyInt(Tritanium)),
-            ("itemID", new PyLong(itemId)), ("quantity", new PyInt(2)), ("price", new PyReal(10)));
+        await using var rig = await TradeRig.Create();
+        var seller = await rig.Actor(100_000m);
+        var seat = await SeatAsync(rig, seller);
+        var itemId = await rig.Stock(seller, 2);
+        var line = SellLine(rig, itemId, 10, 1);
 
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => seat.Proxy.PlaceMultiSellOrder(
+        Assert.Equal(PyBool.True, await seat.Proxy.PlaceMultiSellOrder(
             Call(seat.Session, "PlaceMultiSellOrder", 5, new PyList([line, line]), PyBool.False,
-                new PyInt(1), PyNone.Instance)).AsTask());
+                new PyInt(1), PyNone.Instance)));
 
-        Assert.Equal("MARKET_BULK_ARGUMENT_INVALID", refusal.Error.UserErrorMessage);
-        Assert.Equal(r.Station.Id, (await r.Items.GetAsync(itemId))!.LocationId);
-        Assert.Empty((await r.Book.BookAsync(r.Station.RegionId, Tritanium, r.Now)).Asks);
-        Assert.Empty(seat.Sink.Packets);
+        Assert.Equal(2, (await rig.Trading.OwnerOrdersAsync(seller, false, false)).Count);
     }
 
     [PgFact]

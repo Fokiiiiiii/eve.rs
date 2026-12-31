@@ -339,6 +339,28 @@ public sealed class ContractProxyServiceTests
     }
 
     [Fact]
+    public async Task Personal_contract_bid_and_accept_use_the_personal_wallet()
+    {
+        var writer = new RecordingWriteModel();
+        var service = new ContractProxyService(writeModel: writer);
+        var session = new ClientSession { CharacterId = 42 };
+        session.Set("corpid", new PyInt(84));
+        session.Set("corpAccountKey", new PyInt(0));
+        session.Set("stationid", new PyInt(3001));
+
+        Assert.Same(PyBool.True, await service.PlaceBid(new ServiceCall
+        {
+            Method = "PlaceBid", Args = [new PyInt(900), new PyInt(2500), PyBool.False], Session = session,
+        }));
+        await service.AcceptContract(new ServiceCall
+        {
+            Method = "AcceptContract", Args = [new PyInt(999), PyBool.False], Session = session,
+        });
+        Assert.Equal((900L, 42L, 84L, false, 1000, 2500m), writer.LastBid);
+        Assert.Equal((999L, 42L, 84L, 0L, false, 1000, 3001L), writer.LastAccept);
+    }
+
+    [Fact]
     public async Task Place_bid_uses_client_argument_order_and_returns_boolean_success()
     {
         var writer = new RecordingWriteModel();
@@ -375,7 +397,12 @@ public sealed class ContractProxyServiceTests
             Session = session,
         }));
 
-        Assert.Equal(MachoErrors.UserErrorClass, error.Error.ClassName);
+        Assert.Equal("CustomInfo", error.Error.UserErrorMessage);
+        var payload = Assert.IsType<PyObjectEx>(error.Error.Payload);
+        var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(payload.Header).Items[1]);
+        var info = Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries);
+        Assert.Equal(new PyStr("info"), info.Key);
+        Assert.Equal(new PyStr("Auction bid refused: INVALID_AUCTION_BID."), info.Value);
         Assert.Equal((0L, 0L, 0L, false, 0, 0m), writer.LastBid);
     }
 
@@ -457,6 +484,24 @@ public sealed class ContractProxyServiceTests
 
         Assert.Same(PyBool.True, response);
         Assert.Equal((900L, 42L, 84L, true), writer.LastDelete);
+    }
+
+    [Fact]
+    public async Task Delete_multiple_contracts_keeps_full_width_ids_and_skips_invalid_entries()
+    {
+        const long contractId = (long)int.MaxValue + 1;
+        var writer = new RecordingWriteModel();
+        var service = new ContractProxyService(new RecordingReadModel(), writer);
+        var reply = Assert.IsType<PyTuple>(await service.DeleteMultipleContracts(new ServiceCall
+        {
+            Method = "DeleteMultipleContracts",
+            Args = [new PyTuple([new PyInt(0), new PyLong(contractId)])],
+            Session = new ClientSession { CharacterId = 42 },
+        }));
+
+        Assert.Equal(new PyLong(contractId), Assert.Single(Assert.IsType<PyList>(reply.Items[0]).Items));
+        Assert.Empty(Assert.IsType<PyList>(reply.Items[1]).Items);
+        Assert.Equal(contractId, writer.LastDelete.ContractId);
     }
 
     [Fact]

@@ -45,6 +45,21 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         PyInt n => n.Value,PyLong n => n.Value,PyReal n when double.IsFinite(n.Value) && Math.Abs(n.Value)<=MarketRules.MaximumOrderPrice =>
             (decimal)MarketRules.RoundIsk(n.Value),_ => 0m,
     };
+    private static decimal BulkOrderPrice(PyValue value)
+    {
+        if (JsSemantics.ToNumber(value) > MarketRules.MaximumOrderPrice)
+        {
+            var maximum = MarketRules.MaximumOrderPrice.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+            throw MachoErrors.ThrowUserError("CustomInfo",
+                ("info", new PyStr($"The market order price cannot exceed {maximum} ISK.")));
+        }
+        var price = Money(value);
+        if (price <= 0)
+            throw MachoErrors.ThrowUserError("CustomInfo",
+                ("info", new PyStr("The market order price must be greater than zero.")));
+        return price;
+    }
+
     private static IReadOnlyList<PyValue> Sequence(PyValue v) => v switch { PyList l => l.Items,PyTuple t => t.Items,_ => [] };
     private static PyValue Field(PyValue v,string name)
     {
@@ -75,9 +90,6 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         "MktInvalidMinVolumeCannotExceedQuantity" => MachoErrors.ThrowUserError(error.Code),
         "MARKET_ITEM_ASSEMBLED" => MachoErrors.ThrowUserError("RepackageBeforeSelling",
             ("item", new PyInt(Convert.ToInt64(error.Arguments[0].Value, System.Globalization.CultureInfo.InvariantCulture)))),
-        "MARKET_BULK_LIMIT_EXCEEDED" => MachoErrors.ThrowUserError(error.Code),
-        "MARKET_TYPE_ID_INVALID" => MachoErrors.ThrowUserError(error.Code),
-        "MARKET_BULK_ARGUMENT_INVALID" => MachoErrors.ThrowUserError(error.Code),
         "MktBrokersFeeUnexpected2" => MachoErrors.ThrowUserError(error.Code,
             [.. error.Arguments.Select(argument => (argument.Name,(PyValue)Py.Number(Convert.ToDouble(argument.Value,System.Globalization.CultureInfo.InvariantCulture))))]),
         "MARKET_ESCROW_INCONSISTENT" or "MARKET_SETTLEMENT_RECONCILIATION_REQUIRED" =>
@@ -136,9 +148,6 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
             ("escrow",Py.Number(MarketRules.RoundIsk((double)owned.Escrow))));
     }
     private const int PlexTypeId = 44992;
-    private const int MaxBuyMultipleItems = 500;
-    private const int MaxMultiSellOrderEntries = 500;
-    private const int MaxHistoryTypeIds = 500;
     private static long FileTimeToUnixMs(PyValue value) => (Integer(value) - 116444736000000000L) / 10_000;
 
     [Method("StartupCheck")]
@@ -271,17 +280,15 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
                 List.Count: 0,
                 Dict.Count: 0,
             } => setItems.Items,
-            _ => throw Error(new MarketError("MARKET_TYPE_ID_INVALID")),
+            _ => Array.Empty<PyValue>(),
         };
-        if (requestedTypes.Count > MaxHistoryTypeIds)
-            throw Error(new MarketError("MARKET_BULK_LIMIT_EXCEEDED"));
         var typeIds = requestedTypes.Select(value => value switch
         {
             PyInt n when n.Value is > 0 and <= int.MaxValue => (int)n.Value,
             PyLong n when n.Value is > 0 and <= int.MaxValue => (int)n.Value,
             PyReal n when double.IsFinite(n.Value) && n.Value > 0 && n.Value <= int.MaxValue && n.Value == Math.Truncate(n.Value) => (int)n.Value,
-            _ => throw Error(new MarketError("MARKET_TYPE_ID_INVALID")),
-        }).Distinct().ToArray();
+            _ => 0,
+        }).Where(typeId => typeId > 0).Distinct().ToArray();
         if(typeIds.Length==0) return new PyDict([]);
         var region=await MarketRegion(call);
         var time=now();
@@ -482,15 +489,11 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
     [Method("PlaceMultiSellOrder")]
     public async ValueTask<PyValue> PlaceMultiSellOrder(ServiceCall call)
     {
-        Actor(call);
-        if (call.Arg(0) is not (PyList or PyTuple))
-            throw Error(new MarketError("MARKET_BULK_ARGUMENT_INVALID"));
         var entries = Sequence(call.Arg(0));
-        if (entries.Count > MaxMultiSellOrderEntries)
-            throw Error(new MarketError("MARKET_BULK_LIMIT_EXCEEDED"));
+        if (entries.Count == 0 || call.Session.CharacterId.GetValueOrDefault() <= 0)
+            return PyBool.False;
         var duration = Int32(call.Arg(2));
         var useCorporation = JsSemantics.Truthy(call.Arg(1));
-        var itemIds = new HashSet<long>();
         var priorSellValues = new double[entries.Count];
         var enteredValues = new Dictionary<long, double>();
         for (var index = 0; index < entries.Count; index++)
@@ -500,9 +503,10 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
             var quantity = Integer(Field(entry, "quantity"));
             var stationId = Integer(Field(entry, "stationID"));
             var itemId = Integer(Field(entry, "itemID"));
-            var price = Money(Field(entry, "price"));
-            if (typeId <= 0 || quantity <= 0 || stationId <= 0 || itemId <= 0 || price <= 0 || !itemIds.Add(itemId))
-                throw Error(new MarketError("MARKET_BULK_ARGUMENT_INVALID"));
+            if (typeId <= 0 || quantity <= 0 || stationId <= 0 || itemId <= 0)
+                throw MachoErrors.ThrowUserError("CustomInfo",
+                    ("info", new PyStr("Sell order request is missing required item details.")));
+            var price = BulkOrderPrice(Field(entry, "price"));
             if (duration > 0)
             {
                 // The client rounds the total tax once. Each line pays the increase in that rounded total.
@@ -565,30 +569,24 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
     [Method("BuyMultipleItems")]
     public async ValueTask<PyValue> BuyMultipleItems(ServiceCall call)
     {
-        if (call.Arg(1) is not (PyList or PyTuple))
-            throw Error(new MarketError("MARKET_BULK_ARGUMENT_INVALID"));
         var entries = Sequence(call.Arg(1));
-        if (entries.Count > MaxBuyMultipleItems)
-            throw Error(new MarketError("MARKET_BULK_LIMIT_EXCEEDED"));
-        var actor = Actor(call);
+        var actor = call.Session.CharacterId.GetValueOrDefault();
         var stationId = Integer(call.Arg(0));
+        if (entries.Count == 0 || actor <= 0 || stationId <= 0)
+            return new PyList([]);
         var useCorporation = JsSemantics.Truthy(call.Arg(2));
         var requests = new List<(MarketRequest Request,string OperationKey)>();
         foreach (var (entry,line) in entries.Select((entry,line)=>(entry,line)))
         {
-            var typeId = Int32(Field(entry, "typeID"));
+            var rawTypeId = Integer(Field(entry, "typeID"));
             var quantity = Integer(Field(entry, "quantity"));
-            var rawMinimumVolume = Field(entry, "minVolume");
-            var minimumVolume = rawMinimumVolume is PyNone ? 1 : Integer(rawMinimumVolume, long.MinValue);
-            var price = Money(Field(entry, "price"));
-            if (typeId <= 0 || quantity < 0 || minimumVolume <= 0 || price <= 0 || quantity > 0 && minimumVolume > quantity)
-                throw Error(new MarketError("MARKET_BULK_ARGUMENT_INVALID"));
-            if (quantity == 0)
+            if (rawTypeId is <= 0 or > int.MaxValue || quantity <= 0)
                 continue;
+            var typeId = (int)rawTypeId;
+            var price = BulkOrderPrice(Field(entry, "price"));
+            var minimumVolume = Math.Max(1, Integer(Field(entry, "minVolume"), 1));
             var request = new MarketRequest(actor, typeId, true, price, quantity, stationId, 0,
                 MarketRules.RangeStation, minimumVolume, UseCorporation: useCorporation);
-            if (requests.Any(previous => previous.Request == request))
-                throw Error(new MarketError("MARKET_BULK_ARGUMENT_INVALID"));
             requests.Add((request,Key(call,"buy-multi:" + line)));
         }
         try

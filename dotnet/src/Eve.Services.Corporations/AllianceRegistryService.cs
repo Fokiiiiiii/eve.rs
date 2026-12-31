@@ -51,7 +51,6 @@ public AllianceRegistryService(CorporationStore store, PgCharacterStore characte
 
     public Func<CancellationToken, Task<Action?>>? PlanSharedFolderAffiliationChangesAsync { get; set; }
     private readonly ConcurrentDictionary<string,long> _alliancesByObject = new(StringComparer.Ordinal);
-    private const int MaxAllianceContactIds = 500;
 
     private static readonly Descriptor AllianceDescriptor = CorporationWire.DescriptorOf(
         ("allianceID",3),("allianceName",130),("shortName",130),("executorCorpID",3),("creatorCorpID",3),
@@ -1055,8 +1054,6 @@ private static double RelationshipValue(PyValue value)
             PyTuple tuple => tuple.Items,
             _ => throw AllianceAccessDenied(),
         };
-        if (items.Count > MaxAllianceContactIds)
-            throw new CorporationError("ALLIANCE_BULK_LIMIT_EXCEEDED");
         var ids = items.Select(item => item switch
         {
             PyInt { Value: > 0 } id => id.Value,
@@ -1074,8 +1071,6 @@ private static double RelationshipValue(PyValue value)
             PyTuple tuple => tuple.Items,
             _ => throw new CorporationError("ALLIANCE_OWNER_IDS_INVALID"),
         };
-        if (items.Count > MaxAllianceContactIds)
-            throw new CorporationError("ALLIANCE_BULK_LIMIT_EXCEEDED");
         var ids = items.Select(value => value switch
         {
             PyInt { Value: > 0 } id => id.Value,
@@ -1472,7 +1467,6 @@ public sealed class AllianceApplicationDueWorker(
 
 public sealed partial class CorpRegistryService
 {
-    private const int MaxAllianceApplications = 5000;
     private static readonly Descriptor AllianceApplicationDescriptor = CorporationWire.DescriptorOf(
         ("allianceID",3),("corporationID",3),("applicationText",130),("state",3),("applicationDateTime",64));
 
@@ -1531,10 +1525,7 @@ public sealed partial class CorpRegistryService
     public async ValueTask<PyValue> GetAllianceApplications(ServiceCall call)
     {
         var corporationId = await RequireAllianceApplicationDirector(call);
-        var applications = await store.AllianceApplicationsForCorporationAsync(
-            corporationId, MaxAllianceApplications + 1, call.Cancellation);
-        if (applications.Count > MaxAllianceApplications)
-            throw new CorporationError("ALLIANCE_APPLICATION_LIMIT_EXCEEDED");
+        var applications = await store.AllianceApplicationsForCorporationAsync(corporationId, call.Cancellation);
         return new PyObjectEx(ObjectExKind.Ex2,
             Py.Tuple(Py.Tuple(new PyToken("carbon.common.script.sys.crowset.CIndexedRowset")),
                 Py.Dict(("header",AllianceApplicationDescriptor.Header),("idName",new PyStr("allianceID")),

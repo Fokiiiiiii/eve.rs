@@ -123,7 +123,7 @@ public sealed class BlueprintManagerServiceTests
     [InlineData(1024L)]
     [InlineData(1L << 50)]
     [InlineData(1L << 51)]
-    public async Task Corporation_blueprint_reads_require_an_industry_role_and_query_access_to_the_hangar(long role)
+    public async Task Corporation_blueprint_reads_allow_the_factory_manager_without_a_division_query_role(long role)
     {
         var service = Service();
         var session = Session(Owner);
@@ -138,9 +138,17 @@ public sealed class BlueprintManagerServiceTests
 
         var noHangarService = Service(corporationRoles: CorporationRoles(0) with { CorpRole = role });
         var noHangarAccess = Assert.IsType<PyTuple>(await noHangarService.CallAsync(Call("GetBlueprintDataByOwner", session, new PyLong(Corporation), PyNone.Instance)));
-        Assert.Empty(Assert.IsType<PyList>(noHangarAccess.Items[0]).Items);
-        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
-            await noHangarService.CallAsync(Call("GetBlueprintData", session, new PyLong(CorpOwned.ItemId))));
+        if (role == Eve.Corporations.CorporationRoles.FactoryManager)
+        {
+            Assert.Single(Assert.IsType<PyList>(noHangarAccess.Items[0]).Items);
+            Assert.IsType<PyObject>(await noHangarService.CallAsync(Call("GetBlueprintData", session, new PyLong(CorpOwned.ItemId))));
+        }
+        else
+        {
+            Assert.Empty(Assert.IsType<PyList>(noHangarAccess.Items[0]).Items);
+            await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+                await noHangarService.CallAsync(Call("GetBlueprintData", session, new PyLong(CorpOwned.ItemId))));
+        }
 
         var accessibleService = Service(corporationRoles: CorporationRoles(1L << 21) with { CorpRole = role });
         var accessible = Assert.IsType<PyTuple>(await accessibleService.CallAsync(Call("GetBlueprintDataByOwner", session, new PyLong(Corporation), PyNone.Instance)));
@@ -155,7 +163,7 @@ public sealed class BlueprintManagerServiceTests
     {
         const long query = 1L << 21;
         var service = Service(corporationRoles: CorporationRoles(canQueryHq ? 0 : query) with
-            { HqId = Station, AtHq = canQueryHq ? query : 0 });
+            { CorpRole = Eve.Corporations.CorporationRoles.RentFactorySlot, HqId = Station, AtHq = canQueryHq ? query : 0 });
         var session = Session(Owner);
         session.Set("corpid", new PyLong(Corporation));
         var result = Assert.IsType<PyTuple>(await service.CallAsync(Call("GetBlueprintDataByOwner", session,

@@ -184,7 +184,9 @@ public sealed partial class PersistenceContractWriteModel(
             {
                 canTakeOfficeItems ??= hangarAccess is not null && await hangarAccess(request.IssuerCharacterId,
                     ownerId, request.StartStationId, division, Eve.Services.Inventory.CorporationHangarOperation.Take, cancellationToken);
-                if (canTakeOfficeItems != true) throw new ContractUserErrorException("ConNotInStation");
+                if (canTakeOfficeItems != true)
+                    throw new ContractUserErrorException("CustomInfo",
+                        ("info", new Eve.Marshal.PyStr("Contract creation requires take access to the item's corporation hangar division.")));
             }
 
             if (fittedShip && (!item.Singleton || !await IsShipTypeAsync(connection, transaction, item.TypeId, cancellationToken)))

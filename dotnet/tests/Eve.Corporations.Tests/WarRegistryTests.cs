@@ -352,8 +352,15 @@ public sealed class WarRegistryTests
         await service.CallAsync(new ServiceCall { Method = "SetOpenForAllies", Args = [new PyInt(war), PyValue.Of(true)], Session = Session(Declarer) });
         Assert.Equal(new PyInt(0), Field(await Payload(service, Declarer, war), "openForAllies"));
 
+        await service.CallAsync(new ServiceCall { Method = "SetOpenForAllies", Args = [new PyInt(war), new PyInt(2)], Session = Session(Defender) });
+        Assert.Equal(new PyInt(0), Field(await Payload(service, Declarer, war), "openForAllies"));
+
         await service.CallAsync(new ServiceCall { Method = "SetOpenForAllies", Args = [new PyInt(war), PyValue.Of(true)], Session = Session(Defender) });
         Assert.Equal(new PyInt(1), Field(await Payload(service, Declarer, war), "openForAllies"));
+
+        var mutual = await rig.DeclareAsync(Declarer, Bystander, mutual: true);
+        await service.CallAsync(new ServiceCall { Method = "SetOpenForAllies", Args = [new PyInt(mutual), PyValue.Of(true)], Session = Session(Bystander) });
+        Assert.Equal(new PyInt(0), Field(await Payload(service, Declarer, mutual), "openForAllies"));
     }
 
     [PgFact]

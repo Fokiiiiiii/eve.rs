@@ -511,6 +511,7 @@ public sealed class AgentMissionServiceTests
             mission, record, 94131, null,
             new CourierObjectiveView(34, 3, 0.1, true, new(6000031, 1531, 30000001), new(6000032, 1532, 30000002), 1000031));
         var removeCalls = 0;
+        var offerAvailable = true;
         var service = CreateAgentRpcService(rpcCallbacks: new AgentMissionRpcCallbacks(
             ReadAgents: _ => ValueTask.FromResult<IReadOnlyList<AgentMissionAgentData>>([agent]),
             ReadHeldMission: (character, boundAgent, _) => ValueTask.FromResult<HeldMissionView?>(
@@ -522,6 +523,8 @@ public sealed class AgentMissionServiceTests
                         : new Dictionary<long, double>()),
             RemoveOfferFromJournal: (character, boundAgent, _) =>
             {
+                if (!offerAvailable)
+                    throw new AgentMissionRefusedException("not_offered", "there is no offer to remove");
                 if (character == characterId && boundAgent == agentId) removeCalls++;
                 return ValueTask.CompletedTask;
             }));
@@ -557,6 +560,13 @@ public sealed class AgentMissionServiceTests
         }));
         Assert.Equal(new PyReal(0.25), DictField(gains, new PyInt(500003)));
 
+        Assert.Equal(PyNone.Instance, await service.CallAsync(new ServiceCall
+        {
+            Method = "RemoveOfferFromJournal", Args = [], Session = session, BoundObjectId = oid,
+        }));
+        Assert.Equal(1, removeCalls);
+
+        offerAvailable = false;
         Assert.Equal(PyNone.Instance, await service.CallAsync(new ServiceCall
         {
             Method = "RemoveOfferFromJournal", Args = [], Session = session, BoundObjectId = oid,
@@ -969,7 +979,7 @@ public sealed class AgentMissionServiceTests
         {
             Method = method, Session = session, BoundObjectId = oid,
             Args = keyword ? [] : [new PyLong(owner), PyNone.Instance],
-            Kwargs = keyword ? new PyDict([new(new PyStr("charID"), new PyLong(owner))]) : PyNone.Instance,
+            Kwargs = keyword ? Py.Dict(("charID", new PyStr("102"))) : PyNone.Instance,
         };
 
         var result = Assert.IsType<PyDict>(await service.CallAsync(call));

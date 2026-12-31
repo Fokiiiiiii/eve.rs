@@ -168,13 +168,20 @@ public sealed class AgentMissionService(
         var characterId = Positive(call.Session.Get("charid"));
         var agentId = BoundAgentId(call);
         if (characterId == 0 || agentId == 0 || rpcCallbacks?.ReadHeldMission is not { } readHeld) return PyNone.Instance;
-        var requested = call.Kwarg("charID") ?? call.Arg(0);
-        var ownerId = requested is PyNone ? characterId : Positive(requested);
+        var requested = call.Arg(0);
+        if (requested is PyNone)
+            requested = call.Kwarg("charID") ?? PyNone.Instance;
+        var ownerId = requested switch
+        {
+            PyNone => characterId,
+            _ when JsSemantics.StringValue(requested) is { } text && text.All(char.IsAsciiDigit) => PositiveString(text),
+            _ => Positive(requested),
+        };
         if (ownerId == 0 || (ownerId != characterId &&
             (rpcCallbacks.AreFleetMates is not { } areFleetMates || !await areFleetMates(characterId, ownerId, call.Cancellation))))
             return PyNone.Instance;
         var content = call.Kwarg("contentID") ?? call.Arg(1);
-        var contentId = JsSemantics.StringValue(content) is { } text ? PositiveString(text) : Positive(content);
+        var contentId = JsSemantics.StringValue(content) is { } contentText ? PositiveString(contentText) : Positive(content);
         if (content is not PyNone && contentId == 0)
             return PyNone.Instance;
 
@@ -394,6 +401,10 @@ public sealed class AgentMissionService(
         try
         {
             await removeOffer(characterId, agentId, call.Cancellation);
+        }
+        catch (AgentMissionRefusedException refused) when (refused.Reason == "not_offered")
+        {
+            // The journal can still show an offer after that mission has advanced.
         }
         catch (AgentMissionRefusedException refused)
         {

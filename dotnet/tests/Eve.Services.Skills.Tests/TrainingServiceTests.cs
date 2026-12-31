@@ -107,6 +107,15 @@ public class TrainingServiceTests
         {
             var refusal = await Assert.ThrowsAsync<MachoWrappedException>(async () => await Call(rig, session, "SaveNewQueue", [queue]));
             Assert.Equal(expected, refusal.Error.UserErrorMessage);
+            if (expected == "QueueCannotTrainPastMaximumLevel")
+            {
+                var payload = Assert.IsType<PyObjectEx>(refusal.Error.Payload);
+                var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(payload.Header).Items[1]);
+                var typeName = Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries);
+                Assert.Equal(new PyStr("typeName"), typeName.Key);
+                Assert.Equal(new PyValue[] { new PyInt(4), new PyInt(3301) },
+                    Assert.IsType<PyTuple>(typeName.Value).Items);
+            }
         }
         Assert.Empty(Notes.Of(sink));
 

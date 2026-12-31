@@ -695,24 +695,23 @@ public sealed class MailServiceTests
     }
 
 [Fact]
-    public async Task SendMail_refuses_more_than_50_recipients_before_sending()
+    public async Task SendMail_keeps_the_first_50_distinct_characters()
     {
-        var sendCount = 0;
+        MailSendRequest? sent = null;
         var service = new MailService(
             _ => throw new InvalidOperationException("SendMail must not read the mailbox."),
             (_, _, _, _) => throw new InvalidOperationException("SendMail must not mark a message read."),
-            (_, _, _) =>
+            (request, _, _) =>
             {
-                sendCount++;
+                sent = request;
                 return Task.FromResult<long?>(701);
             });
-        var recipients = new PyList(Enumerable.Range(1, 51).Select(id => (PyValue)new PyInt(id)).ToArray());
+        var recipients = new PyList(Enumerable.Range(1, 51).Select(id => (PyValue)new PyInt(id))
+            .Prepend(new PyInt(1)).ToArray());
 
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            service.CallAsync(Request("SendMail", recipients, PyNone.Instance, PyNone.Instance, new PyStr("Title"), new PyStr("Body"))).AsTask());
-
-        Assert.Equal("MAIL_RECIPIENT_LIMIT_EXCEEDED", MailInfo(refusal));
-        Assert.Equal(0, sendCount);
+        Assert.Equal(new PyLong(701), await service.CallAsync(
+            Request("SendMail", recipients, PyNone.Instance, PyNone.Instance, new PyStr("Title"), new PyStr("Body"))));
+        Assert.Equal(Enumerable.Range(1, 50).Select(id => (long)id), sent!.CharacterRecipientIds);
     }
 
     [Fact]
@@ -777,25 +776,24 @@ public sealed class MailServiceTests
     }
 
 [Fact]
-    public async Task SendMail_refuses_malformed_recipient_ids_before_sending()
+    public async Task SendMail_keeps_valid_recipients_when_other_entries_are_invalid()
     {
-        var sendCount = 0;
+        MailSendRequest? sent = null;
         var service = new MailService(
             _ => throw new InvalidOperationException("SendMail must not read the mailbox."),
             (_, _, _, _) => throw new InvalidOperationException("SendMail must not mark a message read."),
-            (_, _, _) =>
+            (request, _, _) =>
             {
-                sendCount++;
+                sent = request;
                 return Task.FromResult<long?>(701);
             });
         foreach (var recipient in new PyValue[] { new PyInt(-1), new PyWString("not-an-id"), new PyReal(double.NaN) })
         {
             var recipients = new PyList([new PyInt(90000001), recipient]);
-            var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-                service.CallAsync(Request("SendMail", recipients, PyNone.Instance, PyNone.Instance, new PyStr("Title"), new PyStr("Body"))).AsTask());
-            Assert.Equal("MAIL_RECIPIENT_INVALID", MailInfo(refusal));
+            Assert.Equal(new PyLong(701), await service.CallAsync(
+                Request("SendMail", recipients, PyNone.Instance, PyNone.Instance, new PyStr("Title"), new PyStr("Body"))));
+            Assert.Equal([90000001L], sent!.CharacterRecipientIds);
         }
-        Assert.Equal(0, sendCount);
     }
 
 [Fact]
@@ -901,7 +899,7 @@ public sealed class MailServiceTests
     }
 
     [Fact]
-    public void Create_label_refuses_the_custom_label_limit_with_a_user_error()
+    public void Create_label_at_capacity_returns_no_id_without_changing_labels()
     {
         var labels = new JsonObject();
         for (var index = 0; index < 25; index++)
@@ -923,9 +921,10 @@ public sealed class MailServiceTests
         var request = new MailboxMutationRequest(
             90000001, "CreateLabel", [new PyStr("One more")], Request("CreateLabel").Session);
 
-        var refusal = Assert.Throws<MachoWrappedException>(() => MailboxMutation.Apply(state, request));
+        var result = MailboxMutation.Apply(state, request);
 
-        Assert.Equal("MAIL_LABEL_LIMIT_EXCEEDED", MailInfo(refusal));
+        Assert.Null(result.CreatedLabelId);
+        Assert.False(result.LabelsChanged);
         Assert.Equal(25, labels.Count);
     }
 
@@ -1017,16 +1016,6 @@ public sealed class MailServiceTests
 
     private static PyValue Field(PyValue value, string name) =>
         Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args).Entries.Single(pair => pair.Key == new PyStr(name)).Value;
-
-    private static string MailInfo(MachoWrappedException error)
-    {
-        var payload = Assert.IsType<PyObjectEx>(error.Error.Payload);
-        var header = Assert.IsType<PyTuple>(payload.Header);
-        var values = Assert.IsType<PyTuple>(header.Items[1]);
-        var arguments = Assert.IsType<PyDict>(values.Items[1]);
-        var info = arguments.Entries.Single(entry => entry.Key is PyStr key && key.Value == "info").Value;
-        return Assert.IsType<PyStr>(info).Value;
-    }
 
     private static ServiceCall Request(string method, params PyValue[] args)
     {

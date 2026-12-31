@@ -168,7 +168,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         }
 
         if (structures is null || structureReprocessingAccess is null)
-            throw Notify("Reprocessing is unavailable in this structure.");
+            throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
         var structure = await structures.GetAsync(facility.Id, call.Cancellation).ConfigureAwait(false);
         var services = structure is null
             ? new Dictionary<int, int>()
@@ -176,7 +176,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         if (structure is null || !structure.Snapshot.CoreInstalled || structure.Snapshot.DestroyedMs != 0
             || services.GetValueOrDefault(StructureServiceIds.Reprocessing) != ServiceState.Online
             || !await structureReprocessingAccess(CharacterOf(call.Session), facility.Id, call.Cancellation).ConfigureAwait(false))
-            throw Notify("Reprocessing is unavailable in this structure.");
+            throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
         return facility;
     }
 
@@ -195,7 +195,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         if (isStructure)
         {
             if (structures is null || structureReprocessingAccess is null)
-                throw Notify("Reprocessing is unavailable in this structure.");
+                throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
             var structure = await structures.GetAsync(facilityId, call.Cancellation).ConfigureAwait(false);
             var services = structure is null
                 ? new Dictionary<int, int>()
@@ -203,7 +203,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             if (structure is null || !structure.Snapshot.CoreInstalled || structure.Snapshot.DestroyedMs != 0
                 || services.GetValueOrDefault(StructureServiceIds.Reprocessing) != ServiceState.Online
                 || !await structureReprocessingAccess(CharacterOf(call.Session), facilityId, call.Cancellation).ConfigureAwait(false))
-                throw Notify("Reprocessing is unavailable in this structure.");
+                throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
         }
         var oid = $"N={MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
         _bound[oid] = new BoundFacility(facilityId, isStructure, call.Session.SessionId, CharacterOf(call.Session));
@@ -288,10 +288,10 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         var requestedFlag = IdOf(call.Arg(4));
         if (requestedOwner == 0 || requestedOwner == character)
         {
-            if ((requestedLocation is null) != (requestedFlag is null)
-                || requestedLocation == station && requestedFlag != (long)ItemFlags.Hangar
+            if (requestedLocation is null && requestedFlag is not null
+                || requestedLocation == station && requestedFlag is { } flag && flag != (long)ItemFlags.Hangar
                 || requestedLocation is { } location && location != station && location != requestedSourceLocation)
-                throw Notify("Choose a supported personal output location.");
+                throw Notify("The selected output location cannot receive reprocessing output.");
         }
 
         await using var connection = await source.OpenConnectionAsync(call.Cancellation).ConfigureAwait(false);
@@ -318,10 +318,10 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
 
         // where the yield goes: the sample item's place by default, else a place of the caller's in this station
         var sample = plan.Lines[0].Item;
-        var outputOwner = requestedOwner == 0 ? sample.OwnerId : requestedOwner;
+        var outputOwner = requestedOwner != 0 ? requestedOwner : requestedLocation == station ? character : sample.OwnerId;
         if (outputOwner == character && requestedLocation is { } personalLocation && personalLocation != station
             && (sample.OwnerId != character || sample.LocationId != personalLocation || sample.Flag != requestedFlag))
-            throw Notify("Choose a supported personal output location.");
+            throw Notify("The selected output location cannot receive reprocessing output.");
         var outputLocation = requestedLocation ?? sample.LocationId;
         var outputFlag = (int)(requestedFlag ?? (requestedLocation is null ? sample.Flag : ItemFlags.Hangar));
         CorporationOffice? outputOffice = null;
@@ -329,17 +329,17 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         if (outputOwner != character)
         {
             if (corporations is null || offices is null || plan.InputOffice?.CorporationId != outputOwner)
-                throw Notify("You cannot use that corporation hangar.");
+                throw Notify("The selected output location cannot receive reprocessing output.");
             outputOffice = await offices.GetAsync(connection, transaction, outputOwner, station, forUpdate: true,
                 cancellationToken: call.Cancellation).ConfigureAwait(false);
             if (outputOffice is null)
-                throw Notify("You cannot use that corporation hangar.");
+                throw Notify("The selected output location cannot receive reprocessing output.");
             if (outputOffice.HoldsLocation(outputLocation))
             {
                 if (outputFlag is < 115 or > 121 ||
                     !await corporations.HasHangarAccessAsync(connection, transaction, character, outputOwner, station, outputFlag,
                         take: false, token: call.Cancellation).ConfigureAwait(false))
-                    throw Notify("You cannot use that corporation hangar.");
+                    throw Notify("The selected output location cannot receive reprocessing output.");
                 outputLocation = outputOffice.HangarLocationId;
             }
             else
@@ -347,7 +347,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
                 if (outputLocation != sample.LocationId || outputFlag != sample.Flag || sample.OwnerId != outputOwner ||
                     await items.LockAndGetAsync(connection, transaction, outputLocation, call.Cancellation).ConfigureAwait(false) is not { } place ||
                     !await RootAtFacilityAsync(connection, transaction, place, station, character, outputOwner, outputOffice, null, call.Cancellation).ConfigureAwait(false))
-                    throw Notify("You cannot use that corporation hangar.");
+                    throw Notify("The selected output location cannot receive reprocessing output.");
                 outputPlace = place;
             }
         }
@@ -355,7 +355,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         {
             if (await items.LockAndGetAsync(connection, transaction, outputLocation, call.Cancellation).ConfigureAwait(false) is not { } place
                 || !await RootAtFacilityAsync(connection, transaction, place, facility.Id, character, 0, null, null, call.Cancellation).ConfigureAwait(false))
-                throw Notify("Choose an output place in this station.");
+                throw Notify("The selected output location cannot receive reprocessing output.");
             outputPlace = place;
         }
 
@@ -442,9 +442,11 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
                         "reprocessing-owner-credit", call.Cancellation, facility.Id).ConfigureAwait(false);
                 }
             }
-            catch (InsufficientFundsException)
+            catch (InsufficientFundsException error)
             {
-                throw Notify($"You need {totalCost:N2} ISK for the reprocessing tax.");
+                throw MachoErrors.ThrowUserError("NotEnoughMoney",
+                    ("amount", new PyReal((double)totalCost)),
+                    ("balance", new PyReal((double)(error.AvailableBalance ?? 0m))));
             }
         }
 
@@ -557,11 +559,11 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             ? await structures!.GetAsync(connection, transaction, facility.Id, forUpdate, cancellationToken).ConfigureAwait(false)
             : null;
         if (facility.IsStructure && (structure is null || !structure.Snapshot.CoreInstalled || structure.Snapshot.DestroyedMs != 0))
-            throw Notify("Reprocessing is unavailable in this structure.");
+            throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
         if (facility.IsStructure &&
             (await structures!.ServicesAsync(connection, transaction, facility.Id, cancellationToken).ConfigureAwait(false))
                 .GetValueOrDefault(StructureServiceIds.Reprocessing) != ServiceState.Online)
-            throw Notify("Reprocessing is unavailable in this structure.");
+            throw MachoErrors.ThrowUserError("StructureReprocessingDenied");
         var station = facility.IsStructure ? null : stations.Get(facility.Id);
         if (!facility.IsStructure && station is null)
             throw Notify("Reprocessing is available in the station you are docked in.");

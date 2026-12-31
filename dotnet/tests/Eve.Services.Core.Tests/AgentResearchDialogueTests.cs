@@ -31,11 +31,12 @@ public class AgentResearchDialogueTests
         public ResearchProjectStore Projects { get; } = projects;
 
         public List<(long Skill, long Quantity, long Station)> Bought { get; } = [];
+        public AgentDatacoreRefusal PurchaseRefusal { get; set; }
 
         public ValueTask<AgentDatacorePurchase> BuyDatacoresAsync(long characterId, long agentId, long skillTypeId, long quantity, long stationId, CancellationToken cancellationToken)
         {
             Bought.Add((skillTypeId, quantity, stationId));
-            return ValueTask.FromResult(new AgentDatacorePurchase(AgentDatacoreRefusal.None, quantity));
+            return ValueTask.FromResult(new AgentDatacorePurchase(PurchaseRefusal, PurchaseRefusal == AgentDatacoreRefusal.None ? quantity : 0));
         }
     }
 
@@ -177,6 +178,33 @@ public class AgentResearchDialogueTests
 
         Assert.Null(step.Prompt);
         Assert.Empty(world.Port.Bought);
+        Assert.Contains((AgentDialogueToken.BuyDatacores, AgentDialogueButton.BuyDatacores), step.Reply!.Actions);
+        Assert.Contains((AgentDialogueToken.CancelResearch, AgentDialogueButton.CancelResearch), step.Reply.Actions);
+    }
+
+    [AgentsPgFact]
+    public async Task Datacore_purchase_refusals_supply_only_the_arguments_for_that_cost()
+    {
+        await using var world = await World.CreateAsync();
+        await world.Projects.StartAsync(new ResearchProject(Pilot, Agent, Quantum, Start.AddDays(-10), 100, 0), 1);
+        var machine = world.Machine();
+
+        foreach (var (refusal, label, costKey, cost) in new[]
+        {
+            (AgentDatacoreRefusal.NotEnoughRp, "NotEnoughRPForDatacores", "rpAmount", ResearchRules.DatacoreResearchPoints),
+            (AgentDatacoreRefusal.NotEnoughIsk, "NotEnoughISKForDatacores", "iskAmount", ResearchRules.DatacoreIsk),
+        })
+        {
+            world.Port.PurchaseRefusal = refusal;
+            var prompt = await machine.StepAsync(Pilot, ResearchAgent(), Button(AgentDialogueToken.BuyDatacores), false, default, Station);
+            var reply = (await prompt.Prompt!.Then(new PyInt(1))).Reply!;
+            var message = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(reply.AgentSays).Items[0]);
+            Assert.Equal(new PyStr("UI/Agents/Research/" + label), message.Items[0]);
+            var arguments = Assert.IsType<PyDict>(message.Items[1]).Entries.ToDictionary(pair => pair.Key, pair => pair.Value);
+            Assert.Equal(2, arguments.Count);
+            Assert.Equal(new PyInt(20414), arguments[new PyStr("datacoreTypeID")]);
+            Assert.Equal(new PyInt(cost), arguments[new PyStr(costKey)]);
+        }
     }
 
     [AgentsPgFact]

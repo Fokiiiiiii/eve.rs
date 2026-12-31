@@ -720,14 +720,10 @@ public class AllianceTests
             await Task.WhenAll(concurrentMasks.Select(labelMask =>
                 service.CallAsync(Call(executor,"DeleteLabel",new Eve.Marshal.PyInt(labelMask))).AsTask()));
             Assert.Empty(await store.AllianceContactLabelsAsync(alliance.Id));
-            var oversizedContacts = new Eve.Marshal.PyList(Enumerable.Range(1, 501)
-                .Select(id => (Eve.Marshal.PyValue)new Eve.Marshal.PyInt(id)).ToArray());
-            var bulkRefusal = await Assert.ThrowsAsync<Eve.Corporations.CorporationError>(async () =>
-                await service.CallAsync(Call(executor,"RemoveAllianceContacts",oversizedContacts)));
-            Assert.Equal("ALLIANCE_BULK_LIMIT_EXCEEDED",bulkRefusal.Code);
-
-            await service.CallAsync(Call(executor,"RemoveAllianceContacts",
-                new Eve.Marshal.PyList([new Eve.Marshal.PyInt(outsiderCorp.Id)])));
+            var bulkContacts = new Eve.Marshal.PyList(Enumerable.Range(1, 500)
+                .Select(id => (Eve.Marshal.PyValue)new Eve.Marshal.PyInt(id))
+                .Append(new Eve.Marshal.PyInt(outsiderCorp.Id)).ToArray());
+            await service.CallAsync(Call(executor,"RemoveAllianceContacts",bulkContacts));
             Assert.Empty(await store.AllianceContactsAsync(alliance.Id));
         }
         finally
@@ -1120,16 +1116,16 @@ public class AllianceTests
             Args = [Eve.Services.Py.List(new Eve.Marshal.PyInt(actor),new Eve.Marshal.PyInt(actor))]
         }));
         Assert.Single(duplicateOwners.Items);
-        var oversizedOwners = new Eve.Marshal.PyList(Enumerable.Range(1,501)
-            .Select(id => (Eve.Marshal.PyValue)new Eve.Marshal.PyInt(id)).ToArray());
-        var bulkRefusal = await Assert.ThrowsAsync<Eve.Corporations.CorporationError>(async () =>
-            await service.CallAsync(new Eve.Services.ServiceCall
-            {
-                Session = session,
-                Method = "GetEveOwners",
-                Args = [oversizedOwners]
-            }));
-        Assert.Equal("ALLIANCE_BULK_LIMIT_EXCEEDED",bulkRefusal.Code);
+        var bulkOwnerIds = new Eve.Marshal.PyList(Enumerable.Range(1,500)
+            .Select(id => (Eve.Marshal.PyValue)new Eve.Marshal.PyInt(id))
+            .Append(new Eve.Marshal.PyInt(actor)).ToArray());
+        var bulkOwners = Assert.IsType<Eve.Marshal.PyList>(await service.CallAsync(new Eve.Services.ServiceCall
+        {
+            Session = session,
+            Method = "GetEveOwners",
+            Args = [bulkOwnerIds]
+        }));
+        Assert.Contains(Assert.Single(duplicateOwners.Items), bulkOwners.Items);
 
         var malformedOwnerList = await Assert.ThrowsAsync<Eve.Corporations.CorporationError>(async () =>
             await service.CallAsync(new Eve.Services.ServiceCall
@@ -1836,14 +1832,14 @@ public class AllianceTests
     }
 
     [PgFact]
-    public async Task Alliance_application_read_is_bounded_for_the_current_corporation()
+    public async Task Alliance_application_read_returns_the_complete_index_for_the_current_corporation()
     {
         await using var rig = await Rig.CreateAsync();
         var (actor, corporation) = await Founder(rig, "Alliance Applications Owner", "AAPPS");
         await using (var command = rig.Source.CreateCommand($"""
             WITH new_owners AS (
                 INSERT INTO {rig.CorporationSchema}.owner_names(owner_id,name_key,ticker_key)
-                SELECT 990000000000 + n, 'bulk alliance ' || n, 'BA' || n
+                SELECT 1800000000 + n, 'bulk alliance ' || n, 'BA' || n
                 FROM generate_series(1,5001) AS n
                 RETURNING owner_id
             ), new_alliances AS (
@@ -1868,8 +1864,9 @@ public class AllianceTests
         var service = new Eve.Services.Corporations.CorpRegistryService(rig.Store,rig.Characters,() => rig.Now);
         var session = new Eve.Services.ClientSession { CharacterId = actor };
         var call = new Eve.Services.ServiceCall { Session = session, Method = "GetAllianceApplications", Args = [] };
-        await Assert.ThrowsAsync<Eve.Corporations.CorporationError>(
-            () => service.GetAllianceApplications(call).AsTask());
+        var applications = Assert.IsType<Eve.Marshal.PyObjectEx>(await service.GetAllianceApplications(call));
+        Assert.Equal(5001, applications.Dict.Count);
+        Assert.Equal(new Eve.Marshal.PyInt(1800005001), applications.Dict.Last().Key);
     }
 
     [PgFact]

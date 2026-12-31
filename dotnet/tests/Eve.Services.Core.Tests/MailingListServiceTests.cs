@@ -240,12 +240,12 @@ public sealed class MailingListServiceTests
     }
 
     [Fact]
-    public async Task Mailing_list_bulk_mutations_reject_oversized_raw_collections_before_host_callbacks()
+    public async Task Mailing_list_manager_forwards_the_full_selection_for_authorized_mutation()
     {
-        var callbackCalls = 0;
-        MailingListMutationCallback callback = (_, _) =>
+        var mutations = new List<MailingListMutation>();
+        MailingListMutationCallback callback = (mutation, _) =>
         {
-            callbackCalls++;
+            mutations.Add(mutation);
             return ValueTask.FromResult<PyValue>(PyNone.Instance);
         };
         IService service = new MailingListService(_ => throw new InvalidOperationException(), callback);
@@ -259,9 +259,12 @@ public sealed class MailingListServiceTests
             MutationRequest("SetMembersMuted", 42, [new PyInt(500000000), tooManyMembers]),
             MutationRequest("SetEntitiesAccess", 42, [new PyInt(500000000), tooManyEntities]),
         })
-            await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(request));
+            Assert.Same(PyNone.Instance, await service.CallAsync(request));
 
-        Assert.Equal(0, callbackCalls);
+        Assert.Collection(mutations,
+            mutation => Assert.Same(tooManyMembers, mutation.PositionalArguments[1]),
+            mutation => Assert.Same(tooManyMembers, mutation.PositionalArguments[1]),
+            mutation => Assert.Same(tooManyEntities, mutation.PositionalArguments[1]));
     }
 
     [Fact]

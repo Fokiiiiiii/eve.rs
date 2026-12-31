@@ -461,7 +461,8 @@ public class SkillHandlerTests
         await rig.GrantAsync(character, (typeId, 0, 0));
         var entries = Enumerable.Range(1, 5).Select(level => new QueueEntry(typeId, level)).ToArray();
         var initial = Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34, entries[..4], true, [character]));
-        Assert.Equal(new QueueRefused(QueueError.TooLong), await rig.Training.SaveQueueAsync(character, 34, entries, true, [character]));
+        var extended = Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34, entries, true, [character]));
+        Assert.Equal(initial.Update.View.State.ActiveStart, extended.Update.View.State.ActiveStart);
         rig.Wait(TimeSpan.FromHours(10));
 
         var saved = Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34, entries, true, [character]));

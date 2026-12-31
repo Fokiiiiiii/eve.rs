@@ -96,10 +96,14 @@ public sealed partial class WarRegistryService(
     public async ValueTask<PyValue> SetOpenForAllies(ServiceCall call)
     {
         var warId = Integral(call.Arg(0)) ?? 0;
-        var open = Truthy(call.Arg(1));
+        var state = call.Arg(1);
+        if (state is not PyBool && Integral(state) is not (0 or 1))
+            return PyNone.Instance;
+        var open = Truthy(state);
         var entity = EntityOf(call.Session);
         await RequireWarDirectorAsync(call, entity);
-        await ChangeWarAsync(warId, war => war.AgainstId == entity, (attrs, _) => attrs["openForAllies"] = open ? 1 : 0, null, call.Cancellation);
+        await ChangeWarAsync(warId, war => war.AgainstId == entity && !war.Mutual && war.Retracted is null,
+            (attrs, _) => attrs["openForAllies"] = open ? 1 : 0, null, call.Cancellation);
         return PyNone.Instance;
     }
 
@@ -155,7 +159,8 @@ public sealed partial class WarRegistryService(
         var characterId = call.Session.CharacterId ?? 0;
         if (characterId <= 0 || ownerId <= 0 || canManageWarAsync is not { } canManage ||
             !await canManage(characterId, ownerId, call.Cancellation))
-            throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", new PyStr("UI/Corporations/AccessRestrictions/NotDirector")));
+            throw MachoErrors.ThrowUserError("CrpAccessDenied",
+                ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/NotDirector"))));
     }
 
     private async Task<IReadOnlyList<WarsInfoMgrService.WarRecord>> WarsAsync(CancellationToken token) => await WarsInfoMgrService.ReadWarsAsync(relations, token);

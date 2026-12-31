@@ -13,18 +13,18 @@ public sealed partial class ContractProxyService
         var characterId = call.Session.CharacterId
             ?? throw new InvalidOperationException("contract deletion requires a character session");
         var (corporationId, _) = await ReadCurrentOrganizationIdsAsync(call);
-        if (call.Arg(0) is not PyList contractIds)
-            throw MachoErrors.ThrowUserError("ConContractNotAvailable");
-
-        var ids = contractIds.Items.Select(item => item switch
+        var contractIds = call.Arg(0) switch
+        {
+            PyList list => list.Items,
+            PyTuple tuple => tuple.Items,
+            _ => [],
+        };
+        var ids = contractIds.Select(item => item switch
         {
             PyInt value => (long)value.Value,
             PyLong value => value.Value,
             _ => 0,
         }).Where(id => id > 0).ToArray();
-        if (ids.Any(id => id > int.MaxValue))
-            throw MachoErrors.ThrowUserError("ConContractNotAvailable");
-
         var hasCorpContractManager = await HasContractManagerRoleAsync(call, characterId, corporationId);
         var deleted = new List<PyValue>();
         var failed = new List<PyValue>();
@@ -34,13 +34,13 @@ public sealed partial class ContractProxyService
             {
                 if (await writer.DeleteContractAsync(contractId, characterId, corporationId,
                     hasCorpContractManager, call.Cancellation))
-                    deleted.Add(new PyInt((int)contractId));
+                    deleted.Add(InventoryWire.Id(contractId));
                 else
-                    failed.Add(new PyInt((int)contractId));
+                    failed.Add(InventoryWire.Id(contractId));
             }
             catch (ContractUserErrorException)
             {
-                failed.Add(new PyInt((int)contractId));
+                failed.Add(InventoryWire.Id(contractId));
             }
         }
 

@@ -122,8 +122,13 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
         if (await hub.JoinRequestedRoomAsync(link, room, nickname, password, stanza.Attribute("id"), historySeconds,
                 cancellationToken).ConfigureAwait(false) is { } refusal)
         {
-            StanzaError(stanza, refusal.Condition == "resource-constraint" ? "wait" : "auth",
-                refusal.Condition, $"room join: {refusal.Reason}");
+            var errorType = refusal.Condition switch
+            {
+                "resource-constraint" => "wait",
+                "forbidden" => "cancel",
+                _ => "auth",
+            };
+            StanzaError(stanza, errorType, refusal.Condition, $"room join: {refusal.Reason}");
         }
     }
 

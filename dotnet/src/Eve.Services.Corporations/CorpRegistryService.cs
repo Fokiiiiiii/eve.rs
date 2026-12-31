@@ -13,10 +13,6 @@ public sealed record CorpWarDeclarationResult(long WarId,long BillId,long DueFil
 [Service("corpRegistry")]
 public sealed partial class CorpRegistryService(CorporationStore store,PgCharacterStore characters,Func<long> now,CharacterSessions? characterSessions = null,Eve.Inventory.PgItemStore? items = null,Func<long,bool,int,long?,CancellationToken,ValueTask<IReadOnlyList<PyValue>>>? readRecentCorporationKillmails = null,Func<long,CancellationToken,ValueTask<long>>? readCharacterAllyBaseCost = null,Func<CorpWarDeclarationRequest,CancellationToken,ValueTask<CorpWarDeclarationResult>>? declareWar = null,Func<ServiceCall,long,long,CancellationToken,ValueTask<bool>>? validateWarHQ = null,Func<long,CancellationToken,ValueTask<bool>>? readWarEligibility = null,Func<long,CancellationToken,ValueTask<long?>>? readWarFaction = null)
 {
-    private const int MaxBulkMemberIds = 500;
-    private const int MaxBulkCorporationActions = 500;
-    private const int MaxCorporationQueryCriteria = 100;
-    private const int MaxCorporationQueryTextLength = 256;
     private const int MaxRecentCorporationKillmailPage = 25;
 
     public AllianceAffiliationMutationCallback? AllianceAffiliationWriter
@@ -231,8 +227,6 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
 
         var targetValues = RequiredBatchItems(call.Arg(0));
-        if (targetValues.Count > MaxBulkMemberIds)
-            throw new CorporationError("CORPORATION_BULK_LIMIT_EXCEEDED");
         var targetIDs = new long[targetValues.Count];
         var distinctTargets = new HashSet<long>();
         for (var index = 0; index < targetValues.Count; index++)
@@ -244,8 +238,6 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         }
 
         var actionValues = RequiredBatchItems(call.Arg(1));
-        if (actionValues.Count > MaxBulkCorporationActions)
-            throw new CorporationError("CORPORATION_BULK_LIMIT_EXCEEDED");
         var actions = new List<(long Verb,PyValue Property,PyValue Value)>();
         foreach (var rawAction in actionValues)
         {
@@ -427,8 +419,6 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             return new PyList([]);
 
         var rawCriteria = RequiredBatchItems(call.Arg(0));
-        if (rawCriteria.Count > MaxCorporationQueryCriteria)
-            throw new CorporationError("CORPORATION_QUERY_LIMIT_EXCEEDED");
         var criteria = new List<(long? Join,string Property,long Operator,PyValue Value)>();
         foreach (var raw in rawCriteria)
         {
@@ -438,8 +428,6 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             var offset = values.Count >= 4 ? 1 : 0;
             var operation = Number(values[offset+1]);
             var value = values[offset+2];
-            if (operation is >= 9 and <= 13 && Text(value).Length > MaxCorporationQueryTextLength)
-                throw new CorporationError("CORPORATION_QUERY_LIMIT_EXCEEDED");
             criteria.Add((offset == 0 || values[0] is PyNone ? null : Number(values[0]),
                 Text(values[offset]),operation,value));
         }
@@ -1048,8 +1036,6 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     private static long[] CorporationBulkIds(PyValue value)
     {
         var requested = Items(value);
-        if (requested.Count > MaxBulkCorporationActions)
-            throw new CorporationError("CORPORATION_BULK_LIMIT_EXCEEDED");
         var ids = requested.Select(Number).ToArray();
         if (ids.Any(id => id <= 0))
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
@@ -1256,8 +1242,6 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         if (call.Session.CharacterId is not { } actor || !await CanAdminister(call))
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var requested = RequiredBatchItems(call.Arg(0));
-        if (requested.Count > MaxBulkMemberIds)
-            throw new CorporationError("CORPORATION_BULK_LIMIT_EXCEEDED");
         var kicked = new List<PyValue>();
         var kickedCharacterIds = new List<long>();
         var notKicked = new List<PyValue>();
@@ -1352,8 +1336,6 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var batch = call.Arg(0);
         var rowset = batch is PyObject value && MemberUpdateText(value.Name) == "eve.common.script.sys.rowset.Rowset" ? value : null;
         var requested = rowset is null ? RequiredBatchItems(batch) : UpdateRowsetLines(rowset,MemberUpdateHeader);
-        if (requested.Count > MaxBulkMemberIds)
-            throw new CorporationError("CORPORATION_BULK_LIMIT_EXCEEDED");
         List<IReadOnlyList<PyValue>> memberRows = [];
         HashSet<long> targetIds = [];
         foreach (var raw in requested)
@@ -1418,8 +1400,6 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     {
         var rowset = batch is PyObject value && MemberUpdateText(value.Name) == "eve.common.script.sys.rowset.Rowset" ? value : null;
         var requested = rowset is null ? RequiredBatchItems(batch) : UpdateRowsetLines(rowset,CorporationWire.TitleHeader);
-        if (requested.Count > MaxBulkCorporationActions)
-            throw new CorporationError("CORPORATION_BULK_LIMIT_EXCEEDED");
         if (rowset is not null && requested.Any(row => Items(row).Count != CorporationWire.TitleHeader.Length))
             throw new CorporationError("CORPORATION_BULK_ARGUMENT_INVALID");
         return requested.Select(row => Title(Items(row)))

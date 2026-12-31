@@ -178,7 +178,8 @@ public sealed partial class XmppChatHub
                 return new("forbidden", "XMPP link is no longer bound for character");
             var session = SessionOf(link.CharacterId);
             if (RoomAccessRefusal(session, link.CharacterId, room) is { } refusal)
-                return new(refusal == LocalRoomUnavailable ? "forbidden" : "registration-required", refusal);
+                return new(refusal is LocalRoomUnavailable or XmppPlayerChannelStore.RoomDoesNotExist
+                    ? "forbidden" : "registration-required", refusal);
             var playerChannel = PlayerChannels?.Get(room);
             if (playerChannel is { PasswordRequired: true } && !playerChannel.IsAdministrator(link.CharacterId)
                 && !string.Equals(playerChannel.Password, password, StringComparison.Ordinal))

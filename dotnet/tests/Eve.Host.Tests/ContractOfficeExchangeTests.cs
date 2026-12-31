@@ -60,7 +60,10 @@ public sealed class ContractOfficeExchangeTests
                 sdeSchema: schema, hangarAccess: (_, _, _, _, _, _) => ValueTask.FromResult(false));
             var deniedCreation = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
                 deniedWriter.CreateContractAsync(request, default).AsTask());
-            Assert.Equal("ConNotInStation", deniedCreation.Message);
+            Assert.Equal("CustomInfo", deniedCreation.Message);
+            Assert.Equal(("info", (Eve.Marshal.PyValue)new Eve.Marshal.PyStr(
+                "Contract creation requires take access to the item's corporation hangar division.")),
+                Assert.Single(deniedCreation.Values));
             Assert.Equal((200L, officeRoot, division),
                 ((await items.GetAsync(outer))!.OwnerId, (await items.GetAsync(outer))!.LocationId, (await items.GetAsync(outer))!.Flag));
             Assert.Equal(200L, (await items.GetAsync(cargo))!.OwnerId);

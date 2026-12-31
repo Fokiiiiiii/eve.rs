@@ -411,6 +411,33 @@ public sealed class IndustryJobsServiceTests
     }
 
     [Fact]
+    public async Task Install_job_invalid_wallet_returns_the_industry_account_validation_error()
+    {
+        var operations = new RecordingIndustryJobOperations { InstallResult = 52001 };
+        var service = Service(null, operations: operations);
+        var job = Py.KeyVal(
+            ("activityID", new PyInt(IndustryRules.ResearchMaterial)),
+            ("blueprintID", new PyInt(50001)),
+            ("blueprintTypeID", new PyInt(681)),
+            ("facilityID", new PyInt(70001)),
+            ("solarSystemID", new PyInt(30000142)),
+            ("runs", new PyInt(1)),
+            ("account", PyTuple.Of(new PyInt(1001), new PyInt(1001))));
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call("InstallJob", [job])).AsTask());
+
+        Assert.Equal("IndustryValidationError", error.Error.UserErrorMessage);
+        var payload = Assert.IsType<PyObjectEx>(error.Error.Payload);
+        var header = Assert.IsType<PyTuple>(payload.Header);
+        var arguments = Assert.IsType<PyDict>(Assert.IsType<PyTuple>(header.Items[1]).Items[1]);
+        var errors = Assert.IsType<PyList>(arguments.Entries.Single(entry => entry.Key == new PyStr("errors")).Value);
+        var accountError = Assert.IsType<PyTuple>(Assert.Single(errors.Items));
+        Assert.Equal(MachoErrors.WrappedObject("industry.const.Error", [new PyInt(44)]), accountError.Items[0]);
+        Assert.Empty(Assert.IsType<PyTuple>(accountError.Items[1]).Items);
+        Assert.Null(operations.InstallRequest);
+    }
+
+    [Fact]
     public async Task Complete_and_cancel_use_two_client_arguments_and_return_none_after_commit()
     {
         var operations = new RecordingIndustryJobOperations();

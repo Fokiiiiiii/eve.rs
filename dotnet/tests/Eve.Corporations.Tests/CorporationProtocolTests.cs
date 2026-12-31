@@ -274,6 +274,34 @@ public sealed class WarsInfoMgrServiceTests
         Assert.Null(await relations.GetAsync("war", 1001, 2001));
     }
 
+    [PgFact]
+    public async Task War_negotiation_details_are_readable_by_a_party_without_director_roles()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var warRig = await WarRig.CreateAsync();
+        var store = new Eve.Corporations.WarNegotiationStore(rig.Source, rig.CorporationSchema);
+        long negotiationId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var offer = await store.CreateAsync(connection, transaction, 101, 1, 1001, 1002, 1003, 1002,
+                100m, 1000, "", 42, Py.FileTimeFromUnixMs(rig.Now));
+            negotiationId = offer.Id;
+            await transaction.CommitAsync();
+        }
+        var service = new WarRegistryService(rig.Source, warRig.Relations, store, rig.Transactions, null,
+            () => rig.Now, (_, _, _) => Task.FromResult(false));
+        var member = new ClientSession { CharacterId = 43 };
+        member.Set("corpid", new PyInt(1002));
+        var read = Call("GetWarNegotiation", member, new PyLong(negotiationId));
+        Assert.Equal(negotiationId, Number(KeyValFields(await service.GetWarNegotiation(read))["warNegotiationID"]));
+        Assert.Empty(Assert.IsType<PyList>(await service.GetNegotiations(Call("GetNegotiations", member))).Items);
+
+        member.Set("corpid", new PyInt(1003));
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => service.GetWarNegotiation(read).AsTask());
+        Assert.Equal("CrpAccessDenied", refusal.Error.UserErrorMessage);
+    }
+
     private static Eve.Services.ServiceCall Call(string method, params Eve.Marshal.PyValue[] args) =>
         Call(method, args, new Eve.Services.ClientSession());
 
@@ -1850,23 +1878,19 @@ public class CorporationProtocolTests
         Assert.Equal("CORPORATION_BULK_ARGUMENT_INVALID",malformedActions.Code);
         var tooManyMemberUpdates = new PyList(Enumerable.Range(0, 501).Select(_ => (PyValue)new PyList([])).ToArray());
         var updateLimitError = await Assert.ThrowsAsync<CorporationError>(async () => await CorpRpc("UpdateMembers", tooManyMemberUpdates));
-        Assert.Equal("CORPORATION_BULK_LIMIT_EXCEEDED", updateLimitError.Code);
+        Assert.Equal("CORPORATION_ACCESS_DENIED", updateLimitError.Code);
         var oversizedActionTargets = new PyList(Enumerable.Range(1, 501).Select(id => (PyValue)new PyInt(id)).ToArray());
         var actionTargetLimitError = await Assert.ThrowsAsync<CorporationError>(async () =>
             await CorpRpc("ExecuteActions", oversizedActionTargets, new PyList([])));
-        Assert.Equal("CORPORATION_BULK_LIMIT_EXCEEDED", actionTargetLimitError.Code);
+        Assert.Equal("CORPORATION_ACCESS_DENIED", actionTargetLimitError.Code);
         var oversizedActions = new PyList(Enumerable.Range(0, 501).Select(_ => (PyValue)new PyList([])).ToArray());
         var actionLimitError = await Assert.ThrowsAsync<CorporationError>(async () =>
             await CorpRpc("ExecuteActions", new PyList([new PyInt(member)]), oversizedActions));
-        Assert.Equal("CORPORATION_BULK_LIMIT_EXCEEDED", actionLimitError.Code);
+        Assert.Equal("CORPORATION_ACCESS_DENIED", actionLimitError.Code);
         var oversizedMemberQuery = new PyList(Enumerable.Range(0, 101).Select(_ => (PyValue)new PyList([])).ToArray());
-        var memberQueryLimitError = await Assert.ThrowsAsync<CorporationError>(async () =>
-            await CorpRpc("GetMemberIDsByQuery", oversizedMemberQuery));
-        Assert.Equal("CORPORATION_QUERY_LIMIT_EXCEEDED", memberQueryLimitError.Code);
+        Assert.Empty(Assert.IsType<PyList>(await CorpRpc("GetMemberIDsByQuery", oversizedMemberQuery)).Items);
         var longMemberQuery = new PyList([new PyList([new PyStr("characterID"), new PyInt(9), new PyStr(new string('x', 257))])]);
-        var memberQueryTextLimitError = await Assert.ThrowsAsync<CorporationError>(async () =>
-            await CorpRpc("GetMemberIDsByQuery", longMemberQuery));
-        Assert.Equal("CORPORATION_QUERY_LIMIT_EXCEEDED", memberQueryTextLimitError.Code);
+        Assert.IsType<PyList>(await CorpRpc("GetMemberIDsByQuery", longMemberQuery));
         var duplicateMemberUpdates = new PyList([
             new PyList([new PyInt(member)]), new PyList([new PyInt(member)])
         ]);
@@ -1960,7 +1984,7 @@ public class CorporationProtocolTests
     }
 
     [PgFact]
-    public async Task Corporate_contact_bulk_removal_refuses_oversized_input_before_store_work()
+    public async Task Corporate_batches_preserve_contact_removal_and_per_member_kick_results()
     {
         await using var rig = await Rig.CreateAsync();
         var founder = await rig.CharacterAsync("Bulk Contact Founder");
@@ -1976,22 +2000,21 @@ public class CorporationProtocolTests
         });
         var requested = new PyList(Enumerable.Range(1,501).Select(id => (PyValue)new PyInt(id)).ToArray());
 
-        var error = await Assert.ThrowsAsync<CorporationError>(async () => await service.RemoveCorporateContacts(new ServiceCall
+        Assert.IsType<PyNone>(await service.RemoveCorporateContacts(new ServiceCall
         {
             Method = "RemoveCorporateContacts",Session = session,Args = [requested]
         }));
-
-        Assert.Equal("CORPORATION_BULK_LIMIT_EXCEEDED",error.Code);
-        var kickError = await Assert.ThrowsAsync<CorporationError>(async () => await service.KickOutMembers(new ServiceCall
+        var kick = Assert.IsType<PyDict>(await service.KickOutMembers(new ServiceCall
         {
             Method = "KickOutMembers",Session = session,Args = [requested]
         }));
-        Assert.Equal("CORPORATION_BULK_LIMIT_EXCEEDED",kickError.Code);
+        Assert.Equal(requested.Items,
+            Assert.IsType<PyList>(kick.Entries.Single(entry => entry.Key == new PyStr("notKicked")).Value).Items);
         var titleError = await Assert.ThrowsAsync<CorporationError>(async () => await service.UpdateTitles(new ServiceCall
         {
             Method = "UpdateTitles",Session = session,Args = [requested]
         }));
-        Assert.Equal("CORPORATION_BULK_LIMIT_EXCEEDED",titleError.Code);
+        Assert.Equal("CORPORATION_ACCESS_DENIED",titleError.Code);
         var recruiters = new PyList(Enumerable.Range(1,101).Select(id => (PyValue)new PyInt(id)).ToArray());
         var recruitment = new CorpRecruitmentProxyService(rig.Store,rig.Characters,() => rig.Now);
         var recruitmentError = await Assert.ThrowsAsync<CorporationError>(async () => await recruitment.CreateRecruitmentAd(new ServiceCall
@@ -3156,13 +3179,15 @@ public class CorporationProtocolTests
     }
 
     [Fact]
-    public async Task Corp_mgr_aggression_reads_refuse_more_than_500_corporations_before_storage_access()
+    public async Task Corp_mgr_aggression_reads_every_requested_corporation_and_validates_identifiers()
     {
-        var service = new CorpMgrService(null!, null!);
-        var ids = new PyList([.. Enumerable.Range(1, 501).Select(id => (PyValue)new PyInt(id))]);
+        var service = new CorpMgrService(null!, null!, readAggressionSettings: (_, _) =>
+            ValueTask.FromResult<CorpMgrAggressionSettings?>(new(0, null)));
+        var ids = Enumerable.Range(1, 501).Select(id => (PyValue)new PyLong(id)).ToArray();
+        var result = Assert.IsType<PyDict>(await service.GetAggressionSettingsForCorps(
+            Call(new ClientSession(), "GetAggressionSettingsForCorps", PyValue.PythonSet(ids))));
 
-        await Assert.ThrowsAsync<CorporationError>(() => service.GetAggressionSettingsForCorps(
-            Call(new ClientSession(), "GetAggressionSettingsForCorps", ids)).AsTask());
+        Assert.Equal(ids, result.Entries.Select(entry => entry.Key));
         var malformedShape = await Assert.ThrowsAsync<CorporationError>(() => service.GetAggressionSettingsForCorps(
             Call(new ClientSession(),"GetAggressionSettingsForCorps",new PyStr("not-a-list"))).AsTask());
         Assert.Equal("CORPMGR_BULK_ARGUMENT_INVALID",malformedShape.Code);

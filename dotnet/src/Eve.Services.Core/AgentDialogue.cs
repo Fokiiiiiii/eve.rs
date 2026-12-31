@@ -539,7 +539,9 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
             return await AnswerAsync(characterId, agent, InvalidInputLabel, null, idle: true, cancellationToken);
         var affordable = (long)Math.Floor(ResearchProjectStore.AccruedPoints(project, now) / ResearchRules.DatacoreResearchPoints);
         if (affordable < 1)
-            return Refusal(NotEnoughRpLabel, Dict(("datacoreTypeID", new PyInt(field.DatacoreTypeId)), ("rpAmount", new PyInt(ResearchRules.DatacoreResearchPoints))));
+            return await AnswerAsync(characterId, agent, NotEnoughRpLabel,
+                Dict(("datacoreTypeID", new PyInt(field.DatacoreTypeId)), ("rpAmount", new PyInt(ResearchRules.DatacoreResearchPoints))),
+                idle: true, cancellationToken);
 
         return new AgentDialogueStep(null, new AgentDialoguePrompt("GetQuantity", [],
             Dict(
@@ -558,13 +560,14 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                 if (quantity <= 0 || stationId <= 0)
                     return await AnswerAsync(characterId, agent, InvalidInputLabel, null, idle: true, cancellationToken);
                 var purchase = await research.BuyDatacoresAsync(characterId, agent.AgentId, field.SkillTypeId, quantity, stationId, cancellationToken);
-                var kwargs = Dict(("datacoreTypeID", new PyInt(field.DatacoreTypeId)), ("rpAmount", new PyInt(ResearchRules.DatacoreResearchPoints)),
-                    ("iskAmount", new PyInt(ResearchRules.DatacoreIsk)));
+                var datacore = ("datacoreTypeID", (PyValue)new PyInt(field.DatacoreTypeId));
                 return purchase.Refusal switch
                 {
                     AgentDatacoreRefusal.None => await AnswerAsync(characterId, agent, BoughtDatacoresLabel, null, idle: true, cancellationToken),
-                    AgentDatacoreRefusal.NotEnoughRp => await AnswerAsync(characterId, agent, NotEnoughRpLabel, kwargs, idle: true, cancellationToken),
-                    AgentDatacoreRefusal.NotEnoughIsk => await AnswerAsync(characterId, agent, NotEnoughIskLabel, kwargs, idle: true, cancellationToken),
+                    AgentDatacoreRefusal.NotEnoughRp => await AnswerAsync(characterId, agent, NotEnoughRpLabel,
+                        Dict(datacore, ("rpAmount", new PyInt(ResearchRules.DatacoreResearchPoints))), idle: true, cancellationToken),
+                    AgentDatacoreRefusal.NotEnoughIsk => await AnswerAsync(characterId, agent, NotEnoughIskLabel,
+                        Dict(datacore, ("iskAmount", new PyInt(ResearchRules.DatacoreIsk))), idle: true, cancellationToken),
                     _ => await AnswerAsync(characterId, agent, InvalidInputLabel, null, idle: true, cancellationToken),
                 };
             }));

@@ -244,7 +244,7 @@ public sealed partial class ContractProxyService(
         }
         if (call.Session.DockedLocationId != info.StartStationId &&
             (Inventory is null || !await Inventory.CanCreateRemoteContractAsync(info.StartStationId, issuerId,
-                corporationId, info.ForCorp && info.ItemList.Count > 0 ? info.StartStationDivision : null, call.Cancellation)))
+                corporationId, takeDivision: null, call.Cancellation)))
             throw MachoErrors.ThrowUserError("ConNotInStation");
 
         var availability = AvailabilityOf(info, corporationId, allianceId);
@@ -398,7 +398,7 @@ public sealed partial class ContractProxyService(
             _ => throw MachoErrors.ThrowUserError("ConContractNotFound"),
         };
         if (!TryPositiveBidAmount(call.Arg(1), out var amount))
-            throw MachoErrors.ThrowUserError("ConBidTooLow");
+            throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("Auction bid refused: INVALID_AUCTION_BID.")));
         var bidForCorporation = call.Arg(2) switch
         {
             PyBool value => value.Value,
@@ -408,13 +408,12 @@ public sealed partial class ContractProxyService(
         };
         if (bidForCorporation && !await HasContractManagerRoleAsync(call, characterId, corporationId))
             throw MachoErrors.ThrowUserError("ConNotContractManager");
-        var walletKeyValue = call.Session.GetInt("corpAccountKey")
-            ?? call.Session.GetInt("corpaccountkey")
-            ?? call.Session.GetInt("accountKey")
-            ?? CorporationWalletBase;
-        if (walletKeyValue is < 1000 or > 1006 || bidForCorporation &&
-            (canTakeCorporateWalletDivision is null ||
-             !await canTakeCorporateWalletDivision(characterId, corporationId, (int)walletKeyValue, call.Cancellation)))
+        var walletKeyValue = bidForCorporation
+            ? call.Session.GetInt("corpAccountKey") ?? call.Session.GetInt("corpaccountkey")
+                ?? call.Session.GetInt("accountKey") ?? CorporationWalletBase
+            : PersonalWalletKey;
+        if (bidForCorporation && (walletKeyValue is < 1000 or > 1006 || canTakeCorporateWalletDivision is null ||
+            !await canTakeCorporateWalletDivision(characterId, corporationId, (int)walletKeyValue, call.Cancellation)))
             throw MachoErrors.ThrowUserError("ConNotContractManager");
         try
         {
@@ -452,11 +451,11 @@ public sealed partial class ContractProxyService(
             throw MachoErrors.ThrowUserError("ConNotContractManager");
         try
         {
-            var walletKeyValue = call.Session.GetInt("corpAccountKey")
-                ?? call.Session.GetInt("corpaccountkey")
-                ?? call.Session.GetInt("accountKey")
-                ?? CorporationWalletBase;
-            if (walletKeyValue is < 1000 or > 1006)
+            var walletKeyValue = acceptForCorporation
+                ? call.Session.GetInt("corpAccountKey") ?? call.Session.GetInt("corpaccountkey")
+                    ?? call.Session.GetInt("accountKey") ?? CorporationWalletBase
+                : PersonalWalletKey;
+            if (acceptForCorporation && (walletKeyValue is < 1000 or > 1006))
                 throw MachoErrors.ThrowUserError("ConNotContractManager");
             var terms = acceptForCorporation && readModel is not null
                 ? await readModel.GetContractAsync(contractId, call.Cancellation)

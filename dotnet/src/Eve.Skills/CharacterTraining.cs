@@ -65,7 +65,7 @@ public sealed record SkillMutationUpdate(long CharacterId, long AccountId, IRead
 public abstract record SaveOutcome;
 
 /// <summary>The queue was refused.</summary>
-public sealed record QueueRefused(QueueError Error) : SaveOutcome;
+public sealed record QueueRefused(QueueError Error, int? SkillTypeId = null) : SaveOutcome;
 
 /// <summary>The account is already training as many characters as its queues allow (one, and one more per running extra queue).</summary>
 public sealed record TrainingBusy(int Training) : SaveOutcome;
@@ -861,7 +861,9 @@ public sealed class CharacterTraining(
         }
         if (Training.Validate(entries, validationSkills, catalog, rates, now, freeSkillPoints, isAlphaClone && requestedActive, raceId) is { } error)
         {
-            return new QueueRefused(error);
+            return error == QueueError.PastMaximumLevel
+                ? new QueueRefused(error, entries.First(entry => entry.ToLevel > SkillPoints.MaxLevel).TypeId)
+                : new QueueRefused(error);
         }
         if (requestedActive && !previous.Running)
         {

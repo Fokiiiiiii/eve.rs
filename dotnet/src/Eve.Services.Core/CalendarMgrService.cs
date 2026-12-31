@@ -205,7 +205,6 @@ public sealed partial class CalendarMgrService
             throw ClientNotify("Only personal events support invitee updates.");
         add = add.Where(id => id != calendarEvent.CreatorId).ToArray();
         remove = remove.Where(id => id != calendarEvent.CreatorId).ToArray();
-        if (add.Count > 50 || remove.Count > 50) throw CalendarWire.TooManyInvitees();
 
         decimal? chargedBalance = null;
         var update = add.Count > 0

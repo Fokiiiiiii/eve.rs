@@ -55,7 +55,8 @@ public sealed record GameRpcCallbacks(
     Func<int>? ReadProjectDiscoveryProjectId = null,
     Action<ClientSession, long, long>? AnnounceProjectDiscoveryRewardItem = null,
     WarReportCallbacks? WarReports = null,
-    ReadEpicArcStatusCallback? ReadEpicArcStatus = null);
+    ReadEpicArcStatusCallback? ReadEpicArcStatus = null,
+    SeasonManagerService? Seasons = null);
 
 public sealed record RaffleProxyCallbacks(
     Func<string, ServiceCall, CancellationToken, ValueTask<PyValue>>? InvokeAsync = null);

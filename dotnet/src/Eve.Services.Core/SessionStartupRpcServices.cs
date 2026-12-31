@@ -143,15 +143,28 @@ public delegate ValueTask ProcessSeasonClientEventCallback(
 public sealed partial class SeasonManagerService(
     ProcessSeasonClientEventCallback? processEvent = null,
     Action<ClientSession, IReadOnlyList<PyValue>>? auditReloadFsdData = null,
-    string? seasonFile = null)
+    string? seasonFile = null,
+    IMissionSeasonStore? store = null,
+    Func<long>? clock = null)
 {
 
     private readonly object _reload = new();
-    private volatile SeasonData? _season = string.IsNullOrWhiteSpace(seasonFile) ? null : Load(seasonFile);
+    private volatile SeasonData[] _seasons = string.IsNullOrWhiteSpace(seasonFile) ? [] : Load(seasonFile);
+    private long Now => clock?.Invoke() ?? DateTime.UtcNow.ToFileTimeUtc();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ClientSession, Observed> _observed = new();
+    private sealed class Observed
+    {
+        public long Character;
+        public int Challenge;
+        public int Count;
+        public int MiningId;
+        public decimal Volume;
+        public bool TextSent;
+    }
 
     private sealed record SeasonData(int SeasonId, int TemplateId, int Title, int News, long StartTime, long EndTime,
         int MaxActiveChallenges, int MaxSeasonalPoints, string BackgroundNoLogo = "", string NavigationCardPicturePath = "",
-        string ContentCardPicturePath = "", bool IsAutoClaimEnabled = false);
+        string ContentCardPicturePath = "", bool IsAutoClaimEnabled = false, int? AgencyCardHint = null);
 
     private static readonly System.Text.Json.JsonSerializerOptions SeasonJson = new()
     {
@@ -159,9 +172,24 @@ public sealed partial class SeasonManagerService(
         UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
     };
 
-    private static SeasonData Load(string path)
+    private static SeasonData[] Load(string path)
     {
-        var data = System.Text.Json.JsonSerializer.Deserialize<SeasonData>(File.ReadAllText(path), SeasonJson);
+        var json = File.ReadAllText(path);
+        var entries = json.TrimStart().StartsWith('[')
+            ? System.Text.Json.JsonSerializer.Deserialize<SeasonData[]>(json, SeasonJson)
+            : [System.Text.Json.JsonSerializer.Deserialize<SeasonData>(json, SeasonJson)!];
+        if (entries is not { Length: > 0 }) throw new InvalidDataException("Missing season.");
+        foreach (var entry in entries) Validate(entry);
+        var first = entries[0];
+        if (entries.Length > 1 && (entries.Select(entry => entry.SeasonId).Distinct().Count() != entries.Length ||
+            entries.Any(entry => entry.TemplateId != MissionSeason.Election || entry.SeasonId is < 900129 or > 900131 ||
+                entry.StartTime != first.StartTime || entry.EndTime != first.EndTime)))
+            throw new InvalidDataException("Expected distinct election choices sharing a single run window.");
+        return entries;
+    }
+
+    private static void Validate(SeasonData data)
+    {
         if (data is not { SeasonId: > 0, TemplateId: > 0, Title: > 0, News: > 0 })
             throw new InvalidDataException("Season, template, title and news IDs must be positive.");
         if (data.StartTime <= 0 || data.EndTime <= data.StartTime || data.EndTime > DateTime.MaxValue.ToFileTimeUtc())
@@ -169,64 +197,241 @@ public sealed partial class SeasonManagerService(
         if (data.MaxActiveChallenges < 0 || data.MaxSeasonalPoints <= 0 ||
             data.BackgroundNoLogo is null || data.NavigationCardPicturePath is null || data.ContentCardPicturePath is null)
             throw new InvalidDataException("Invalid season challenge count, point maximum or artwork path.");
-        return data;
     }
 
-    private SeasonData? ActiveSeason
+    private bool Active(SeasonData data)
     {
-        get
-        {
-            var now = DateTime.UtcNow.ToFileTimeUtc();
-            return _season is { } data && data.StartTime <= now && now < data.EndTime ? data : null;
-        }
+        var now = Now;
+        return data.StartTime <= now && now < data.EndTime;
     }
 
-    [Method("get_season_data_for_character")]
-    public PyValue GetSeasonDataForCharacter(ServiceCall _) => ActiveSeason is { } data
-        ? Py.KeyVal(("season_id", new PyInt(data.SeasonId)), ("template_id", new PyInt(data.TemplateId)),
+    public MissionSeason? MissionRunAt(long at)
+    {
+        var entries = _seasons;
+        if (store is null || entries.Length == 0) return null;
+        var first = entries[0];
+        if (at < first.StartTime || at >= first.EndTime) return null;
+        return first.SeasonId == MissionSeason.Warpath || entries.Length > 1
+            ? new MissionSeason(first.SeasonId, first.StartTime, first.EndTime, first.StartTime) : null;
+    }
+
+    private async Task<MissionSeason?> StateAsync(ServiceCall call, SeasonData[] entries)
+    {
+        if (entries.Length == 0 || call.Session.CharacterId is not { } character || store is null) return null;
+        var first = entries[0];
+        if (entries.Length == 1 && first.SeasonId != MissionSeason.Warpath || Now < first.StartTime) return null;
+        var state = await store.ReadAsync(character, first.StartTime, first.EndTime, call.Cancellation);
+        if (call.Session.CharacterId != character) return null;
+        if (state is not null)
+        {
+            if (!entries.Any(entry => entry.SeasonId == state.SeasonId)) return null;
+            return Active(first) || !state.IsWarpath || state.ReadyAt is not null ? state : null;
+        }
+        return first.SeasonId == MissionSeason.Warpath && Active(first)
+            ? new MissionSeason(first.SeasonId, first.StartTime, first.EndTime, first.StartTime) : null;
+    }
+
+    private static long Argument(ServiceCall call) => call.Arg(0) switch
+    {
+        PyInt value => value.Value,
+        PyLong value => value.Value,
+        _ => -1,
+    };
+
+    private static PyValue Season(SeasonData data, bool multiple) =>
+        Py.KeyVal(("season_id", new PyInt(data.SeasonId)), ("template_id", new PyInt(data.TemplateId)),
             ("title", new PyInt(data.Title)), ("news", new PyInt(data.News)),
+            ("feature_tag_id", PyNone.Instance), ("agency_card_title", new PyInt(data.Title)),
+            ("agency_card_description", PyNone.Instance), ("agency_card_hint", new PyInt(data.AgencyCardHint ?? data.Title)),
             ("start_time", new PyLong(data.StartTime)), ("end_time", new PyLong(data.EndTime)),
-            ("multiple_season_running", PyBool.False), ("tracked_event_types", new PyList([])),
-            ("is_auto_claim_enabled", data.IsAutoClaimEnabled ? PyBool.True : PyBool.False),
+            ("multiple_season_running", multiple ? PyBool.True : PyBool.False), ("tracked_event_types", new PyList([])),
+            ("is_auto_claim_enabled", !multiple && data.SeasonId != MissionSeason.Warpath && data.IsAutoClaimEnabled
+                ? PyBool.True : PyBool.False),
             ("background_no_logo", new PyStr(data.BackgroundNoLogo)),
             ("navigation_card_picture_path", new PyStr(data.NavigationCardPicturePath)),
-            ("content_card_picture_path", new PyStr(data.ContentCardPicturePath)))
-        : PyNone.Instance;
+            ("content_card_picture_path", new PyStr(data.ContentCardPicturePath)));
 
+    [Method("get_season_data_for_character")]
+    public async ValueTask<PyValue> GetSeasonDataForCharacter(ServiceCall call)
+    {
+        var entries = _seasons;
+        if (entries.Length == 0) return PyNone.Instance;
+        if (await StateAsync(call, entries) is { } state)
+        {
+            if (!state.IsWarpath) PrimeElectionText(call.Session);
+            return Season(entries.Single(entry => entry.SeasonId == state.SeasonId), entries.Length > 1);
+        }
+        if (!Active(entries[0]) || entries[0].SeasonId == MissionSeason.Warpath) return PyNone.Instance;
+        if (entries.Length == 1) return Season(entries[0], false);
+        if (store is null || call.Session.CharacterId is not > 0) return PyNone.Instance;
+        PrimeElectionText(call.Session);
+        return new PyList([.. entries.Select(entry => Season(entry, true))]);
+    }
 
     [Method("select_season")]
-    public PyValue SelectSeason(ServiceCall _) => PyNone.Instance;
+    public async ValueTask<PyValue> SelectSeason(ServiceCall call)
+    {
+        var entries = _seasons;
+        if (entries.Length == 0 || !Active(entries[0])) return PyNone.Instance;
+        if (entries.Length == 1) return entries[0].SeasonId == MissionSeason.Warpath ? PyBool.False : PyNone.Instance;
+        var selected = entries.FirstOrDefault(entry => entry.SeasonId == Argument(call));
+        if (selected is null || call.Session.CharacterId is not { } character || store is null) return PyBool.False;
+        var choice = new MissionSeason(selected.SeasonId, selected.StartTime, selected.EndTime, Now);
+        if (await store.SelectAsync(character, choice, call.Cancellation) is not { } state) return PyBool.False;
+        if (call.Session.CharacterId != character) return PyNone.Instance;
+        Observe(call.Session, character, state);
+        call.Session.SendNotification("OnSeasonSelected", "charid", new PyLong(character), Season(selected, true), state.Progress(character, Now));
+        return PyNone.Instance;
+    }
 
     [Method("get_season_end_time")]
-    public PyValue GetSeasonEndTime(ServiceCall _) => new PyLong(ActiveSeason?.EndTime ?? DateTime.UtcNow.ToFileTimeUtc());
+    public async ValueTask<PyValue> GetSeasonEndTime(ServiceCall call)
+    {
+        var entries = _seasons;
+        if (entries.Length == 0) return new PyLong(Now);
+        return new PyLong(Active(entries[0]) || await StateAsync(call, entries) is not null ? entries[0].EndTime : Now);
+    }
 
     [Method("get_max_active_challenges")]
-    public PyValue GetMaxActiveChallenges(ServiceCall _) => new PyInt(ActiveSeason?.MaxActiveChallenges ?? 0);
+    public async ValueTask<PyValue> GetMaxActiveChallenges(ServiceCall call)
+    {
+        var entries = _seasons;
+        if (entries.Length == 0) return new PyInt(0);
+        if (entries[0].SeasonId == MissionSeason.Warpath)
+            return new PyInt(await StateAsync(call, entries) is null ? 0 : 1);
+        if (!Active(entries[0])) return new PyInt(0);
+        return new PyInt(entries.Length > 1 ? 8 : entries[0].MaxActiveChallenges);
+    }
 
     [Method("get_challenge")]
-    public PyValue GetChallenge(ServiceCall _) => PyNone.Instance;
+    public async ValueTask<PyValue> GetChallenge(ServiceCall call) =>
+        await StateAsync(call, _seasons) is { } state && state.Contains(Argument(call), Now)
+            ? state.Challenge(call.Session.CharacterId!.Value, Argument(call) == state.MiningId) : PyNone.Instance;
 
     [Method("challenge_is_dormant")]
-    public PyValue ChallengeIsDormant(ServiceCall _) => PyBool.True;
+    public async ValueTask<PyValue> ChallengeIsDormant(ServiceCall call) =>
+        await StateAsync(call, _seasons) is { } state && state.Contains(Argument(call), Now)
+            ? PyBool.False : PyBool.True;
 
     [Method("get_challenge_expiration_date")]
     public PyValue GetChallengeExpirationDate(ServiceCall _) => PyNone.Instance;
 
     [Method("fill_up_and_return_challenges_for_character")]
-    public PyValue FillUpAndReturnChallengesForCharacter(ServiceCall call) => ActiveSeason is { } data ? Progress(call, data) : new PyDict([]);
+    public async ValueTask<PyValue> FillUpAndReturnChallengesForCharacter(ServiceCall call)
+    {
+        if (await StateAsync(call, _seasons) is not { } state) return new PyDict([]);
+        var character = call.Session.CharacterId!.Value;
+        Observe(call.Session, character, state);
+        return state.Challenges(character, Now);
+    }
 
     [Method("get_loot_table_by_typeID")]
     public PyValue GetLootTableByTypeId(ServiceCall _) => new PyList([]);
 
     [Method("claim_challenge_rewards")]
-    public PyValue ClaimChallengeRewards(ServiceCall _) => PyBool.False;
+    public ValueTask<PyValue> ClaimChallengeRewards(ServiceCall call) => ClaimAsync(call, false);
 
     [Method("claim_goal_reward")]
-    public PyValue ClaimGoalReward(ServiceCall _) => PyBool.False;
+    public ValueTask<PyValue> ClaimGoalReward(ServiceCall call) => ClaimAsync(call, true);
 
+    private async ValueTask<PyValue> ClaimAsync(ServiceCall call, bool goal)
+    {
+        var session = call.Session;
+        if (store is null || session.CharacterId is not { } character || session.UserId is not { } account || account <= 0 ||
+            await StateAsync(call, _seasons) is not { } run || session.CharacterId != character) return PyBool.False;
+        var claim = await store.ClaimAsync(character, account, run, Argument(call), goal, Now, call.Cancellation);
+        if (claim is null) return PyBool.False;
+        var (previous, current, granted) = claim;
+        if (previous == current || session.CharacterId != character) return PyBool.True;
+        if (!goal)
+        {
+            var mining = previous.MiningId == Argument(call);
+            var id = new PyInt(Argument(call));
+            var replace = current.HasChallenge && Now < current.End;
+            if (replace) Observe(session, character, current);
+            session.SendNotification("OnSeasonalPointsUpdated", "charid", new PyInt(current.SeasonId), new PyInt(current.Points));
+            session.SendNotification("OnChallengeCompleted", "charid", id);
+            session.SendNotification("OnChallengeExpired", "charid", id, replace ? current.Challenge(character, mining) : PyNone.Instance);
+            if (!current.HasChallenge)
+                session.SendNotification("OnChallengeExpired", "charid",
+                    new PyInt(mining ? previous.ChallengeId : previous.MiningId), PyNone.Instance);
+        }
+        if (granted) session.SendNotification("OnRedeemingQueueUpdated", "clientID");
+        for (var i = 0; i < current.Goals.Count; i++)
+        {
+            var threshold = current.Goals[i].Points;
+            if (previous.Points < threshold && current.Points >= threshold)
+                session.SendNotification("OnSeasonalGoalCompleted", "charid", new PyInt(i), current.Goal(i));
+        }
+        return PyBool.True;
+    }
+
+    private void PrimeElectionText(ClientSession session)
+    {
+        var seen = _observed.GetOrCreateValue(session);
+        lock (seen)
+        {
+            if (seen.TextSent) return;
+            session.SendNotification("OnUpdateLocalizationTextCache", "charid", MissionSeason.ElectionText);
+            seen.TextSent = true;
+        }
+    }
+
+    private void Observe(ClientSession session, long character, MissionSeason state)
+    {
+        if (!state.IsWarpath) PrimeElectionText(session);
+        var seen = _observed.GetOrCreateValue(session);
+        lock (seen)
+        {
+            seen.Character = character;
+            seen.Challenge = state.ChallengeId;
+            seen.Count = state.Count;
+            seen.MiningId = state.MiningId;
+            seen.Volume = state.Volume;
+        }
+    }
+
+    public void PublishMining(ClientSession session, long character, MissionSeason state)
+    {
+        if (!_observed.TryGetValue(session, out var seen)) return;
+        lock (seen)
+        {
+            if (session.CharacterId != character || seen.Character != character ||
+                seen.MiningId != state.MiningId || seen.Volume >= state.Volume) return;
+            seen.Volume = state.Volume;
+            session.SendNotification("OnChallengeProgressUpdate", "charid", new PyInt(state.MiningId), Py.Number((double)state.Volume));
+            if (state.MiningReadyAt is not null)
+                session.SendNotification("OnChallengeRewardsGranted", "charid", new PyInt(state.MiningId));
+        }
+    }
+
+    public void PublishCompletion(ClientSession session, long character, MissionSeason state)
+    {
+        if (!_observed.TryGetValue(session, out var seen)) return;
+        lock (seen)
+        {
+            if (session.CharacterId != character || seen.Character != character ||
+                seen.Challenge != state.ChallengeId || seen.Count >= state.Count) return;
+            seen.Count = state.Count;
+            session.SendNotification("OnChallengeProgressUpdate", "charid", new PyInt(state.ChallengeId), new PyInt(state.Count));
+            if (state.ReadyAt is not null)
+                session.SendNotification("OnChallengeRewardsGranted", "charid", new PyInt(state.ChallengeId));
+        }
+    }
 
     [Method("get_character_progress_by_character_id")]
-    public PyValue GetCharacterProgressByCharacterId(ServiceCall call) => Progress(call, ActiveSeason);
+    public async ValueTask<PyValue> GetCharacterProgressByCharacterId(ServiceCall call)
+    {
+        var entries = _seasons;
+        if (await StateAsync(call, entries) is { } state)
+        {
+            var character = call.Session.CharacterId!.Value;
+            Observe(call.Session, character, state);
+            return state.Progress(character, Now);
+        }
+        return Progress(call, entries.Length == 1 && Active(entries[0]) && entries[0].SeasonId != MissionSeason.Warpath
+            ? entries[0] : null);
+    }
 
     private static PyValue Progress(ServiceCall call, SeasonData? data) => Py.KeyVal(
         ("character_id", call.Session.CharacterId is { } characterId ? new PyLong(characterId) : PyNone.Instance),
@@ -242,6 +447,8 @@ public sealed partial class SeasonManagerService(
     public async ValueTask<PyValue> ProcessClientEvent(ServiceCall call)
     {
         call.Cancellation.ThrowIfCancellationRequested();
+        // Both mission tracks are credited only by committed agent completions.
+        if (MissionRunAt(Now) is not null || await StateAsync(call, _seasons) is not null) return PyNone.Instance;
         if (processEvent is not { } callback)
             throw new InvalidOperationException("The season progression provider is missing.");
 
@@ -265,7 +472,7 @@ public sealed partial class SeasonManagerService(
         try
         {
             lock (_reload)
-                _season = Load(seasonFile);
+                _seasons = Load(seasonFile);
             return PyBool.True;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)

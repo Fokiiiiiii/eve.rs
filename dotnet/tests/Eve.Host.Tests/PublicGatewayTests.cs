@@ -392,6 +392,75 @@ public sealed class PublicGatewayTests
     }
 
     [Fact]
+    public async Task Public_offer_tags_page_through_the_purchasable_catalog_and_resolve_prices()
+    {
+        const string api = "eve_public.store.offer.api.";
+        var handlers = ClientReadGateway.Handlers(SdeBuildPin.Standard);
+        Task<GatewayAnswer> Send(string method, byte[] payload)
+        {
+            var type = api + method + "Request";
+            return handlers[type](new GatewayRequest([], type, payload, null) { AuthenticatedAccountId = 1 }, default);
+        }
+
+        async Task<GatewayAnswer> Page(string token) => await Send("GetAllByTag",
+            Concat(Varint(1, 1), Str(2, "skills"), Message(3, Concat(Varint(1, 1), Str(2, token)))));
+        var first = await Page("");
+        Assert.Equal(api + "GetAllByTagResponse", first.ResponseTypeName);
+        var firstId = Assert.Single(SkillPlanWire.Messages(first.Payload, 1));
+        Assert.Equal("skill_extractor_single", SkillPlanWire.StringOf(firstId, 1));
+        var token = SkillPlanWire.StringOf(Assert.Single(SkillPlanWire.Messages(first.Payload, 2)), 1);
+        var last = await Page(token);
+        Assert.Equal("daily_alpha_injector_single", SkillPlanWire.StringOf(Assert.Single(SkillPlanWire.Messages(last.Payload, 1)), 1));
+        Assert.Empty(SkillPlanWire.Messages(last.Payload, 2));
+        var detail = await Send("Get", Message(1, firstId.ToArray()));
+        Assert.Equal(api + "GetResponse", detail.ResponseTypeName);
+        var attributes = Assert.Single(SkillPlanWire.Messages(detail.Payload, 1));
+        Assert.Equal("Skill Extractor", SkillPlanWire.StringOf(attributes, 1));
+        Assert.Equal(1, SkillPlanWire.VarintOf(attributes, 7));
+        foreach (var field in new[] { 12, 13 })
+        {
+            var price = Assert.Single(SkillPlanWire.Messages(attributes, field));
+            // plex.Currency.total_in_cents is sint64. 70 PLEX = 7000 cents, zigzag 14000.
+            Assert.Equal(14000, SkillPlanWire.VarintOf(Assert.Single(SkillPlanWire.Messages(price, 6)), 1));
+        }
+        Assert.Empty((await Send("GetAllByTag", Concat(Varint(1, 1), Str(2, "unlisted")))).Payload);
+        Assert.Empty((await Send("Get", Message(1, Str(1, "unknown")))).Payload);
+    }
+
+    [Fact]
+    public async Task Starter_card_can_load_the_reference_unavailable_offer_without_a_purchase()
+    {
+        const string api = "eve_public.store.offer.api.";
+        var handlers = ClientReadGateway.Handlers(SdeBuildPin.Standard);
+        var list = new GatewayRequest([], api + "GetAllByTagRequest", Concat(Varint(1, 2), Str(2, "UpsellStarterPack")), null);
+        var page = await handlers[list.TypeName](list, default);
+        var id = Assert.Single(SkillPlanWire.Messages(page.Payload, 1));
+        Assert.Equal("local_store_disabled", SkillPlanWire.StringOf(id, 1));
+        var get = new GatewayRequest([], api + "GetRequest", Message(1, id.ToArray()), null);
+        var detail = await handlers[get.TypeName](get, default);
+        var fields = Assert.Single(SkillPlanWire.Messages(detail.Payload, 1));
+        Assert.Equal("Local Store Unavailable", SkillPlanWire.StringOf(fields, 1));
+        Assert.Equal("Purchases are disabled on this local server.", SkillPlanWire.StringOf(fields, 8));
+        Assert.Equal(0, SkillPlanWire.VarintOf(fields, 7));
+        Assert.Empty(SkillPlanWire.Messages(page.Payload, 2));
+    }
+
+    [Theory]
+    [InlineData("objective", "Commit")]
+    [InlineData("objective", "Resign")]
+    [InlineData("objective", "RedeemRewards")]
+    [InlineData("track", "RedeemParticipantRewards")]
+    public async Task Missing_campaign_targets_return_the_typed_not_found_response(string scope, string method)
+    {
+        var name = $"eve_public.campaign.{scope}.api.{method}";
+        var request = new GatewayRequest([], name + "Request", IdentifierField(1, Guid.NewGuid()), 90_000_001);
+        var answer = await ClientReadGateway.Handlers(SdeBuildPin.Standard)[request.TypeName](request, default);
+        Assert.Equal(404u, answer.StatusCode);
+        Assert.Equal(name + "Response", answer.ResponseTypeName);
+        Assert.Empty(answer.Payload);
+    }
+
+    [Fact]
     public async Task Store_price_quote_uses_the_requested_currency_and_catalog_cents()
     {
         const string type = "eve_public.payment.purchase.api.CostRequest";

@@ -165,9 +165,14 @@ internal sealed partial class CharacterServicesComposition
         if (spaceSessions is not null)
             spaceSessions.PublishProjectHitsAsync = hits => projectActivities.PublishHitsAsync(foundations.Events, hits);
         await CorporationOffices();
+        seasonStore = new PersistenceNewEdenStoreRuntime.SeasonStore(source, agentMissionStore, storeRuntime);
+        seasons = new SeasonManagerService(seasonFile: Environment.GetEnvironmentVariable("EVE_SEASON_FILE"),
+            store: seasonStore, clock: () => DateTimeOffset.FromUnixTimeMilliseconds(now()).ToFileTime());
+        foundations.Events.Subscribe("seasons.mining", [OreMinedEvent.Topic], RecordSeasonMiningAsync);
         await AgentMissions();
         await CharacterEntryHooks();
         await CharacterServiceList();
+        gameRpcCallbacks = gameRpcCallbacks with { Seasons = seasons };
         onlineStatusNotifications = new OnlineStatusNotifications(
             ReadWatchlistAsync,
             characterId => characterSessions.Of(characterId));

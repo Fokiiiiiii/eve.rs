@@ -61,6 +61,9 @@ public sealed class StaffRpcRoleTests
             IService service = new SeasonManagerService(seasonFile: path);
             async Task<PyValue> Read() => await service.CallAsync(Call("get_max_active_challenges", 0));
             Assert.Equal(new PyInt(3), await Read());
+            // seasonservice.py:364-365,377-378 assigns the reply directly to .challenges.
+            Assert.Empty(Assert.IsType<PyDict>(await service.CallAsync(
+                Call("fill_up_and_return_challenges_for_character", 0))).Entries);
             File.WriteAllText(path, json.Replace(":3,", ":5,"));
             await RejectAsync(service, "reload_fsd_data", GameMasterRoles.Content);
             Assert.Equal(new PyInt(3), await Read());

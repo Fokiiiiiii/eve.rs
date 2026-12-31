@@ -1,6 +1,7 @@
 using Eve.Agents;
 using Eve.Data;
 using Eve.Events;
+using Eve.GameStore;
 using Eve.Host;
 using Eve.Inventory;
 using Eve.Marshal;
@@ -101,6 +102,76 @@ public class MissionCompletionTransactionTests
                 await command.ExecuteNonQueryAsync();
             }
             await Source.DisposeAsync();
+        }
+    }
+
+    [PgFact]
+    public async Task Season_selection_and_mission_rewards_survive_retries_and_reopening_the_store()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var schema = "season_" + Guid.NewGuid().ToString("N");
+        await using var gifts = new PersistenceStore(fixture.Source, schema);
+        try
+        {
+            await gifts.EnsureSchemaAsync();
+            await using var owner = await OwnerSession.StartAsync(gifts, PersistenceRoles.World, schema);
+            var runtime = new PersistenceNewEdenStoreRuntime(fixture.Source, gifts, owner.Fence,
+                null!, null!, null!, null!, null!, null!, () => Start.ToUnixTimeMilliseconds(), null!, (_, _, _) => { });
+            PersistenceNewEdenStoreRuntime.SeasonStore Open() => new(fixture.Source,
+                new AgentMissionStore(fixture.Source, fixture.Store.Schema), runtime);
+            var seasons = Open();
+            var now = Start.ToFileTime();
+            var choice = new MissionSeason(900129, now - 1, now + 100, now);
+            Assert.Equal(choice, await seasons.SelectAsync(Pilot, choice, default));
+            Assert.Null(await Open().SelectAsync(Pilot, choice with { SeasonId = 900130 }, default));
+
+            for (var i = 1; i <= 3; i++)
+            {
+                var agent = Agent + i;
+                await fixture.Store.OfferAsync(Pilot, agent, Kill with { MissionTypeLabel = "UI/Agents/MissionTypes/Encounter" },
+                    Start, $"offer:season:{i}");
+                await fixture.Store.AcceptAsync(Pilot, agent, Start, $"accept:season:{i}");
+                Task<long?> Deliver() => CharacterServicesComposition.CompleteInTransactionAsync(
+                    fixture.Source, fixture.Store, fixture.Relations, fixture.Items, Pilot, agent, Start,
+                    $"complete:season:{i}", [], [], default, seasonCompletion: async (connection, transaction, token) =>
+                    {
+                        var advanced = await seasons.CompleteInAsync(connection, transaction, Pilot, agent, choice, now, token);
+                        Assert.Equal(i, advanced?.Count);
+                        return null;
+                    });
+                Assert.NotNull(await Deliver());
+                Assert.Null(await Deliver());
+            }
+
+            var ore = new OreMinedEvent(Pilot, 0, 30004967, 123, 456, 789, 0, MiningSource.Drone,
+                1228, "ore", 199999, 100, 0);
+            await using (var connection = await fixture.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                var mined = await seasons.MineInAsync(connection, transaction, choice, ore, now, 500004, 0.15m, default);
+                Assert.Equal(29999.85m, mined?.Volume);
+                await transaction.CommitAsync();
+            }
+            Assert.Equal(29999.85m, (await Open().ReadAsync(Pilot, choice.Start, choice.End, default))?.Volume);
+            var claims = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+                seasons.ClaimAsync(Pilot, 35, choice, 93000000, false, now, default)));
+            Assert.Single(claims.OfType<SeasonClaim>());
+            var reopened = Open();
+            var advanced = await reopened.ReadAsync(Pilot, choice.Start, choice.End, default);
+            Assert.Equal(50, advanced?.Points);
+            Assert.Equal(29999.85m, advanced?.Volume);
+            Assert.True((await reopened.ClaimAsync(Pilot, 35, choice, 0, true, now, default))!.Granted);
+            Assert.False((await Open().ClaimAsync(Pilot, 35, choice, 0, true, now, default))!.Granted);
+            Assert.Null(await Open().ReadAsync(Pilot + 1, choice.Start, choice.End, default));
+            var tokens = Assert.IsType<PyList>(await runtime.GetRedeemTokensAsync(35, default));
+            var ids = tokens.Items.Select(item => Assert.IsType<PyInt>(Assert.IsType<PyDict>(item).Entries
+                .Single(pair => pair.Key is PyStr { Value: "typeID" }).Value).Value);
+            Assert.Equal(new long[] { 92181, 92391 }, ids.Order());
+        }
+        finally
+        {
+            await using var drop = fixture.Source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
         }
     }
 

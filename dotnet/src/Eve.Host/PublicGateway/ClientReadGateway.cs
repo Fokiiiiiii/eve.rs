@@ -27,6 +27,8 @@ internal static class ClientReadGateway
         var handlers = new Dictionary<string, GatewayHandler>(StringComparer.Ordinal)
         {
             ["eve_public.ai.assistant.chat.api.QueryRequest"] = GuidanceGateway.Query,
+            ["eve_public.store.offer.api.GetAllByTagRequest"] = OffersByTag(storeCatalog),
+            ["eve_public.store.offer.api.GetRequest"] = OfferDetails(storeCatalog),
             ["eve_public.payment.purchase.api.CostRequest"] = PurchaseCost(storeCatalog),
             ["eve_public.payment.token.api.GetQuickPayRequest"] = QuickPayTokens(storeCatalog),
             ["eve_public.payment.token.api.GetRequest"] = QuickPayToken(storeCatalog),
@@ -49,8 +51,11 @@ internal static class ClientReadGateway
         AddReads("eve_public.campaign.api.",
             ["GetAllForNamespace", "GetLimits", "GetAllUnredeemedRewards", "GetAllUnredeemedParticipantRewards"],
             ["Get", "GetStatus", "GetStats", "GetParticipantStats"]);
-        AddReads("eve_public.campaign.objective.api.", ["GetStats"], ["Get", "GetStatus", "GetParticipantStatus"]);
-        AddReads("eve_public.campaign.track.api.", [], ["GetTickingContributionsPrediction"]);
+        // No public campaigns are scheduled. campaigns_messenger.py:210,235,260 and
+        // track_messenger.py:35 consume a typed NOT_FOUND for an absent objective or track.
+        AddReads("eve_public.campaign.objective.api.", ["GetStats"],
+            ["Get", "GetStatus", "GetParticipantStatus", "Commit", "Resign", "RedeemRewards"]);
+        AddReads("eve_public.campaign.track.api.", [], ["GetTickingContributionsPrediction", "RedeemParticipantRewards"]);
         AddReads("eve_public.campaign.contributionmethod.definition.api.", ["GetAll"]);
         AddReads("eve_public.campaign.trigger.eventmatch.definition.api.", ["GetAll"]);
 
@@ -84,6 +89,94 @@ internal static class ClientReadGateway
     private static GatewayHandler CharacterEmpty(string responseType) => (request, _) => request.CharacterId is null
         ? Task.FromResult(new GatewayAnswer(400, "no active character", responseType, []))
         : Empty(responseType);
+
+    // newEdenStoreGatewayService.js:275-313. default_offer_card.py:248-253 requires a starter
+    // identifier even when cash checkout is unavailable. NES prices come from the PLEX vault catalog.
+    private const string UnavailableOffer = "local_store_disabled";
+
+    private static IEnumerable<JsonObject> PublicOffers(NewEdenStoreCatalog catalog)
+    {
+        if (!catalog.StoreEnabled || catalog.Root["stores"]?["4"]?["offers"] is not JsonArray offers)
+            yield break;
+        foreach (var entry in offers.OfType<JsonObject>())
+        {
+            var id = StoredJson.Text(entry["storeOfferID"]);
+            if (catalog.Root["publicOffers"]?[id] is JsonObject offer && StoredJson.Integer(offer["plexPriceInCents"]) > 0)
+                yield return offer;
+        }
+    }
+
+    private static GatewayHandler OffersByTag(NewEdenStoreCatalog catalog) => (request, _) =>
+    {
+        var kind = SkillPlanWire.VarintOf(request.Payload, 1);
+        var tag = SkillPlanWire.StringOf(request.Payload, 2);
+        var page = SkillPlanWire.Message(request.Payload, 3) ?? ReadOnlyMemory<byte>.Empty;
+        var size = SkillPlanWire.VarintOf(page, 1);
+        var token = SkillPlanWire.StringOf(page, 2);
+        var response = new ProtoWriter();
+        IEnumerable<string> ids = kind switch
+        {
+            1 => PublicOffers(catalog)
+                .Where(offer => offer["tags"] is JsonArray tags && tags.Any(item => StoredJson.Text(item) == tag))
+                .Select(offer => StoredJson.Text(offer["storeOfferID"])).Distinct(StringComparer.Ordinal),
+            2 when tag is "omega" or "UpsellStarterPack" => [UnavailableOffer],
+            _ => [],
+        };
+        var started = token.Length == 0;
+        long sent = 0;
+        foreach (var id in ids)
+        {
+            if (!started && id != token) continue;
+            started = true;
+            var identifier = new ProtoWriter();
+            identifier.String(1, id);
+            if (size > 0 && sent == size)
+            {
+                response.Message(2, identifier.ToArray());
+                break;
+            }
+            response.Message(1, identifier.ToArray());
+            sent++;
+        }
+        return Task.FromResult(new GatewayAnswer(200, "", "eve_public.store.offer.api.GetAllByTagResponse", response.ToArray()));
+    };
+
+    private static GatewayHandler OfferDetails(NewEdenStoreCatalog catalog) => (request, _) =>
+    {
+        const string responseType = "eve_public.store.offer.api.GetResponse";
+        var identifier = SkillPlanWire.Message(request.Payload, 1) ?? ReadOnlyMemory<byte>.Empty;
+        var id = SkillPlanWire.StringOf(identifier, 1);
+        var attributes = new ProtoWriter();
+        var price = new ProtoWriter();
+        if (id == UnavailableOffer)
+        {
+            attributes.String(1, "Local Store Unavailable");
+            attributes.String(2, "UpsellStarterPack");
+            attributes.String(8, "Purchases are disabled on this local server.");
+            var currency = new ProtoWriter();
+            currency.String(1, "USD");
+            price.Message(4, currency.ToArray());
+            price.Bool(5, true);
+        }
+        else
+        {
+            var offer = PublicOffers(catalog).FirstOrDefault(item => StoredJson.Text(item["storeOfferID"]) == id);
+            if (offer is null) return Empty(responseType);
+            attributes.String(1, StoredJson.Text(offer["name"]));
+            if (offer["tags"] is JsonArray tags)
+                foreach (var tag in tags) attributes.String(2, StoredJson.Text(tag));
+            attributes.Bool(7, true);
+            price.Bool(3, true);
+            price.Message(6, PlexVaultGateway.CurrencyInCents(StoredJson.Integer(offer["plexPriceInCents"])));
+        }
+        attributes.Bool(5, true);
+        attributes.Bool(9, true);
+        attributes.Message(12, price.ToArray());
+        attributes.Message(13, price.ToArray());
+        var response = new ProtoWriter();
+        response.Message(1, attributes.ToArray());
+        return Task.FromResult(new GatewayAnswer(200, "", responseType, response.ToArray()));
+    };
 
     // newEdenStoreGatewayService.js:315-368 and store/client/payment/token/quick_pay_token.py:19,72.
     private static GatewayHandler QuickPayTokens(NewEdenStoreCatalog catalog) => (_, _) =>

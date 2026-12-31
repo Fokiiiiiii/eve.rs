@@ -205,6 +205,30 @@ internal sealed partial class CharacterServicesComposition
         await mailStore.ReadGroupEntityAsync("killmails", "records",
             killId.ToString(System.Globalization.CultureInfo.InvariantCulture), cancellationToken);
 
+    private PersistenceNewEdenStoreRuntime.SeasonStore seasonStore = default!;
+    private SeasonManagerService seasons = default!;
+
+    private async Task RecordSeasonMiningAsync(EventContext context, CancellationToken token)
+    {
+        var at = Py.FileTimeFromUnixMs(context.Event.OccurredMs);
+        if (seasons.MissionRunAt(at) is not { IsWarpath: false } run ||
+            context.Event.Payload<OreMinedEvent>() is not { YieldKind: "ore" } ore ||
+            solarSystems.Get(ore.SolarSystemId) is not { FactionId: 500004 } system) return;
+        await dogma.EnsureTypesAsync([ore.OreTypeId], token);
+        if (dogma.AttributeId("volume") is not { } attribute ||
+            dogma.Type(ore.OreTypeId)?.Attributes.GetValueOrDefault(attribute) is not { } volume ||
+            !double.IsFinite(volume) || volume <= 0) return;
+        var state = await seasonStore.MineInAsync(context.Connection, context.Transaction, run, ore, at,
+            system.FactionId, (decimal)volume, token);
+        if (state is null) return;
+        context.AfterCommit(_ =>
+        {
+            if (characterSessions.Of(ore.CharacterId) is { } session)
+                seasons.PublishMining(session, ore.CharacterId, state);
+            return Task.CompletedTask;
+        });
+    }
+
     private async Task AgentMissions()
     {
         await LoadClientMissionMessagesAsync();
@@ -1028,7 +1052,24 @@ internal sealed partial class CharacterServicesComposition
             settleWalletRewards: (connection, transaction, rewards, token) => SettleMissionWalletRewardsAsync(
                 connection, transaction, characterId, rewards, this.now(), balances, token),
             afterWalletCommit: () => AnnounceMissionBalances(balances), itemRewards: itemRewards,
-            afterItemCommit: NotifyMissionItem, missionEvents: foundations.Events, deliveredMission: deliveredMission);
+            afterItemCommit: NotifyMissionItem, missionEvents: foundations.Events, deliveredMission: deliveredMission,
+            seasonCompletion: StageSeasonAsync);
+
+        async Task<Action?> StageSeasonAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken token)
+        {
+            // MissionDungeonRuntime distinguishes ordinary turn-ins from GM, conversation and courier completions.
+            if (!reference.StartsWith("turnin:", StringComparison.Ordinal) || seasons.MissionRunAt(now.ToFileTime()) is not { } run ||
+                !agentMissionAgentById.TryGetValue(agentId, out var agent) ||
+                agent.AgentTypeId != AgentMissionKindRules.TypeBasicAgent || agent.ImportantMission ||
+                agent.MissionKind != "encounter" || agentMissionStatic.PlausibleMissionIds(agentId).Count != 0)
+                return null;
+            var faction = npcFactions.GetValueOrDefault(agent.CorporationId);
+            if (run.IsWarpath ? faction is < 500001 or > 500004 : faction != 500004) return null;
+            var state = await seasonStore.CompleteInAsync(connection, transaction, characterId, agentId, run,
+                now.ToFileTime(), token);
+            var session = characterSessions.Of(characterId);
+            return state is null || session is null ? null : () => seasons.PublishCompletion(session, characterId, state);
+        }
     }
 
     private void NotifyMissionItem(ItemChanged change)
@@ -1120,7 +1161,8 @@ internal sealed partial class CharacterServicesComposition
         IReadOnlyList<MissionWalletReward>? walletRewards = null,
         Func<NpgsqlConnection, NpgsqlTransaction, IReadOnlyList<MissionWalletReward>, CancellationToken, Task>? settleWalletRewards = null,
         Action? afterWalletCommit = null, IReadOnlyList<MissionItemReward>? itemRewards = null, Action<ItemChanged>? afterItemCommit = null,
-        EventBus? missionEvents = null, AgentMissionRecord? deliveredMission = null)
+        EventBus? missionEvents = null, AgentMissionRecord? deliveredMission = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<Action?>>? seasonCompletion = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -1220,7 +1262,9 @@ internal sealed partial class CharacterServicesComposition
                 eventType, now, cancellationToken) is { } modification)
                 standingModifications.Add(modification);
         }
+        var announceSeason = seasonCompletion is null ? null : await seasonCompletion(connection, transaction, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        announceSeason?.Invoke();
         afterWalletCommit?.Invoke();
         foreach (var loyaltyChange in loyaltyChanges) loyalty!.AnnounceCommitted(loyaltyChange);
         if (standingModifications.Count > 0 && afterStandingCommit is not null)

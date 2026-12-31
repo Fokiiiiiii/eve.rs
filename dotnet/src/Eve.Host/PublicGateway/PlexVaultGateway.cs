@@ -108,9 +108,10 @@ internal static class PlexVaultGateway
         return new GatewayAnswer(status, status == 404 ? "PLEX_TRANSACTION_NOT_FOUND" : "", responseType, payload);
     };
 
-    internal static byte[] Currency(long plex)
+    internal static byte[] Currency(long plex) => CurrencyInCents(checked(plex * 100));
+
+    internal static byte[] CurrencyInCents(long cents)
     {
-        var cents = checked(plex * 100);
         var payload = new ProtoWriter();
         payload.Uint(1, unchecked((ulong)((cents << 1) ^ (cents >> 63))));
         return payload.ToArray();

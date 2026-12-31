@@ -295,14 +295,10 @@ public sealed class StructureDeliveryBackend(
             : type.Name == "Liquid Ozone";
     }
 
-    private async Task<Dictionary<long, Item>> LockItemsAsync(
+    private async Task<IReadOnlyDictionary<long, Item>> LockItemsAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long[] ids, CancellationToken token)
     {
-        var locked = new Dictionary<long, Item>();
-        // A stable lock order also covers overlapping requests sent in different client orders.
-        foreach (var id in ids.OrderBy(id => id))
-            if (await items.LockAndGetAsync(connection, transaction, id, token) is { } item)
-                locked.Add(id, item);
+        var locked = await items.LockManyAsync(connection, transaction, ids, token);
         await dogma.EnsureTypesAsync(locked.Values.Select(item => item.TypeId), token);
         return locked;
     }

@@ -66,10 +66,11 @@ internal sealed partial class CharacterServicesComposition
                     alliances.Add(id);
             }
             foreach (var alliance in alliances)
-                foreach (var member in await corporations.AllianceMembersAsync(alliance, token))
-                    if (!corporationsById.ContainsKey(member.CorporationId) &&
-                        await corporations.GetAsync(member.CorporationId, token) is { Deleted: false, IsNpc: false } memberCorporation)
-                        corporationsById[memberCorporation.Id] = memberCorporation;
+                foreach (var member in await corporations.GetManyAsync(
+                             (await corporations.AllianceMembersAsync(alliance, token)).Select(member => member.CorporationId)
+                                 .Where(id => !corporationsById.ContainsKey(id)), token))
+                    if (member is { Deleted: false, IsNpc: false })
+                        corporationsById[member.Id] = member;
         }
         var relevantAlliances = new HashSet<long>(requested.Where(alliances.Contains));
         foreach (var id in requested)

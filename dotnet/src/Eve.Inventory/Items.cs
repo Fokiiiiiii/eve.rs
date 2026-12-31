@@ -918,6 +918,14 @@ public sealed partial class PgItemStore
         return found;
     }
 
+    /// <summary><see cref="LockAndGetAsync"/> for many items in one query, locked in the order of their ids; an id that has no row is left out.</summary>
+    public async Task<IReadOnlyDictionary<long, Item>> LockManyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        IEnumerable<long> ids, CancellationToken cancellationToken = default)
+    {
+        await ApplySecureAccessAsync(connection, transaction, cancellationToken);
+        return (await GetManyAsync(connection, transaction, [.. ids], forUpdate: true, cancellationToken)).ToDictionary(item => item.Id);
+    }
+
     /// <summary>Finds and locks only items carrying this exact run/room/recipient scope.</summary>
     public async Task<IReadOnlyList<Item>> FindRunSpaceItemsAsync(
         NpgsqlConnection connection,
@@ -941,14 +949,8 @@ public sealed partial class PgItemStore
             }
         }
 
-        var results = new List<Item>(candidates.Count);
-        foreach (var id in candidates)
-        {
-            var item = await LockAndGetAsync(connection, transaction, id, cancellationToken);
-            if (item?.RunSpaceProvenance?.Scope == scope)
-                results.Add(item);
-        }
-        return results.AsReadOnly();
+        return [.. (await LockManyAsync(connection, transaction, candidates, cancellationToken)).Values
+            .Where(item => item.RunSpaceProvenance?.Scope == scope).OrderBy(item => item.Id)];
     }
 
     /// <summary>Keep the caller's root order and each root's inventory order.</summary>

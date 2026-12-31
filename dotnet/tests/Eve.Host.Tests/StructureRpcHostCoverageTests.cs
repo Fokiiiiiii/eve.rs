@@ -463,7 +463,7 @@ public partial class HostServerTests
             var error = UserError(response);
             Assert.Equal("CrpAccessDenied", error.Code);
             var reason = error.Parameters.Entries.Single(entry => TextValue(entry.Key) == "reason").Value;
-            var parts = Assert.IsType<PyList>(reason).Items;
+            var parts = Assert.IsType<PyTuple>(reason).Items;
             Assert.Equal(101, Number(parts[0]));
             Assert.Equal("UI/Corporations/AccessRestrictions/InsufficientRoles", TextValue(parts[1]));
         }

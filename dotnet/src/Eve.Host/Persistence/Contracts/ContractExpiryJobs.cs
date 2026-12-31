@@ -403,9 +403,10 @@ public sealed class ContractExpiryJobs(
                 while (await reader.ReadAsync(cancellationToken)) courierItems.Add(reader.GetInt64(0));
             }
             await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
+            var locked = await items.LockManyAsync(connection, transaction, courierItems, cancellationToken);
             foreach (var itemId in courierItems)
             {
-                var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
+                var item = locked.GetValueOrDefault(itemId);
                 if (item is null || item.OwnerId != EscrowOwnerId || item.LocationId != escrowLocation)
                     throw new InvalidOperationException($"Accepted courier {contractId} has invalid escrow contents.");
                 await items.MoveToOwnerAsync(connection, transaction, itemId, contract.AcceptorId, wrap.LocationId,

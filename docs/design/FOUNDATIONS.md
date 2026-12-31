@@ -1,6 +1,6 @@
 # The shared foundations: use these, do not build your own
 
-Six pieces of the server are shared by every feature. **A new feature (a mission, an anomaly, crimewatch, a structure, industry, fleet
+Seven pieces of the server are shared by every feature. **A new feature (a mission, an anomaly, crimewatch, a structure, industry, fleet
 boosts, …) must use them. It must not start its own timer, keep its own event list, keep its own table of running content, or add a
 branch to a big switch.** That is what keeps the code small enough to change.
 
@@ -13,6 +13,7 @@ branch to a big switch.** That is what keeps the code small enough to change.
 | run something with **objectives** and a **deadline** (mission, anomaly, incursion, tutorial) | the **Content Runtime** | `Eve.Content` |
 | make a module/item **do something each cycle** (an effect with code) | the **Effect Registry** | `Eve.Dogma` + `Eve.Services.Space/Effects` |
 | answer a client call with a **list of records** from the SDE or PostgreSQL | the **Rowset Read Side** | `Eve.ReadSide` |
+| read **one value**: a client argument, a stored JSON field, an item as a client row, a refusal in words | the **value readers**, [below](#7-value-readers) | `Eve.Services`, `Eve.Data`, `Eve.Services.Ships` |
 
 They sit on each other: events and relations use the scheduler; content uses both. All of them live in PostgreSQL (one schema each,
 see [Where they live](#where-they-live)), so a restart loses nothing.
@@ -247,6 +248,22 @@ return rows.ToRowset();          // or ToPackedRows(), ToIndexedRowset(), ToKeyV
   Never cache what players change.
 * Every column is cast to its type, so the reader does not guess; the value of a request is always a `$n` parameter, never text in the SQL.
 * `ColumnType` carries the client's DBTYPE (`Int` 3, `Long` 20, `Real` 5, `Text` 130, `Bool` 11, `FileTime` 64). A null becomes `None`.
+
+---
+
+## 7. Value readers
+
+One rule each, no private copies:
+
+| I have… | Use |
+|---|---|
+| an argument of a client call | `WireRead` (`Integer`, `Whole`, `Number`, `Positive`, `Items`, `Members`, `PositiveIds`, `Text`, `TryBoolean`) |
+| a field of a game store document | `StoredJson` (`Integer`, `Number`, `Text`) |
+| an `Item` the client's inventory shows | `ItemRows.Of` (it knows the quantity of a single item, a blueprint copy and a plastic wrap) |
+| a refusal the client has no dialog for | `MachoErrors.Notice(text)` |
+| a refusal for missing corporation roles | `MachoErrors.CorporationAccessDenied(label)`; the client formats the reason only as a tuple |
+| the corporation of a session | `ClientSession.CorporationId`; `CorporationStore.CurrentIdAsync(call)` also checks the membership |
+| the ids of many items to lock | `PgItemStore.LockManyAsync`, one query; do not call `LockAndGetAsync` in a loop that only reads |
 
 ---
 

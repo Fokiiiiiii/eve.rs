@@ -168,9 +168,10 @@ public sealed partial class PersistenceContractWriteModel(
                 && request.Items.Any(item => item.ItemId == activeShipId))
                 throw new ContractUserErrorException("ConCannotTradeCurrentShip");
         }
+        var locked = await items.LockManyAsync(connection, transaction, request.Items.Select(item => item.ItemId), cancellationToken);
         foreach (var offered in request.Items.OrderBy(item => item.ItemId))
         {
-            var item = await items.LockAndGetAsync(connection, transaction, offered.ItemId, cancellationToken);
+            var item = locked.GetValueOrDefault(offered.ItemId);
             if (item is null || item.OwnerId != ownerId || item.Flag != division)
                 throw new ContractUserErrorException("ConNotInStation");
 
@@ -432,9 +433,10 @@ public sealed partial class PersistenceContractWriteModel(
                 offeredItems.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetInt64(2)));
         }
         var escrowLocationId = checked(EscrowLocationBase + contractId);
+        var locked = await items.LockManyAsync(connection, transaction, offeredItems.Select(row => row.Item1), cancellationToken);
         foreach (var (itemId, typeId, quantity) in offeredItems)
         {
-            var offered = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
+            var offered = locked.GetValueOrDefault(itemId);
             if (offered is null || offered.OwnerId != EscrowOwnerId || offered.LocationId != escrowLocationId ||
                 offered.TypeId != typeId || (offered.Singleton ? 1 : offered.Quantity) != quantity)
                 throw new ContractUserErrorException("ConContractNotAvailable");
@@ -927,9 +929,10 @@ public sealed partial class PersistenceContractWriteModel(
             while (await reader.ReadAsync(cancellationToken)) offered.Add(reader.GetInt64(0));
         }
         await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
+        var locked = await items.LockManyAsync(connection, transaction, offered, cancellationToken);
         foreach (var itemId in offered)
         {
-            var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
+            var item = locked.GetValueOrDefault(itemId);
             if (item is null || item.OwnerId != EscrowOwnerId || item.LocationId != checked(EscrowLocationBase + contractId))
                 throw new InvalidOperationException("Contract escrow item is missing.");
             await items.MoveToOwnerAsync(connection, transaction, itemId, issuerOwner, startStationId, issuerItemFlag, cancellationToken);

@@ -373,14 +373,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
                 ids.Add(reader.GetInt64(0));
         }
 
-        var items = new System.Collections.Generic.List<Eve.Inventory.Item>(ids.Count);
-        foreach (var id in ids)
-        {
-            var item = await _items.LockAndGetAsync(connection, transaction, id, cancellationToken);
-            if (item is not null)
-                items.Add(item);
-        }
-        return items;
+        var locked = await _items.LockManyAsync(connection, transaction, ids, cancellationToken);
+        return [.. ids.Where(locked.ContainsKey).Select(id => locked[id])];
     }
 
     private async System.Threading.Tasks.Task<decimal> FeeAsync(

@@ -43,10 +43,10 @@ public sealed class StructureUnanchorDropAuthority(
         var contents = await items.InContainerAsync(connection, transaction, structureId, cancellationToken);
         var attached = new List<Item>();
         var rigs = new List<Item>();
-        foreach (var candidate in contents.Where(item => IsAttachedFlag(item.Flag) || IsRigFlag(item.Flag)).OrderBy(item => item.Id))
+        var fitted = contents.Where(item => IsAttachedFlag(item.Flag) || IsRigFlag(item.Flag)).Select(item => item.Id);
+        foreach (var item in (await items.LockManyAsync(connection, transaction, fitted, cancellationToken)).Values.OrderBy(item => item.Id))
         {
-            var item = await items.LockAndGetAsync(connection, transaction, candidate.Id, cancellationToken);
-            if (item is null || item.LocationId != structureId)
+            if (item.LocationId != structureId)
             {
                 continue;
             }

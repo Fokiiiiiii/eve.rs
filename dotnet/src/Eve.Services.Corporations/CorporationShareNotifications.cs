@@ -27,14 +27,14 @@ public static class CorporationShareNotifications
             if (corporation is { IsNpc: false, Deleted: false })
             {
                 const long readers = CorporationRoles.Director | CorporationRoles.Accountant | CorporationRoles.JuniorAccountant;
+                var titles = await store.TitlesAsync(corporation.Id, token);
                 foreach (var session in sessions.OfCorporation(corporation.Id))
                 {
                     if (session.CharacterId is not { } actor ||
                         await characters.GetAsync(actor, token) is not { } character || character.CorporationId != corporation.Id ||
                         await store.MemberAsync(actor, token) is not { } member || member.CorporationId != corporation.Id) continue;
                     if (corporation.CeoId == actor && !corporation.CeoRolesSuspended ||
-                        (CorporationRoles.Session(corporation, member, character.StationId,
-                            await store.TitlesAsync(corporation.Id, token)).AtAll & readers) != 0)
+                        (CorporationRoles.Session(corporation, member, character.StationId, titles).AtAll & readers) != 0)
                         targets.Add(session);
                 }
             }

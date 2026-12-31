@@ -164,16 +164,9 @@ public sealed class StructureDestructionLootAuthority(
     private async Task<List<Item>> LockedAtStructureAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
         Func<int, bool> match, CancellationToken cancellationToken)
     {
-        var found = new List<Item>();
-        foreach (var candidate in (await items.InContainerAsync(connection, transaction, structureId, cancellationToken)).OrderBy(item => item.Id))
-        {
-            var item = await items.LockAndGetAsync(connection, transaction, candidate.Id, cancellationToken);
-            if (item is not null && item.LocationId == structureId && match(item.Flag))
-            {
-                found.Add(item);
-            }
-        }
-        return found;
+        var there = await items.InContainerAsync(connection, transaction, structureId, cancellationToken);
+        var locked = await items.LockManyAsync(connection, transaction, there.Select(item => item.Id), cancellationToken);
+        return [.. locked.Values.Where(item => item.LocationId == structureId && match(item.Flag)).OrderBy(item => item.Id)];
     }
 
     private static bool IsRigFlag(int flag) => flag is >= 92 and <= 99;

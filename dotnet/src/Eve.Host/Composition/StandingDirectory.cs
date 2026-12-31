@@ -32,10 +32,9 @@ internal sealed class HostStandingDirectory(DogmaStatic statics, Eve.Corporation
 
         var owners = new List<StandingOwner>();
         var factions = new SortedSet<long>();
-        foreach (var corporationId in agents.Values.Select(agent => agent.CorporationId).Where(id => id > 0).Distinct().Order())
+        foreach (var corporation in await corporations.GetManyAsync(agents.Values.Select(agent => agent.CorporationId).Where(id => id > 0), cancellationToken))
         {
-            if (await corporations.GetAsync(corporationId, cancellationToken) is not { } corporation) continue;
-            owners.Add(new StandingOwner(corporationId, corporation.Name, IsCorporation: true));
+            owners.Add(new StandingOwner(corporation.Id, corporation.Name, IsCorporation: true));
             if (corporation.Settings.TryGetProperty("factionID", out var faction) && faction.ValueKind == System.Text.Json.JsonValueKind.Number)
                 factions.Add(faction.GetInt64());
         }

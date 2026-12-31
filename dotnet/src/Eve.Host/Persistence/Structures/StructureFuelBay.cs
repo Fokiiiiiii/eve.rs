@@ -39,9 +39,11 @@ public sealed class InventoryStructureFuelBay(PgItemStore items, DogmaStatic dog
         double dailyFuel = 0)
     {
         var lockedStacks = new List<Item>();
-        foreach (var stack in await FuelBlocksAsync(connection, transaction, structureId, cancellationToken))
+        var stacks = await FuelBlocksAsync(connection, transaction, structureId, cancellationToken);
+        var rows = await items.LockManyAsync(connection, transaction, stacks.Select(stack => stack.Id), cancellationToken);
+        foreach (var stack in stacks)
         {
-            if (await items.LockAndGetAsync(connection, transaction, stack.Id, cancellationToken) is
+            if (rows.GetValueOrDefault(stack.Id) is
                 { Quantity: > 0, Flag: ItemFlags.StructureFuel } locked && locked.LocationId == structureId
                 && locked.TypeId == stack.TypeId)
                 lockedStacks.Add(locked);

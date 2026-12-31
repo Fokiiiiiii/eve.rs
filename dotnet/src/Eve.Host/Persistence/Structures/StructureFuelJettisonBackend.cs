@@ -58,9 +58,10 @@ public sealed class StructureFuelJettisonBackend(
             throw AccessDenied();
 
         var fuelItems = new List<Item>();
+        var locked = await items.LockManyAsync(connection, transaction, ids, call.Cancellation);
         foreach (var id in ids)
         {
-            if (await items.LockAndGetAsync(connection, transaction, id, call.Cancellation) is not { } item ||
+            if (locked.GetValueOrDefault(id) is not { } item ||
                 item.OwnerId != structure.OwnerCorporationId || item.LocationId != structureId ||
                 item.Flag != FuelBayFlag || item.Quantity <= 0 ||
                 dogma.Type(item.TypeId) is not { } type ||

@@ -82,9 +82,10 @@ internal static class ContractContents
                 contents.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetInt64(4)));
         }
         await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
+        var locked = await items.LockManyAsync(connection, transaction, contents.Select(row => row.Item1), token);
         foreach (var (id, parent, flag, type, quantity) in contents)
         {
-            var child = await items.LockAndGetAsync(connection, transaction, id, token);
+            var child = locked.GetValueOrDefault(id);
             if (child is null || child.OwnerId != escrowOwner || child.LocationId != parent || child.Flag != flag ||
                 child.TypeId != type || (child.Singleton ? 1 : child.Quantity) != quantity)
                 throw new InvalidOperationException("Contract escrow contents changed.");

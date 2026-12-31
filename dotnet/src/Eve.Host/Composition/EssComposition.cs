@@ -42,7 +42,8 @@ internal sealed partial class CharacterServicesComposition
         message => Console.Error.WriteLine($"eve-host: ess: {message}"),
         holderOf: async (systemId, characterId, essId, cancellationToken) =>
             spaceSessions is { } space ? await space.EssHolderAsync(systemId, characterId, essId, cancellationToken) : null,
-        consumeKey: ConsumeEssKeyAsync,
+        consumeKey: (connection, transaction, characterId, shipId, keyTypeId, token) =>
+            ConsumeEssKeyAsync(items, connection, transaction, characterId, shipId, keyTypeId, token),
         quadrantOf: systemId => _essQuadrantBySystem.TryGetValue(systemId, out var quadrant) ? quadrant : null,
         sovereigntyOwnerOf: SovereigntyOwnerOfAsync,
         payReserveBonds: PayEssReserveBondsAsync,
@@ -142,10 +143,11 @@ internal sealed partial class CharacterServicesComposition
     /// Takes one key of the type out of the current ship's cargo, in the bank's transaction: the candidate stack is found, then locked and read again inside the
     /// transaction, so that a key taken by another request makes this one refuse.
     /// </summary>
-    private async ValueTask<bool> ConsumeEssKeyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, long keyTypeId, CancellationToken cancellationToken)
+    internal static async ValueTask<bool> ConsumeEssKeyAsync(PgItemStore items, NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long shipId, long keyTypeId, CancellationToken cancellationToken)
     {
-        var candidate = (await items.OwnedByAsync(characterId, cancellationToken))
-            .FirstOrDefault(item => item.TypeId == keyTypeId && item.LocationId == shipId && item.Flag == Eve.Ships.CharacterShips.CargoFlag && item.Quantity > 0);
+        var candidate = (await items.InLocationAsync(shipId, characterId, cancellationToken))
+            .FirstOrDefault(item => item.TypeId == keyTypeId && item.Flag == Eve.Ships.CharacterShips.CargoFlag && item.Quantity > 0);
         if (candidate is null || await items.LockAndGetAsync(connection, transaction, candidate.Id, cancellationToken) is not { } stack)
         {
             return false;

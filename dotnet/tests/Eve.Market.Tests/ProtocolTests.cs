@@ -19,13 +19,17 @@ public class ProtocolTests
         return Eve.Macho.JsSemantics.PlainText(address.Items[1])!;
     }
 
-    private static PyTuple NotificationArguments(PyValue packet)
+    private static PyBuffer NotificationBody(PyValue packet)
     {
         var fields=Assert.IsType<PyTuple>(Assert.IsType<PyObject>(packet).Args);
         var envelope=Assert.IsType<PyTuple>(fields.Items[4]);
         var chunk=Assert.IsType<PyTuple>(envelope.Items[0]);
-        var buffer=Assert.IsType<PyBuffer>(chunk.Items[1]);
-        var inner=Assert.IsType<PyTuple>(MarshalCodec.Decode(buffer.Value));
+        return Assert.IsType<PyBuffer>(chunk.Items[1]);
+    }
+
+    private static PyTuple NotificationArguments(PyValue packet)
+    {
+        var inner=Assert.IsType<PyTuple>(MarshalCodec.Decode(NotificationBody(packet).Value));
         var payload=Assert.IsType<PyTuple>(inner.Items[1]);
         return Assert.IsType<PyTuple>(payload.Items[1]);
     }
@@ -58,6 +62,44 @@ public class ProtocolTests
         Assert.Equal(new PyInt(0),notification.Items[2]);
     }
 
+    [Fact]
+    public async Task Market_order_changes_share_the_body_and_keep_each_recipients_sequence()
+    {
+        await using var source = NpgsqlDataSource.Create("Host=localhost;Database=unused;Username=unused");
+        var firstSink = new RecordingPacketSink();
+        var secondSink = new RecordingPacketSink();
+        var first = new ClientSession(firstSink) { CharacterId = 101, SessionId = 1 };
+        var second = new ClientSession(secondSink) { CharacterId = 102, SessionId = 2 };
+        var sessions = new CharacterSessions();
+        sessions.Enter(101, first);
+        sessions.Enter(102, second);
+        first.SendNotification("OnOwnOrdersChanged", "charid", Py.List(), new PyStr("Filled"), new PyInt(0));
+        firstSink.Packets.Clear();
+
+        var notifier = new MarketNotifier(new Eve.Wallet.WalletTransactions(source), sessions,
+            new Eve.Inventory.PgItemStore(source), new Eve.Inventory.ItemTypeCatalog(new Eve.Sde.SdeReader(source)));
+        var order = new MarketOrder(4_000_000_001, 34, false, 10m, 5, 5, 1, MarketRules.RangeStation,
+            new MarketLocation(10, 1, 100, 1000), 0, 90);
+        await notifier.PublishAsync(new MarketReceipt("fixture", order.Id, 0, 0m, [], [])
+        {
+            ChangedOrders = [new MarketOrderChange(new MarketOwnedOrder(order, 101, 200, 1000, 0m, 0, 0), "Modified", [101, 102, 101])],
+        });
+
+        var firstPacket = Assert.Single(OwnOrderNotifications(firstSink));
+        var secondPacket = Assert.Single(OwnOrderNotifications(secondSink));
+        var args = NotificationArguments(firstPacket);
+        Assert.Equal("Modified", Eve.Macho.JsSemantics.PlainText(args.Items[1]));
+        Assert.Equal(new PyInt(1), args.Items[2]);
+        var row = Assert.Single(Assert.IsType<PyList>(args.Items[0]).Items);
+        Assert.Equal(new PyLong(order.Id), Field(Fields(row), "orderID"));
+        Assert.Equal(new PyInt(1), Sequence(firstPacket));
+        Assert.Equal(new PyInt(0), Sequence(secondPacket));
+        Assert.Same(NotificationBody(firstPacket), NotificationBody(secondPacket));
+
+        static PyValue Sequence(PyValue packet) =>
+            Field(Assert.IsType<PyDict>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(packet).Args).Items[5]), "sn");
+    }
+
     [PgFact]
     public async Task Native_market_rpc_reads_descriptor_rows_buys_sells_and_cancels_without_node()
     {
@@ -77,7 +119,11 @@ public class ProtocolTests
         Assert.Contains(Assert.IsType<PyList>(Field(groups,"lines")).Items,row =>
             Assert.IsType<PyTuple>(row).Items[1]==new PyInt(4));
         await r.Book.SeedNpcAsync([new("ask",34,false,10,100,32767,MarketLocation.From(r.Station),r.Now)]);
-        var cached=Assert.IsType<PyObject>(MarshalCodec.Decode(MarshalCodec.Encode(await proxy.GetOrders(Call(session,"GetOrders",1,new PyInt(34))))));
+        var response=Assert.IsType<PyObject>(await proxy.GetOrders(Call(session,"GetOrders",1,new PyInt(34))));
+        var payload=Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(response.Args).Items[1]);
+        Assert.False(payload.Raw.IsEmpty);
+        Assert.Null(payload.Decoded);
+        var cached=Assert.IsType<PyObject>(MarshalCodec.Decode(MarshalCodec.Encode(response)));
         Assert.Equal(ObjectCaching.ResultClass,Eve.Macho.JsSemantics.PlainText(cached.Name));
         var stream=Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(cached.Args).Items[1]);
         var result=stream.Decoded ?? MarshalCodec.Decode(stream.Raw);
@@ -112,6 +158,21 @@ public class ProtocolTests
         Assert.Equal(3,OwnOrderNotifications(sink).Count);
         Assert.All(OwnOrderNotifications(sink),packet => Assert.Equal("OnOwnOrdersChanged",NotificationName(packet)));
         Assert.Equal(5,Assert.Single(await r.Items.InLocationAsync(r.Station.Id,actor)).Quantity);
+    }
+
+    [Fact]
+    public void Reusing_the_encoded_market_book_preserves_the_entire_response()
+    {
+        const long now = 123;
+        var place = new MarketLocation(10, 1, 100, 1000);
+        var ask = new MarketOrder(1, 34, false, 10m, 5, 5, 1, MarketRules.RangeStation, place, 0, 90);
+        var bid = ask with { Id = 2, Bid = true, Price = 9m };
+        var book = MarketWire.Orders(new MarketBook([ask], [bid]), new MarketTopology([]), place, now);
+
+        var encodedDuringSend = ObjectCaching.MethodResult(book, now, "always", "regionid");
+        var encodedBeforeSend = ObjectCaching.MethodResult(book, now, "always", "regionid", reuseEncodedPayload: true);
+
+        Assert.Equal(MarshalCodec.Encode(encodedDuringSend), MarshalCodec.Encode(encodedBeforeSend));
     }
 
     [Fact]

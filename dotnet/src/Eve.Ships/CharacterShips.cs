@@ -72,6 +72,21 @@ public sealed partial class CharacterShips(
     public Task<ShipSnapshot?> LoadAsync(long characterId, CancellationToken cancellationToken = default) =>
         LoadSelectedShipAsync(characterId, null, cancellationToken);
 
+    /// <summary>Reads the character's bound inventory and optionally its effective skill rows.</summary>
+    public async Task<(Character Character, long ShipId, IReadOnlyList<CharacterSkill> Skills)?> ReadPilotInventoryAsync(
+        long characterId, bool includeSkills, CancellationToken cancellationToken)
+    {
+        await SettleTrainingAsync(characterId, cancellationToken);
+        var grants = includeSkills ? await GrantsOfAsync(characterId, cancellationToken) : null;
+        if (await ShipSnapshot.ReadPilotAsync(characters, items, characterId, cancellationToken) is not { } pilot)
+            return null;
+
+        var effective = includeSkills
+            ? await ShipSnapshot.ReadEffectiveSkillsAsync(skills, pilot.Character, grants, CloneSkillLimits, cancellationToken)
+            : [];
+        return (pilot.Character, pilot.Ship.Id, effective);
+    }
+
     /// <summary>Loads the current ship after a skill change whose training settlement is already in progress or complete.</summary>
     public Task<ShipSnapshot?> LoadAfterTrainingSettledAsync(long characterId, CancellationToken cancellationToken = default) =>
         LoadSelectedShipAsync(characterId, null, cancellationToken, settleTraining: false);

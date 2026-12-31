@@ -356,9 +356,10 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         var ct = linked.Token;
         _writer = Task.Run(() => WriteLoopAsync(ct), CancellationToken.None);
+        var header = new byte[sizeof(uint)];
         try
         {
-            if (await ReadFrameAsync(ct) is not { } first || HostCodec.Decode(first) is not Hello hello)
+            if (await ReadFrameAsync(header, ct) is not { } first || HostCodec.Decode(first) is not Hello hello)
             {
                 throw new HostLinkException(HostLinkError.UnknownKind, "the front did not start with Hello");
             }
@@ -374,7 +375,7 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
                 _handshaken = true;
             }
 
-            while (await ReadFrameAsync(ct) is { } frame)
+            while (await ReadFrameAsync(header, ct) is { } frame)
             {
                 Handle(HostCodec.Decode(frame), ct);
             }
@@ -745,9 +746,8 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
     // ── framing ─────────────────────────────────────────────────────────────
 
     /// <summary>The next frame's payload, or null when the front closed cleanly between frames.</summary>
-    private async Task<byte[]?> ReadFrameAsync(CancellationToken ct)
+    private async Task<byte[]?> ReadFrameAsync(byte[] header, CancellationToken ct)
     {
-        var header = new byte[4];
         var read = 0;
         while (read < header.Length)
         {

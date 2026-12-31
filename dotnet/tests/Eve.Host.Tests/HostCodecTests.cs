@@ -159,6 +159,62 @@ public class HostCodecTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task The_front_reuses_its_header_buffer_across_split_reads_and_preserves_the_handshake()
+    {
+        const int packetCount = 4096;
+        var hello = HostCodec.Encode(new Hello(HostCodec.ProtocolVersion, 1));
+        var packet = HostCodec.Encode(new Packet(1, new byte[] { 1, 2, 3 }));
+        var input = new byte[hello.Length + packet.Length * packetCount];
+        hello.CopyTo(input, 0);
+        for (var index = 0; index < packetCount; index++)
+            packet.CopyTo(input, hello.Length + packet.Length * index);
+
+        using var stream = new SplitFrontStream(input, hello.Length, packet.Length);
+        byte[] config = [1, 2];
+        await using var front = new FrontConnection(stream, new HostOptions(),
+            new Eve.Services.PacketDispatcher(new Eve.Services.ServiceRegistry(), () => 0),
+            new Eve.Identity.InMemoryAccountDirectory(new Eve.Identity.AccountOptions()),
+            () => config, new LoginAttemptLimiter());
+
+        await front.RunAsync(CancellationToken.None);
+
+        byte[] expected = [.. HostCodec.Encode(new HelloAck(HostCodec.ProtocolVersion)), .. HostCodec.Encode(new ClusterConfig(config))];
+        Assert.Equal(expected, stream.Output.ToArray());
+        Assert.Equal(packetCount + 2, stream.HeaderReads); // Hello, the packets and the clean EOF.
+        output.WriteLine($"Header buffers for {stream.HeaderReads:N0} reads: {stream.HeaderBuffers.Count:N0}.");
+        Assert.Single(stream.HeaderBuffers);
+    }
+
+    private sealed class SplitFrontStream(byte[] input, int helloSize, int packetSize) : MemoryStream(input, writable: false)
+    {
+        public MemoryStream Output { get; } = new();
+        public int HeaderReads { get; private set; }
+        public HashSet<byte[]> HeaderBuffers { get; } = new(ReferenceEqualityComparer.Instance);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position == 0 || Position >= helloSize && (Position - helloSize) % packetSize == 0)
+            {
+                Assert.Equal(sizeof(uint), buffer.Length);
+                HeaderReads++;
+                Assert.True(System.Runtime.InteropServices.MemoryMarshal.TryGetArray<byte>(buffer, out var segment));
+                HeaderBuffers.Add(segment.Array!);
+                return base.ReadAsync(buffer[..2], cancellationToken);
+            }
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            Output.WriteAsync(buffer, cancellationToken);
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) Output.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    [Fact]
     public void Text_longer_than_a_length_field_is_refused_when_encoding()
     {
         Assert.Throws<ArgumentException>(() => HostCodec.Encode(new Disconnect(1, new string('x', 70_000))));

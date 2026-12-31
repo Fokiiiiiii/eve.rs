@@ -40,7 +40,9 @@ public sealed class StructureControlInfoTests
         var self = Assert.IsType<PyPackedRow>(await Call(service, session, "GetSelfInvItem", oid));
         Assert.Equal((structureId, (long)astrahus, Rig.Corporation, (long)system),
             (Id(self.Values[0]), Id(self.Values[1]), Id(self.Values[2]), Id(self.Values[3])));
+        var beforeList = callbackCalls;
         var list = Assert.IsType<PyList>(await Call(service, session, "List", oid, PyNone.Instance));
+        Assert.Equal(beforeList + 1, callbackCalls);
         Assert.Equal(new[] { moduleId, cargoId }, list.Items.Select(item => Id(Assert.IsType<PyPackedRow>(item).Values[0])));
         Assert.DoesNotContain(list.Items, item => Id(((PyPackedRow)item).Values[0]) == foreignId);
         var capacity = await Call(service, session, "GetCapacity", oid, new PyInt(CharacterShips.CargoFlag));

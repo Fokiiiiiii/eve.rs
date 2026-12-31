@@ -67,6 +67,40 @@ internal static class WarpArrivalAssertions
     }
 }
 
+public sealed class SimulationServiceNotificationTests(Xunit.Abstractions.ITestOutputHelper output)
+{
+    [Fact]
+    public void A_lock_failure_forwards_the_target_without_decoding_its_arguments_twice()
+    {
+        const int notices = 4096;
+        const long target = 4_000_000_001;
+        const string service = "target";
+        const string method = "FailLockTarget";
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
+        var sink = new Sink();
+        var session = new ClientSession { SessionId = 1, Sink = sink };
+        space.EnterPilotForTest(session, 10, 100, 587, 30_000_001);
+        PyValue[] args = [new PyLong(target)];
+        var encoded = MarshalCodec.Encode(new PyTuple(args));
+        byte[] buffer = [255, .. encoded, 255];
+        var notification = new SimServiceNotify(1, service, method, buffer.AsMemory(1, encoded.Length));
+
+        sim.Say(notification);
+        var packet = Assert.Single(sink.Sent.ToArray());
+        var expected = ClientNotification.BuildService(0, session.NodeId, service, method, args, sequence: 0);
+        Assert.Equal(MarshalCodec.Encode(expected), MarshalCodec.Encode(packet));
+
+        session.Sink = null;
+        for (var i = 0; i < notices; i++) sim.Say(notification);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < notices; i++) sim.Say(notification);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        output.WriteLine($"Managed allocation for {notices:N0} lock failures: {allocated:N0} bytes ({allocated / notices:N0} per notice).");
+        Assert.True(allocated < notices * 3_400L, $"Allocated {allocated / notices:N0} bytes per lock failure.");
+    }
+}
+
 public class SpaceServiceTests
 {
     private static long Id(PyValue value) => Events.Number(value);

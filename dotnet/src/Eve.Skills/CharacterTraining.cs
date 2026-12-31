@@ -513,6 +513,10 @@ public sealed class CharacterTraining(
     public Task<IReadOnlyList<HistoryEntry>> HistoryAsync(long characterId, int maxResults, CancellationToken cancellationToken = default) =>
         store.HistoryAsync(characterId, maxResults, cancellationToken);
 
+    /// <summary>Counts completions at the latest completion time in the retained history.</summary>
+    public Task<int> LatestCompletionCountAsync(long characterId, CancellationToken cancellationToken = default) =>
+        store.LatestCompletionCountAsync(characterId, cancellationToken);
+
     /// <summary>
     /// Makes what the clock finished real: the levels are in the character's skills, the queue has moved on, and the history says so. Returns
     /// what changed, or null when nothing had. <see cref="Settled"/> is raised for a change.

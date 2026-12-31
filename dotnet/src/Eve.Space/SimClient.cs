@@ -216,15 +216,14 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
         FailPending();
     }
 
-    internal static async Task<SimMessage> ReadAsync(Stream stream, CancellationToken cancellationToken)
+    internal static async Task<SimMessage> ReadAsync(Stream stream, Memory<byte> header, CancellationToken cancellationToken)
     {
         const uint MoreFragments = 1u << 31;
-        var header = new byte[sizeof(uint)];
         MemoryStream? message = null;
         while (true)
         {
             await stream.ReadExactlyAsync(header, cancellationToken);
-            var length = BinaryPrimitives.ReadUInt32LittleEndian(header);
+            var length = BinaryPrimitives.ReadUInt32LittleEndian(header.Span);
             var more = (length & MoreFragments) != 0;
             var size = length & ~MoreFragments;
             if (size > SimCodec.MaxFrame)
@@ -249,6 +248,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
 
     private async Task ServeAsync(Stream stream, bool reconnecting, CancellationToken cancellationToken)
     {
+        var header = new byte[sizeof(uint)];
         SimHelloAck ack;
         using (var hello = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
@@ -256,7 +256,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             try
             {
                 await stream.WriteAsync(SimCodec.Encode(new SimHello(SimCodec.ProtocolVersion)), hello.Token);
-                var message = await ReadAsync(stream, hello.Token);
+                var message = await ReadAsync(stream, header, hello.Token);
                 if (message is not SimHelloAck { Version: SimCodec.ProtocolVersion } ready)
                     throw new SimLinkException(SimLinkError.BadValue, $"the simulation answered hello with {message.GetType().Name}");
                 ack = ready;
@@ -310,7 +310,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 Announce(ack);
             while (true)
             {
-                var message = await ReadAsync(stream, session.Token);
+                var message = await ReadAsync(stream, header, session.Token);
                 var name = message.GetType().Name;
                 _readState = new ReadState(name, Environment.TickCount64, Handling: true);
                 await DispatchAsync(message);
@@ -340,13 +340,13 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
     }
 
     /// <summary>Tells every listener. One that fails is logged: its mistake is not the link's, and the others still hear the message.</summary>
-    private void Announce(SimMessage message)
+    internal void Announce(SimMessage message)
     {
-        foreach (var listener in Received?.GetInvocationList() ?? [])
+        foreach (var listener in Delegate.EnumerateInvocationList(Received))
         {
             try
             {
-                ((Action<SimMessage>)listener)(message);
+                listener(message);
             }
             catch (Exception error)
             {

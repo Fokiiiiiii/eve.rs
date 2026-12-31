@@ -138,6 +138,27 @@ public sealed class ShipSnapshot
     /// <summary>How far a fitted module is switched on.</summary>
     public ItemState StateOf(long moduleId) => World.Item(moduleId)?.State ?? ItemState.Offline;
 
+    internal static async Task<(Character Character, Item Ship)?> ReadPilotAsync(
+        PgCharacterStore characters, PgItemStore items, long characterId, CancellationToken cancellationToken,
+        long? shipIdOverride = null, long? shipOwnerIdOverride = null)
+    {
+        if (await characters.GetAsync(characterId, cancellationToken) is not { } character ||
+            (shipIdOverride ?? character.ShipId) is not { } shipId ||
+            await items.GetAsync(shipId, cancellationToken) is not { } ship || ship.OwnerId != (shipOwnerIdOverride ?? characterId))
+            return null;
+        return (character, ship);
+    }
+
+    internal static async Task<IReadOnlyList<CharacterSkill>> ReadEffectiveSkillsAsync(
+        PgSkillStore skills, Character character, IReadOnlyDictionary<int, int>? expertGrants,
+        Func<Character, IReadOnlyList<CharacterSkill>, IReadOnlyList<CharacterSkill>>? cloneSkillLimits,
+        CancellationToken cancellationToken)
+    {
+        var stored = await skills.ForCharacterAsync(character.Id, cancellationToken);
+        var trained = cloneSkillLimits?.Invoke(character, stored) ?? stored;
+        return expertGrants is { Count: > 0 } ? ExpertSystemRules.Effective(trained, expertGrants) : trained;
+    }
+
     /// <summary>
     /// A character's ship in its hangar with its fitting and skills, or null when the character has none. Every ship the character owns
     /// can be loaded, but only the active one (the character's <c>ShipId</c>) has the character's skills acting on it.
@@ -148,16 +169,11 @@ public sealed class ShipSnapshot
         IReadOnlyDictionary<int, int>? expertGrants = null,
         Func<Character, IReadOnlyList<CharacterSkill>, IReadOnlyList<CharacterSkill>>? cloneSkillLimits = null)
     {
-        if (await characters.GetAsync(characterId, cancellationToken) is not { } character)
-        {
+        if (await ReadPilotAsync(characters, items, characterId, cancellationToken, shipIdOverride, shipOwnerIdOverride) is not { } pilot)
             return null;
-        }
-        var selectedShipId = shipIdOverride ?? character.ShipId;
-        if (selectedShipId is not { } shipId
-            || await items.GetAsync(shipId, cancellationToken) is not { } ship || ship.OwnerId != (shipOwnerIdOverride ?? characterId))
-        {
-            return null;
-        }
+
+        var (character, ship) = pilot;
+        var shipId = ship.Id;
         IReadOnlyList<Item> contents;
         IReadOnlyList<Item>? pilotItems = null;
         if (ship.OwnerId == characterId && shipId != characterId)
@@ -174,11 +190,8 @@ public sealed class ShipSnapshot
         var (fitted, charges) = await SlotsOfAsync(statics, contents, cancellationToken);
         var (states, moduleConditions, weaponBanks, condition) =
             await modules.ReadShipFittingAsync(shipId, fitted.Select(module => module.Id), cancellationToken);
-        var stored = await skills.ForCharacterAsync(characterId, cancellationToken);
-        // the levels the character's expert systems grant show in its skills (the training itself runs from the trained levels)
-        var trained = cloneSkillLimits?.Invoke(character, stored) ?? stored;
-        if (expertGrants is { Count: > 0 })
-            trained = ExpertSystemRules.Effective(trained, expertGrants);
+        // The levels expert systems grant show in the inventory and dogma. Training uses the stored levels.
+        var trained = await ReadEffectiveSkillsAsync(skills, character, expertGrants, cloneSkillLimits, cancellationToken);
         var provenance = await items.Mutations.GetManyAsync([ship.Id, .. contents.Select(i => i.Id)], cancellationToken);
         // what the pilot plugs in and what it has active: the implants and boosters act on the pilot whatever ship it flies
         var augmentations = pilotItems ?? await items.InLocationAsync(characterId, characterId, cancellationToken);

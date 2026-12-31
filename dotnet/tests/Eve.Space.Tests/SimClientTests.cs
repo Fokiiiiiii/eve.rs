@@ -42,7 +42,7 @@ public class SimClientTests
         args[^1] = 0x5b;
         var logical = SimCodec.Encode(new SimNotify(7, Name, IdType, args)).AsMemory(sizeof(uint));
         var next = new SimNotify(7, "OnBallsAdded", IdType, new byte[] { 42 });
-        using var wire = new MemoryStream();
+        using var wire = new FrameHeaderStream();
         if (overBoundary > 0)
         {
             var prefix = new byte[sizeof(uint)];
@@ -60,13 +60,33 @@ public class SimClientTests
         wire.Write(SimCodec.Encode(next));
         wire.Position = 0;
 
-        var snapshot = Assert.IsType<SimNotify>(await SimClient.ReadAsync(wire, CancellationToken.None));
+        var header = new byte[sizeof(uint)];
+        var snapshot = Assert.IsType<SimNotify>(await SimClient.ReadAsync(wire, header, CancellationToken.None));
         Assert.Equal((7UL, Name, IdType), (snapshot.SessionId, snapshot.Name, snapshot.IdType));
         Assert.True(args.AsSpan().SequenceEqual(snapshot.Args.Span));
-        var following = Assert.IsType<SimNotify>(await SimClient.ReadAsync(wire, CancellationToken.None));
+        var following = Assert.IsType<SimNotify>(await SimClient.ReadAsync(wire, header, CancellationToken.None));
         Assert.Equal(next.Name, following.Name);
         Assert.True(next.Args.Span.SequenceEqual(following.Args.Span));
         Assert.Equal(wire.Length, wire.Position);
+        Assert.Equal(overBoundary > 0 ? 3 : 2, wire.HeaderReads);
+        Assert.Same(header, Assert.Single(wire.HeaderBuffers));
+    }
+
+    private sealed class FrameHeaderStream : MemoryStream
+    {
+        public int HeaderReads { get; private set; }
+        public HashSet<byte[]> HeaderBuffers { get; } = new(ReferenceEqualityComparer.Instance);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (buffer.Length == sizeof(uint))
+            {
+                HeaderReads++;
+                Assert.True(System.Runtime.InteropServices.MemoryMarshal.TryGetArray<byte>(buffer, out var segment));
+                HeaderBuffers.Add(segment.Array!);
+            }
+            return base.ReadAsync(buffer, cancellationToken);
+        }
     }
 
     [Fact]
@@ -1286,6 +1306,44 @@ public class SimClientTests
         Assert.True(await Within(request));
         await Until(() => stream.CompletedWrites == burst + 2); // hello, the burst, then the message that waited behind it
         Assert.True(client.IsConnected);
+    }
+
+    [Fact]
+    public async Task Simulation_messages_reach_listeners_in_order_without_allocating_an_invocation_list()
+    {
+        await using var client = new SimClient(_ => throw new InvalidOperationException("No connection is needed."));
+        var message = new SimNotify(7, "DoDestinyUpdate", "clientID", new byte[] { 42 });
+        var count = 0;
+        var firstCount = 0;
+        var secondCount = 0;
+        var ordered = true;
+        var sameMessage = true;
+        client.Received += received =>
+        {
+            sameMessage &= ReferenceEquals(message, received);
+            ordered &= count++ % 2 == 0;
+            firstCount++;
+        };
+        client.Received += received =>
+        {
+            sameMessage &= ReferenceEquals(message, received);
+            ordered &= count++ % 2 == 1;
+            secondCount++;
+        };
+        for (var i = 0; i < 100; i++)
+            client.Announce(message);
+
+        const int Messages = 4096;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < Messages; i++)
+            client.Announce(message);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(ordered);
+        Assert.True(sameMessage);
+        Assert.Equal(Messages + 100, firstCount);
+        Assert.Equal(Messages + 100, secondCount);
+        Assert.Equal(0, allocated);
     }
 
     [Fact]

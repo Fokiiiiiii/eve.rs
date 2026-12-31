@@ -1318,11 +1318,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// notification alone, with no <c>OnTarget</c> (nothing was held). The target was counted as locked when the order was accepted, so it is let go of here, or the pilot (and the
     /// ship it was locking) would be kept from a safe logoff and a hacking analyzer would see a lock that never was.
     /// </summary>
-    private void TrackFailedLock(SimServiceNotify notify)
+    private void TrackFailedLock(SimServiceNotify notify, IReadOnlyList<PyValue> args)
     {
         if (notify.Service != "target" || notify.Method != "FailLockTarget"
-            || MarshalCodec.Decode(notify.Args.ToArray()) is not PyTuple { Items.Count: > 0 } args
-            || !TryTargetId(args.Items[0], out var targetId))
+            || args.Count == 0 || !TryTargetId(args[0], out var targetId))
         {
             return;
         }
@@ -1556,8 +1555,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                         TrackIncomingNpcCombat(npcCombat, npcCombatPilot);
                     break;
                 case SimServiceNotify serviceNotify when _pilots.TryGetValue(serviceNotify.SessionId, out var servicePilot):
-                    TrackFailedLock(serviceNotify);
-                    Forward(servicePilot.Session, serviceNotify);
+                    var serviceArgs = (MarshalCodec.Decode(serviceNotify.Args) as PyTuple)?.Items ?? [];
+                    TrackFailedLock(serviceNotify, serviceArgs);
+                    servicePilot.Session.SendServiceNotification(serviceNotify.Service, serviceNotify.Method, serviceArgs);
                     break;
                 case SimAccepted accepted when accepted.Command is not (SimCommands.ControlStructure or SimCommands.DockingReady or SimCommands.ConfirmTether or SimCommands.ReuseConcord)
                     && _pilots.TryGetValue(accepted.SessionId, out var mover):
@@ -1961,12 +1961,6 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     // Marshal decodes inline strings as bytes and string table references as text.
     private static bool DamageTextIs(PyValue value, string text, ReadOnlySpan<byte> utf8) =>
         value is PyBytes bytes ? bytes.Value.Span.SequenceEqual(utf8) : JsSemantics.StringValue(value) == text;
-
-    private static void Forward(ClientSession session, SimServiceNotify notify)
-    {
-        var args = MarshalCodec.Decode(notify.Args.ToArray()) is PyTuple tuple ? tuple.Items : [];
-        session.SendServiceNotification(notify.Service, notify.Method, args);
-    }
 
     // ── the end of a jump ────────────────────────────────────────────────────
 

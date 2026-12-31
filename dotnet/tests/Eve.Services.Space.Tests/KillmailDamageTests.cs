@@ -4,7 +4,7 @@ using Eve.Space;
 
 namespace Eve.Services.Space.Tests;
 
-public sealed class KillmailDamageTests
+public sealed class KillmailDamageTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private const int SystemId = 30_000_001;
     private const int CorporationId = 98_000_001;
@@ -119,6 +119,38 @@ public sealed class KillmailDamageTests
         Assert.Equal(5, batches.Where(h => h.Method == 26).Last().Amount);
         Assert.Equal(4, Assert.Single(batches, h => h.Method == 32).Amount);
         Assert.Equal(8, Assert.Single(batches, h => h.Method == 33).Amount);
+    }
+
+    [Fact]
+    public void Damage_accounting_does_not_allocate_for_each_dictionary_lookup()
+    {
+        const int hits = 4096;
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
+        var victim = Enter(space, 1, VictimShip);
+        var attacker = Enter(space, 2, AttackerShip);
+        var payload = new PyDict([
+            new(new PyStr("attackType"), new PyBytes("otherPlayerWeapons"u8.ToArray())),
+            new(new PyBytes("source"u8.ToArray()), new PyLong(AttackerShip)),
+            new(new PyStr("target"), new PyLong(VictimShip)),
+            new(new PyStr("weapon"), new PyReal(216)),
+            new(new PyBytes("damage"u8.ToArray()), new PyReal(1.25)),
+            new(new PyStr("owner"), Py.Tuple(new PyInt(2), new PyLong(attacker.CharacterId!.Value))),
+            new(new PyBytes("target"u8.ToArray()), new PyLong(VictimShip + 1)),
+        ]);
+        var notice = new SimNotify((ulong)victim.SessionId, "OnDamageMessage", "clientID", MarshalCodec.Encode(Py.Tuple(payload)));
+        for (var i = 0; i < hits; i++) sim.Say(notice);
+        space.TakeKillmailAttackers(VictimShip, AttackerShip, out _, out _);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < hits; i++) sim.Say(notice);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        var entry = Assert.Single(space.TakeKillmailAttackers(VictimShip, AttackerShip, out var total, out _));
+        Assert.Equal((attacker.CharacterId, AttackerShip, 216, hits * 1.25), (entry.CharacterId, entry.SourceShipId, entry.WeaponTypeId, entry.DamageDone));
+        Assert.Equal(hits * 1.25, total);
+        output.WriteLine($"Managed allocation for {hits:N0} damage notices: {allocated:N0} bytes ({allocated / hits:N0} per notice).");
+        Assert.True(allocated < hits * 8_000L, $"Allocated {allocated / hits:N0} bytes per damage notice.");
     }
 
     private static ClientSession Enter(SpaceSessions space, long id, long ship)

@@ -492,8 +492,46 @@ public sealed partial class InvBrokerService(
     private const int MobileDepotGroup = 1246;
     private const int MobileTractorUnitGroup = 1250;
 
+    private async Task<IReadOnlyList<ItemRow>> HangarOrStructureContentsAsync(Context context, ClientSession session,
+        ControlledStructureInventory? controlled, CancellationToken cancellationToken)
+    {
+        if (context is { Kind: Kind.Hangar, FlagId: ItemFlags.CorpDeliveries })
+        {
+            var corporation = session.CorporationId;
+            if (session.CharacterId is not { } member || corporation <= 0
+                || DockedLocationOf(session) != context.ItemId
+                || !await CorporationAccessAsync(member, corporation, context.ItemId, ItemFlags.CorpDeliveries,
+                    CorporationHangarOperation.Query, cancellationToken))
+                return [];
+            var deliveries = await items.InLocationAsync(context.ItemId, corporation, cancellationToken);
+            return await RowsAsync(deliveries.Where(item => item.Flag == ItemFlags.CorpDeliveries), cancellationToken);
+        }
+
+        if (controlled is not null)
+        {
+            var visible = controlled.Contents.Where(item => item.OwnerId == controlled.Structure.OwnerId
+                && item.Flag != ItemFlags.CapsuleerDeliveries);
+            var rows = await RowsAsync(visible, cancellationToken);
+            return context.Kind == Kind.Hangar && DockedLocationOf(session) == context.ItemId
+                ? [.. rows, .. await CapsuleerDeliveriesContentsAsync(session, context.ItemId, cancellationToken)]
+                : rows;
+        }
+        if (context.Kind == Kind.Structure)
+            return [];
+
+        var hangarRows = await HangarAsync(session, context.ItemId, cancellationToken);
+        if (session.GetInt("structureid") != context.ItemId || DockedLocationOf(session) != context.ItemId)
+            return hangarRows;
+        return [
+            .. hangarRows.Where(row => row.Flag != ItemFlags.CapsuleerDeliveries),
+            .. await RowsAsync(await StructureBayContentsAsync(session, context.ItemId, cancellationToken), cancellationToken),
+            .. await CapsuleerDeliveriesContentsAsync(session, context.ItemId, cancellationToken),
+        ];
+    }
+
     /// <summary>What is in the bound inventory: the hangar's ships, a ship's fitted modules and cargo, or what a can or a wreck holds.</summary>
-    private async Task<IReadOnlyList<ItemRow>> ContentsAsync(Context context, ClientSession session, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<ItemRow>> ContentsAsync(Context context, ClientSession session,
+        CancellationToken cancellationToken, IReadOnlyList<Item>? ownedAssets = null)
     {
         if (context.Kind == Kind.SharedShip)
             return space is not null && await space.OpenSharedShipBaysAsync(session, context.ItemId, cancellationToken) is { } bays
@@ -507,16 +545,11 @@ public sealed partial class InvBrokerService(
                 : [];
         if (context.Kind == Kind.CorporationOffice)
             return await OfficeContentsAsync(context, session, cancellationToken);
-        if (context is { Kind: Kind.Hangar, FlagId: ItemFlags.CorpDeliveries })
+        if (context.Kind is Kind.Structure or Kind.Hangar)
         {
-            var corporation = session.CorporationId;
-            if (session.CharacterId is not { } member || corporation <= 0
-                || DockedLocationOf(session) != context.ItemId
-                || !await CorporationAccessAsync(member, corporation, context.ItemId, ItemFlags.CorpDeliveries,
-                    CorporationHangarOperation.Query, cancellationToken))
-                return [];
-            var deliveries = await items.InLocationAsync(context.ItemId, corporation, cancellationToken);
-            return await RowsAsync(deliveries.Where(item => item.Flag == ItemFlags.CorpDeliveries), cancellationToken);
+            var controlled = context is { Kind: Kind.Hangar, FlagId: ItemFlags.CorpDeliveries }
+                ? null : await ControlledStructureAsync(session, context.ItemId, cancellationToken);
+            return await HangarOrStructureContentsAsync(context, session, controlled, cancellationToken);
         }
         if (context.Kind == Kind.CapsuleerDeliveries)
             return await CapsuleerDeliveriesContentsAsync(session, context.ItemId, cancellationToken);
@@ -530,44 +563,20 @@ public sealed partial class InvBrokerService(
                 .Where(item => item.OwnerId == wrap.OwnerId), cancellationToken);
         }
 
-        if (context.Kind is Kind.Structure or Kind.Hangar)
-        {
-            if (await ControlledStructureAsync(session, context.ItemId, cancellationToken) is { } controlled)
-            {
-                var visible = controlled.Contents.Where(item => item.OwnerId == controlled.Structure.OwnerId
-                    && item.Flag != ItemFlags.CapsuleerDeliveries);
-                var rows = await RowsAsync(visible, cancellationToken);
-                return context.Kind == Kind.Hangar && DockedLocationOf(session) == context.ItemId
-                    ? [.. rows, .. await CapsuleerDeliveriesContentsAsync(session, context.ItemId, cancellationToken)]
-                    : rows;
-            }
-            if (context.Kind == Kind.Structure)
-                return [];
-        }
-        if (context.Kind == Kind.Hangar)
-        {
-            var rows = await HangarAsync(session, context.ItemId, cancellationToken);
-            if (session.GetInt("structureid") != context.ItemId || DockedLocationOf(session) != context.ItemId)
-                return rows;
-            return [
-                .. rows.Where(row => row.Flag != ItemFlags.CapsuleerDeliveries),
-                .. await RowsAsync(await StructureBayContentsAsync(session, context.ItemId, cancellationToken), cancellationToken),
-                .. await CapsuleerDeliveriesContentsAsync(session, context.ItemId, cancellationToken),
-            ];
-        }
         if (context.Kind == Kind.Space || session.CharacterId is not { } character)
             return [];
         if (context.Kind == Kind.GlobalAssets)
         {
             if (context.ItemId != character)
                 return [];
-            return await RowsAsync(await VisibleOwnedItemsAsync(session, character, cancellationToken), cancellationToken);
+            return await RowsAsync(ownedAssets ?? await VisibleOwnedItemsAsync(session, character, cancellationToken), cancellationToken);
         }
         if (context.Kind == Kind.Character)
         {
-            if (context.ItemId != character || await ships.LoadAsync(character, cancellationToken) is not { } snapshot)
+            if (context.ItemId != character ||
+                await ships.ReadPilotInventoryAsync(character, includeSkills: true, cancellationToken) is not { } pilot)
                 return [];
-            return await RowsAsync(snapshot.Skills.Select(skill => new Item(
+            return await RowsAsync(pilot.Skills.Select(skill => new Item(
                 ShipSnapshot.SkillItemId(character, skill.TypeId), skill.TypeId, character, character,
                 ShipSnapshot.SkillFlag, 1, true, null)), cancellationToken);
         }
@@ -665,10 +674,11 @@ public sealed partial class InvBrokerService(
         }
         if (context.Kind == Kind.Character)
         {
-            if (session.CharacterId != context.ItemId || await ships.LoadAsync(context.ItemId, cancellationToken) is not { } snapshot)
+            if (session.CharacterId != context.ItemId ||
+                await ships.ReadPilotInventoryAsync(context.ItemId, includeSkills: false, cancellationToken) is not { } pilot)
                 return null;
-            return (await RowsAsync([new Item(snapshot.Character.Id, snapshot.Character.TypeId, snapshot.Character.Id,
-                snapshot.Ship.Id, ShipSnapshot.PilotFlag, 1, true, null)], cancellationToken)).FirstOrDefault();
+            return (await RowsAsync([new Item(pilot.Character.Id, pilot.Character.TypeId, pilot.Character.Id,
+                pilot.ShipId, ShipSnapshot.PilotFlag, 1, true, null)], cancellationToken)).FirstOrDefault();
         }
         if (context.Kind == Kind.Space)
         {
@@ -936,18 +946,23 @@ public sealed partial class InvBrokerService(
         {
             var controlled = context.Kind is Kind.Structure or Kind.Hangar
                 ? await ControlledStructureAsync(call.Session, context.ItemId, call.Cancellation) : null;
-            var contents = controlled is not null && context.FlagId != ItemFlags.CorpDeliveries
-                && flag == ItemFlags.Hangar && DockedLocationOf(call.Session) == context.ItemId
-                && space?.IsInSpace(call.Session) != true
-                ? await HangarAsync(call.Session, context.ItemId, call.Cancellation)
-                : context.Kind == Kind.CorporationOffice
-                ? await OfficeContentsAsync(context, call.Session, call.Cancellation,
-                    flag is { } division ? [division] : null, subscribe: true)
-                : await ContentsAsync(context, call.Session, call.Cancellation);
-            if (context.Kind == Kind.GlobalAssets && call.Session.CharacterId is { } character)
+            var ownedAssets = context.Kind == Kind.GlobalAssets && call.Session.CharacterId == context.ItemId
+                ? await VisibleOwnedItemsAsync(call.Session, context.ItemId, call.Cancellation) : null;
+            var contents = context.Kind switch
             {
-                var owned = await VisibleOwnedItemsAsync(call.Session, character, call.Cancellation);
-                var roots = await GlobalAssetRootsAsync(owned, call.Cancellation);
+                Kind.Hangar or Kind.Structure when controlled is not null && context.FlagId != ItemFlags.CorpDeliveries
+                    && flag == ItemFlags.Hangar && DockedLocationOf(call.Session) == context.ItemId
+                    && space?.IsInSpace(call.Session) != true
+                    => await HangarAsync(call.Session, context.ItemId, call.Cancellation),
+                Kind.Hangar or Kind.Structure
+                    => await HangarOrStructureContentsAsync(context, call.Session, controlled, call.Cancellation),
+                Kind.CorporationOffice => await OfficeContentsAsync(context, call.Session, call.Cancellation,
+                    flag is { } division ? [division] : null, subscribe: true),
+                _ => await ContentsAsync(context, call.Session, call.Cancellation, ownedAssets),
+            };
+            if (ownedAssets is not null)
+            {
+                var roots = await GlobalAssetRootsAsync(ownedAssets, call.Cancellation);
                 contents = contents.Where(row => roots.LocationIds.Contains(row.LocationId)).ToArray();
             }
             if (flag is null && context.SpaceContainerAtBind is { } module &&

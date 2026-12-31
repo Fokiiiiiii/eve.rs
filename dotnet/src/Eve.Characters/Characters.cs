@@ -774,36 +774,26 @@ public sealed partial class PgCharacterStore
         return await command.ExecuteScalarAsync(cancellationToken) is short state ? state : null;
     }
 
+    private string ResolvedPaperdollStateSql => $"""
+        SELECT COALESCE(paperdoll_state, CASE WHEN doll_info IS NOT NULL OR portrait_info IS NOT NULL THEN 0 ELSE 2 END)
+        FROM {_schema}.characters WHERE id = $1
+        """;
+
     /// <summary>The client-facing paperdoll state, resolved from the character's persisted appearance and recustomization.</summary>
     public async Task<int> ResolvedPaperdollStateAsync(long id, CancellationToken cancellationToken = default)
     {
-        await using var command = _source.CreateCommand(
-            $"SELECT paperdoll_state, doll_info, portrait_info FROM {_schema}.characters WHERE id = $1");
+        await using var command = _source.CreateCommand(ResolvedPaperdollStateSql);
         command.Parameters.Add(new NpgsqlParameter { Value = id });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-            return 2;
-
-        if (!reader.IsDBNull(0))
-            return reader.GetInt16(0);
-
-        return !reader.IsDBNull(1) || !reader.IsDBNull(2) ? 0 : 2;
+        return await command.ExecuteScalarAsync(cancellationToken) is int state ? state : 2;
     }
 
     /// <summary>Resolves and locks the current paperdoll state in the caller's transaction.</summary>
     public async Task<int> LockResolvedPaperdollStateAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long id, CancellationToken cancellationToken = default)
     {
-        await using var command = new NpgsqlCommand(
-            $"SELECT paperdoll_state, doll_info, portrait_info FROM {_schema}.characters WHERE id = $1 FOR UPDATE",
-            connection, transaction);
+        await using var command = new NpgsqlCommand(ResolvedPaperdollStateSql + " FOR UPDATE", connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = id });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-            return 2;
-        if (!reader.IsDBNull(0))
-            return reader.GetInt16(0);
-        return !reader.IsDBNull(1) || !reader.IsDBNull(2) ? 0 : 2;
+        return await command.ExecuteScalarAsync(cancellationToken) is int state ? state : 2;
     }
 
     /// <summary>Sets a persisted paperdoll recustomization state (1, 3, or forced recustomization 4) in the caller's transaction.</summary>

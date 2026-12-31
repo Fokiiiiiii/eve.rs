@@ -90,18 +90,18 @@ internal sealed partial class CharacterServicesComposition
         }
 
         ValueTask<IReadOnlyCollection<long>> ReadWatchlistAsync(long characterId, CancellationToken cancellationToken) =>
-            ReadWatchlistAsync(characterId, cancellationToken, mailCache.Read, ReadGameStoreTableAsync);
+            ReadWatchlistAsync(characterId, cancellationToken, mailCache.Read, mailStore.ReadRowAsync);
 
         internal static async ValueTask<IReadOnlyCollection<long>> ReadWatchlistAsync(long characterId, CancellationToken cancellationToken,
-            Func<string, string, ReadResult> readCache, Func<string, CancellationToken, Task<JsonObject>> readTable)
+            Func<string, string, ReadResult> readCache, Func<string, string, CancellationToken, Task<string?>> readRow)
         {
             var keyId = characterId.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var cached = readCache("characters", $"/{keyId}/personalContacts");
             var contacts = cached.Data;
             if (cached.ErrorMsg == "TABLE_NOT_FOUND")
             {
-                var state = await readTable("characters", cancellationToken);
-                contacts = (state[keyId] as JsonObject)?["personalContacts"];
+                var json = await readRow("characters", keyId, cancellationToken);
+                contacts = json is not null && JsonNode.Parse(json) is JsonObject row ? row["personalContacts"] : null;
             }
             var ids = new HashSet<long>();
             if (contacts is JsonObject byId)

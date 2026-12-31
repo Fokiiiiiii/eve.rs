@@ -893,7 +893,8 @@ public class InvBrokerTests
         var oid = Rig.OidOf(opened);
         Assert.IsType<PyObject>(binding.Items[1]);
 
-        Assert.Contains(Rows(await rig.CallAsync(session, "List", oid)), row => PackedItemId(row) == ship);
+        var topLevel = Rows(await rig.CallAsync(session, "List", oid));
+        Assert.Equal(new[] { ship, container, secondShip }, topLevel.Select(PackedItemId));
         Assert.Contains(Rows(await rig.CallAsync(session, "ListStationItems", oid, new PyLong(Rig.Station))),
             row => PackedItemId(row) == ship);
         // List has warmed the type catalog. A global search needs just the ordered owner query.
@@ -911,9 +912,13 @@ public class InvBrokerTests
                 }
             };
             ActivitySource.AddActivityListener(listener);
+            topLevel = Rows(await rig.CallAsync(session, "List", oid));
+            Assert.Equal(new[] { ship, container, secondShip }, topLevel.Select(PackedItemId));
+            Assert.Equal(2, commands); // the items, and which of their places need a password
+
             var all = Rows(await rig.CallAsync(session, "ListIncludingContainers", oid));
             Assert.Equal(new[] { ship, container, cargo, secondShip }, all.Select(PackedItemId));
-            Assert.Equal(2, commands); // the items, and which of their places need a password
+            Assert.Equal(4, commands);
         }
         Assert.Equal(2, Assert.IsType<PyTuple>(await rig.CallAsync(session, "GetAssetWorth", oid)).Items.Count);
         Assert.Equal(PyNone.Instance, await rig.CallAsync(Rig.Session(id: 2), "List", oid));
@@ -1134,16 +1139,40 @@ public class InvBrokerTests
             return true;
         });
         var session = Rig.Session();
-        var snapshot = (await rig.Ships.LoadAsync(Rig.Character))!;
+        var shipId = (await rig.Characters.GetAsync(Rig.Character))!.ShipId!.Value;
         var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyInt(Rig.Character), new PyInt(1)));
         var self = Assert.IsType<PyPackedRow>(await rig.CallAsync(session, "GetSelfInvItem", inventory));
         Assert.Equal(new PyLong(Rig.Character), self.Values[0]);
-        Assert.Equal(new PyLong(snapshot.Ship.Id), self.Values[3]);
-        Assert.Equal(new PyInt(ShipSnapshot.PilotFlag), self.Values[4]);
+        Assert.Equal(new PyLong(shipId), self.Values[3]);
+        Assert.Equal(new PyInt(57), self.Values[4]);
         var skillRow = Assert.Single(Rows(await rig.CallAsync(session, "List", inventory)));
-        Assert.Equal(new PyLong(ShipSnapshot.SkillItemId(Rig.Character, 3300)), skillRow.Values[0]);
+        Assert.Equal(new PyLong(14_000_000_103_300L), skillRow.Values[0]);
         Assert.Equal(new PyInt(3300), skillRow.Values[1]);
-        Assert.Equal(new PyInt(ShipSnapshot.SkillFlag), skillRow.Values[4]);
+        Assert.Equal(new PyInt(7), skillRow.Values[4]);
+
+        // With the two row types loaded, only the character, hull and (for List) trained skills need reading.
+        using (var query = new Activity("pilot inventory").Start())
+        {
+            var commands = 0;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Npgsql",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStopped = activity =>
+                {
+                    if (activity.ParentId == query.Id && activity.GetTagItem("db.query.text") is string)
+                        Interlocked.Increment(ref commands);
+                }
+            };
+            ActivitySource.AddActivityListener(listener);
+
+            var repeatedSelf = Assert.IsType<PyPackedRow>(await rig.CallAsync(session, "GetSelfInvItem", inventory));
+            Assert.Equal(self.Values, repeatedSelf.Values);
+            Assert.Equal(2, commands);
+            var repeatedSkill = Assert.Single(Rows(await rig.CallAsync(session, "List", inventory)));
+            Assert.Equal(skillRow.Values, repeatedSkill.Values);
+            Assert.Equal(5, commands);
+        }
         await Assert.ThrowsAsync<Eve.Services.MachoWrappedException>(() => rig.CallAsync(session, "StackAll", inventory));
         var foreign = await Assert.ThrowsAsync<MachoWrappedException>(async () => await rig.CallAsync(session, "GetInventoryFromId", null, new PyInt(Rig.Character + 1), new PyInt(1)));
         Assert.Equal("FakeItemNotFound", foreign.Error.UserErrorMessage);

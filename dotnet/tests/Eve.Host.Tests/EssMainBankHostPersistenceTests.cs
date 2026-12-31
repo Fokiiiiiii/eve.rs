@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Eve.Data;
+using Eve.Inventory;
 using Eve.Host;
 using Eve.Marshal;
 using Eve.Macho;
@@ -11,6 +14,64 @@ namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [PgFact]
+    public async Task A_reserve_bank_key_is_selected_from_the_pilots_current_ship()
+    {
+        const int typeId = 55914;
+        const long pilotId = 140_000_001;
+        const long shipId = 98_000_012;
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        var schema = "ess_keys_" + Guid.NewGuid().ToString("N")[..10];
+        try
+        {
+            await PgItemStore.MigrateAsync(source, schema);
+            var items = new PgItemStore(source, schema);
+            await using var connection = await source.OpenConnectionAsync();
+            long elsewhere;
+            long first;
+            long second;
+            await using (var seed = await connection.BeginTransactionAsync())
+            {
+                elsewhere = await items.CreateAsync(connection, seed, new NewItem(typeId, pilotId, shipId + 1, ItemFlags.Cargo, 2, false));
+                first = await items.CreateAsync(connection, seed, new NewItem(typeId, pilotId, shipId, ItemFlags.Cargo, 2, false));
+                second = await items.CreateAsync(connection, seed, new NewItem(typeId, pilotId, shipId, ItemFlags.Cargo, 2, false));
+                await seed.CommitAsync();
+            }
+
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                using var lookup = new Activity("reserve bank key lookup").Start();
+                var commands = new ConcurrentQueue<string>();
+                using var listener = new ActivityListener
+                {
+                    ShouldListenTo = activitySource => activitySource.Name == "Npgsql",
+                    Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                    ActivityStopped = activity =>
+                    {
+                        if (activity.ParentId == lookup.Id && activity.GetTagItem("db.query.text") is string sql)
+                            commands.Enqueue(sql);
+                    },
+                };
+                ActivitySource.AddActivityListener(listener);
+
+                Assert.True(await CharacterServicesComposition.ConsumeEssKeyAsync(
+                    items, connection, transaction, pilotId, shipId, typeId, CancellationToken.None));
+                Assert.Contains("WHERE location_id = $1 AND owner_id = $2 ORDER BY id", commands.First());
+                await transaction.CommitAsync();
+            }
+
+            Assert.Equal(2L, (await items.GetAsync(elsewhere))!.Quantity);
+            Assert.Equal(1L, (await items.GetAsync(first))!.Quantity);
+            Assert.Equal(2L, (await items.GetAsync(second))!.Quantity);
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
     [PgFact]
     public async Task Ess_main_bank_calls_use_host_wire_and_persist_state_with_client_notifications()
     {

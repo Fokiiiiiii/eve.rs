@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Npgsql;
 
 namespace Eve.Characters.Tests;
@@ -32,6 +33,46 @@ public class StoreTests
         Assert.False(c.IsQueuedForDeletion);
         Assert.True((DateTimeOffset.UtcNow - c.CreatedAt).Duration() < TimeSpan.FromMinutes(1));
         Assert.Equal(140_000_002, await Insert(s, Pilot("Bob Roe")));
+    }
+
+    [PgFact]
+    public async Task Resolved_paperdoll_state_reads_a_scalar_with_or_without_the_row_lock()
+    {
+        await using var s = await PgSchemas.CreateAsync();
+        var empty = await Insert(s, Pilot("Empty Fixture"));
+        var doll = await Insert(s, Pilot("Doll Fixture", doll: new byte[32_768]));
+        var portrait = await Insert(s, Pilot("Portrait Fixture", portrait: []));
+        var states = new (long Id, int Expected)[] { (0, 2), (empty, 2), (doll, 0), (portrait, 0) };
+
+        using var read = new Activity("paperdoll state").Start();
+        var scalarQueries = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.ParentId == read.Id && activity.GetTagItem("db.query.text") is string sql
+                    && sql.Contains("COALESCE(paperdoll_state", StringComparison.Ordinal))
+                    Interlocked.Increment(ref scalarQueries);
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        foreach (var (id, expected) in states)
+            Assert.Equal(expected, await s.Characters.ResolvedPaperdollStateAsync(id));
+
+        await using var connection = await s.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        foreach (var (id, expected) in states)
+            Assert.Equal(expected, await s.Characters.LockResolvedPaperdollStateAsync(connection, transaction, id));
+        foreach (var state in new short[] { 1, 3, 4 })
+        {
+            await s.Characters.SetPaperdollStateAsync(connection, transaction, doll, state);
+            Assert.Equal(state, await s.Characters.LockResolvedPaperdollStateAsync(connection, transaction, doll));
+        }
+        await transaction.CommitAsync();
+        Assert.Equal(4, await s.Characters.ResolvedPaperdollStateAsync(doll));
+        Assert.Equal(12, scalarQueries);
     }
 
     [PgFact]

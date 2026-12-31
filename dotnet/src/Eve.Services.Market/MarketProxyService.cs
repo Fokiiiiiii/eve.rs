@@ -325,7 +325,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         // The client remembers the first policy per method. Structure access can change without an order mutation.
         var time=now();
         return ObjectCaching.MethodResult(MarketWire.Orders(book,topology,viewer,time),
-            time,versionCheck:"always",sessionInfo:"regionid");
+            time,versionCheck:"always",sessionInfo:"regionid",reuseEncodedPayload:true);
     }
 
     private static readonly (string Name,int Type)[] OwnerOrderColumns =

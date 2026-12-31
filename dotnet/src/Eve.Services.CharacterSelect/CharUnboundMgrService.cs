@@ -66,13 +66,6 @@ public sealed partial class CharUnboundMgrService(
 
     private static long FileTime(DateTimeOffset time) => Py.FileTimeFromUnixMs(time.ToUnixTimeMilliseconds());
 
-    internal static int FinishedSkillsCount(IReadOnlyList<HistoryEntry> history)
-    {
-        var finished = history.Where(entry => entry.EventType is SkillEvents.TrainingComplete or SkillEvents.QueueTrainingCompleted).ToArray();
-        var latest = finished.Select(entry => (long?)entry.LogDate).Max();
-        return latest is { } at ? finished.Count(entry => entry.LogDate == at) : 0;
-    }
-
     [Method("GetNumCharacters")]
     public async ValueTask<PyValue> GetNumCharacters(ServiceCall call) =>
         new PyInt(AccountOf(call) is { } account ? await characters.CountForAccountAsync(account, Token(call)) : 0);
@@ -698,7 +691,7 @@ public sealed partial class CharUnboundMgrService(
         var currentTraining = trainingView.Current;
         var trainingQueueEnd = currentTraining is null ? null : trainingView.Queue.LastOrDefault()?.End;
         var barStart = SelectionTrainingStart(currentTraining);
-        var finishedSkills = FinishedSkillsCount(await training.HistoryAsync(c.Id, ct));
+        var finishedSkills = await training.LatestCompletionCountAsync(c.Id, ct);
         var securityStatus = securityStatusOf is null ? 0d : await securityStatusOf(c.Id, ct);
         var paperdollState = await characters.ResolvedPaperdollStateAsync(c.Id, ct);
         var logoff = c.LastLogoffAt ?? c.CreatedAt;

@@ -163,6 +163,25 @@ public sealed class PgTrainingStore
         return list;
     }
 
+    /// <summary>Counts completions at the latest completion time in the retained history.</summary>
+    public async Task<int> LatestCompletionCountAsync(long characterId, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand($"""
+            SELECT count(*)::integer
+            FROM (
+                SELECT log_date, event_type FROM {_schema}.skill_history
+                WHERE character_id = $1 ORDER BY id DESC LIMIT {HistoryLimit}
+            ) AS history
+            WHERE event_type IN ($2, $3)
+            GROUP BY log_date
+            ORDER BY log_date DESC LIMIT 1
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = characterId });
+        command.Parameters.Add(new NpgsqlParameter { Value = SkillEvents.TrainingComplete });
+        command.Parameters.Add(new NpgsqlParameter { Value = SkillEvents.QueueTrainingCompleted });
+        return await command.ExecuteScalarAsync(cancellationToken) is int count ? count : 0;
+    }
+
     internal async Task<HashSet<QueueEntry>> CompletedSinceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         long characterId, long since, CancellationToken cancellationToken)
     {

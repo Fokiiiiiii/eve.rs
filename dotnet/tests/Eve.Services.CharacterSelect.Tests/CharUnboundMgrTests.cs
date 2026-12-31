@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Eve.Characters;
 using Eve.Macho;
 using Eve.Marshal;
@@ -65,19 +66,45 @@ public class CharUnboundMgrTests
         return error;
     }
 
-    [Fact]
-    public void Finished_skill_count_is_the_latest_nonempty_completion_batch()
+    [PgFact]
+    public async Task Character_selection_reads_only_the_count_of_the_latest_completion_batch()
     {
-        HistoryEntry[] history =
-        [
-            new(10, SkillEvents.TrainingComplete, 3301, 1_415, 2),
-            new(10, SkillEvents.QueueTrainingCompleted, 3302, 1_415, 2),
-            new(20, SkillEvents.TrainingStarted, 3303, 250, 2),
-            new(30, SkillEvents.TrainingComplete, 3304, 250, 1),
-        ];
+        await using var h = await Harness.CreateAsync();
+        var (session, _) = await h.LoginAsync("skill-count");
+        var owner = await CreateAsync(h, session, "Fixture Pilot");
+        var empty = Assert.IsType<PyTuple>(await h.CallAsync(session, "GetCharacterSelectionData"));
+        Assert.Equal(new PyInt(0), KeyValFields(Assert.Single(Assert.IsType<PyList>(empty.Items[2]).Items))["finishedSkills"]);
 
-        Assert.Equal(1, CharUnboundMgrService.FinishedSkillsCount(history));
-        Assert.Equal(0, CharUnboundMgrService.FinishedSkillsCount([new(40, SkillEvents.TrainingStarted, 3305, 250, 2)]));
+        await h.SkillStore.InTransactionAsync(async (connection, transaction, token) =>
+        {
+            await h.TrainingStore.AppendHistoryAsync(connection, transaction, owner,
+            [
+                new(10, SkillEvents.TrainingComplete, 3301, 250, 1),
+                new(30, SkillEvents.TrainingComplete, 3301, 1_415, 2),
+                new(30, SkillEvents.QueueTrainingCompleted, 3302, 1_415, 2),
+                new(20, SkillEvents.TrainingComplete, 3303, 250, 1),
+                new(40, SkillEvents.TrainingStarted, 3304, 250, 1),
+            ], token);
+            return true;
+        });
+
+        using var read = new Activity("character selection").Start();
+        var historyQueries = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.ParentId == read.Id && activity.GetTagItem("db.query.text") is string sql
+                    && sql.Contains(".skill_history", StringComparison.Ordinal))
+                    historyQueries.Enqueue(sql);
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        var data = Assert.IsType<PyTuple>(await h.CallAsync(session, "GetCharacterSelectionData"));
+        Assert.Equal(new PyInt(2), KeyValFields(Assert.Single(Assert.IsType<PyList>(data.Items[2]).Items))["finishedSkills"]);
+        Assert.Contains("count(", Assert.Single(historyQueries), StringComparison.OrdinalIgnoreCase);
     }
 
     [PgFact]

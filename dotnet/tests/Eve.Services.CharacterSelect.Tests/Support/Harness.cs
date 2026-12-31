@@ -110,7 +110,8 @@ public sealed class Harness : IAsyncDisposable
         WarsInfo = new Eve.Services.Corporations.WarsInfoMgrService(Relations, () => ClockUnixMs);
         Accounts = new InMemoryAccountDirectory(new AccountOptions());
         Online = new OnlineCharacters();
-        Training = new CharacterTraining(source, Skills, SkillStore, new PgTrainingStore(source, _skillsSchema), new TrainingSettings(), () => TrainingClockUnixMs);
+        TrainingStore = new PgTrainingStore(source, _skillsSchema);
+        Training = new CharacterTraining(source, Skills, SkillStore, TrainingStore, new TrainingSettings(), () => TrainingClockUnixMs);
         Sessions = new CharacterSessions(presenceChanged);
         Population = systems is null ? null : new SystemPopulation(Sessions, systems, populationCapacity);
         Announcer = new TrainingAnnouncer(Training, Skills, Sessions, null, () => ClockUnixMs, schedule: false);
@@ -170,6 +171,7 @@ public sealed class Harness : IAsyncDisposable
 
     public Eve.Services.Corporations.WarsInfoMgrService WarsInfo { get; }
 
+    public PgTrainingStore TrainingStore { get; }
     public CharacterTraining Training { get; }
     public Dictionary<long, (int Slot, long EndsAt)[]> ActiveTrainingSlots { get; } = [];
 

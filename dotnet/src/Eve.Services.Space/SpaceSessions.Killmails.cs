@@ -100,38 +100,36 @@ public sealed partial class SpaceSessions
             args.Items[0] is not PyDict damage)
             return;
 
-        static string? Text(PyValue value) => JsSemantics.StringValue(value);
-        PyValue? Value(string name) => damage.Entries
-            .Where(entry => Text(entry.Key) == name)
-            .Select(entry => entry.Value)
-            .FirstOrDefault();
-        long Integer(string name) => Value(name) is { } value && JsSemantics.IsNumber(value)
-            ? (long)JsSemantics.NumberValue(value)
-            : Value(name) is PyLong integer ? integer.Value : 0;
-        double Number(string name) => Value(name) is { } value && JsSemantics.IsNumber(value)
-            ? JsSemantics.NumberValue(value)
-            : 0;
-        long OwnerId()
+        PyValue? attackType = null, targetValue = null, sourceValue = null;
+        PyValue? weaponValue = null, damageValue = null, ownerValue = null;
+        foreach (var (key, value) in damage.Entries)
         {
-            if (Value("owner") is not PyTuple { Items.Count: >= 2 } owner)
-                return 0;
-            return owner.Items[1] is PyInt number ? number.Value
-                : owner.Items[1] is PyLong big ? big.Value
-                : 0;
+            if (attackType is null && DamageTextIs(key, "attackType", "attackType"u8)) attackType = value;
+            else if (targetValue is null && DamageTextIs(key, "target", "target"u8)) targetValue = value;
+            else if (sourceValue is null && DamageTextIs(key, "source", "source"u8)) sourceValue = value;
+            else if (weaponValue is null && DamageTextIs(key, "weapon", "weapon"u8)) weaponValue = value;
+            else if (damageValue is null && DamageTextIs(key, "damage", "damage"u8)) damageValue = value;
+            else if (ownerValue is null && DamageTextIs(key, "owner", "owner"u8)) ownerValue = value;
         }
 
-        var attackType = Value("attackType") is { } attackTypeValue ? Text(attackTypeValue) : null;
-        var targetShipId = Integer("target");
-        var sourceShipId = Integer("source");
-        var weaponTypeId = checked((int)Integer("weapon"));
-        var amount = Number("damage");
+        static long Integer(PyValue? value) => value switch
+        {
+            PyLong integer => integer.Value,
+            PyInt or PyReal => (long)JsSemantics.NumberValue(value),
+            _ => 0,
+        };
+
+        var targetShipId = Integer(targetValue);
+        var sourceShipId = Integer(sourceValue);
+        var weaponTypeId = checked((int)Integer(weaponValue));
+        var amount = damageValue is PyInt or PyReal ? JsSemantics.NumberValue(damageValue) : 0;
         if (targetShipId <= 0 || !double.IsFinite(amount) || amount <= 0)
             return;
 
         // The victim receives incoming damage; the shooter supplies the record when the victim is an NPC.
         var victimIsThisPilot = targetShipId == pilot.ShipId;
         var trackedNpcVictim = _npcShips.TryGetValue(targetShipId, out var trackedNpc);
-        if (!victimIsThisPilot && !trackedNpcVictim && attackType != "me")
+        if (!victimIsThisPilot && !trackedNpcVictim && (attackType is null || !DamageTextIs(attackType, "me", "me"u8)))
             return;
 
         var sourcePilot = _pilots.Values.FirstOrDefault(candidate => candidate.ShipId == sourceShipId);
@@ -150,7 +148,12 @@ public sealed partial class SpaceSessions
             (sourceShipId != pilot.ShipId || _pilots.Values.Any(candidate => candidate.ShipId == targetShipId)))
             return;
 
-        var ownerId = OwnerId();
+        var ownerId = ownerValue is PyTuple { Items: [_, var id, ..] } ? id switch
+        {
+            PyInt number => number.Value,
+            PyLong integer => integer.Value,
+            _ => 0,
+        } : 0;
         var npc = _npcShips.TryGetValue(sourceShipId, out var npcShip) ? npcShip.Profile : null;
         var registration = sourcePilot is null && npc is null &&
             _simDamageableEntities.TryGetValue(sourceShipId, out var registered) &&

@@ -45,9 +45,15 @@ public sealed class MarketNotifier(WalletTransactions wallets, CharacterSessions
         foreach (var change in changes)
         {
             var orderIsCorp=change.Order.WalletOwnerId != change.Order.ActorId;
+            ClientNotification.Prepared? notice = null;
             foreach (var characterId in change.RecipientCharacterIds.Distinct())
-                sessions?.Of(characterId)?.SendNotification("OnOwnOrdersChanged","charid",
+            {
+                if (sessions?.Of(characterId) is not { } recipient)
+                    continue;
+                notice ??= new ClientNotification.Prepared("OnOwnOrdersChanged","charid",
                     Py.List(MarketProxyService.OrderNotificationEntry(change.Order)),new PyStr(change.Reason),new PyInt(orderIsCorp ? 1 : 0));
+                recipient.SendNotification(notice);
+            }
         }
         if (immediateFill is { } request && receipt.OrderId is null && receipt.FilledQuantity > 0 &&
             (actorSession ?? sessions?.Of(request.ActorId)) is { } session)

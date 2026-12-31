@@ -231,7 +231,11 @@ public sealed partial class CorporationService(
             throw MedalFeeUserError(error);
         }
         if (awarded.Count > 0)
+        {
             CorporationNotificationAdapter.MedalsReceived(characterSessions, call, awarded);
+            // medals.py:122 drops the cached recipients and award count; it shows nothing.
+            CorporationNotificationAdapter.CorporationMedalAdded(characterSessions, call, corporationId, medalId);
+        }
         return PyNone.Instance;
     }
 

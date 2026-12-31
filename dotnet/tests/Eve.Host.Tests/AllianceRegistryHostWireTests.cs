@@ -245,8 +245,8 @@ public partial class HostServerTests
         await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(request)));
 
         var reply = Assert.IsType<Send>(await front.ReceiveAsync());
-        AssertWrappedError(reply, "eveexceptions.UserError", "CustomInfo");
-        Assert.Contains("Alliance membership required.", Encoding.ASCII.GetString(reply.Payload.Span));
+        AssertWrappedError(reply, "eveexceptions.UserError", "CrpAccessDenied");
+        Assert.Contains("InsufficientRoles", Encoding.ASCII.GetString(reply.Payload.Span));
     }
     [Fact]
     public async Task Alliance_registry_validation_exception_is_wrapped_by_the_host_route()

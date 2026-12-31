@@ -2565,8 +2565,7 @@ public class CorporationProtocolTests
             new PyList([new PyInt(member)]),new PyWString("Awarded"),PyBool.True));
         Assert.DoesNotContain(memberSink.Packets,p => NotificationName(p) == "OnMedalIssued");
         founderSession.RunAfterResponse();
-        Assert.DoesNotContain(founderSink.Packets,p => NotificationName(p) is "OnMedalIssued" or "OnCorporationMedalAdded");
-        Assert.DoesNotContain(memberSink.Packets,p => NotificationName(p) == "OnCorporationMedalAdded");
+        Assert.DoesNotContain(founderSink.Packets,p => NotificationName(p) == "OnMedalIssued");
         var medalNotice = Assert.Single(memberSink.Packets,p => NotificationName(p) == "OnMedalIssued");
         Assert.Equal("clientID",NotificationAddress(medalNotice).IdType);
         Assert.Empty(NotificationArgs(medalNotice));

@@ -600,7 +600,7 @@ public partial class HostServerTests
         }
 
         public ValueTask<ContractReadSnapshot?> GetCourierContractFromItemIdAsync(long itemId, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<ContractReadSnapshot?>(Contract(5003, 42, 84, false));
+            ValueTask.FromResult<ContractReadSnapshot?>(Contract(5003, 42, 84, false) with { Status = 1, AcceptorId = 42 });
 
         public ValueTask<ContractLoginInfo> GetLoginInfoAsync(
             long characterId, long corporationId, long allianceId, long nowFileTime, CancellationToken cancellationToken) =>

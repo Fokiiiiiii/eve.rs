@@ -203,7 +203,7 @@ public class ProjectedHostTests
             if (context.Event.Topic == IncursionRepair.Topic)
                 Assert.Equal(new IncursionRepair(42, character.CharacterId, 5, shooter.CharacterId, 12), context.Event.Payload<IncursionRepair>());
             return Task.CompletedTask;
-        });
+        }, Eve.Events.StartAt.Beginning);
         Assert.Equal(ModuleResult.Done, await rig.Space.ActivateAsync(session, module, "shipModuleRemoteArmorRepairer", shooterShip, 1000, CancellationToken.None));
         var system = (int)shooterSession.GetInt("solarsystemid")!.Value;
         Assert.All(rig.Space.GridPilots([character.CharacterId, shooter.CharacterId], system), pilot => Assert.Equal(0, pilot.AidedCharacterId));

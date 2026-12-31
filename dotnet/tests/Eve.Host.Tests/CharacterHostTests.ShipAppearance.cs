@@ -67,6 +67,7 @@ public sealed partial class CharacterHostTests
             var primed = Assert.Single(Notifications(sink), notice => notice.Name == "OnItemChange");
             Assert.Equal(next, ShipAppearanceItemId(primed.Args[0]));
             Assert.Empty(Assert.IsType<PyDict>(primed.Args[1]).Entries);
+            Assert.Equal("OnItemChange", string.Join(",", Notifications(sink).Select(n => n.Name)));
             Assert.Equal(
                 [MachoMessage.Notification, MachoMessage.SessionChangeNotification, MachoMessage.CallRsp],
                 sink.Sent.Select(ShipAppearancePacketType));

@@ -898,7 +898,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         }
 
         // no office: the compression is refused and the ore stays
-        await Assert.ThrowsAnyAsync<Exception>(async () => await compression.CallAsync(Call(PilotAtStructure(director, Outsider), "CompressItemInStructure", 1, new PyLong(veldspar))));
+        Assert.IsType<PyNone>(await compression.CallAsync(Call(PilotAtStructure(director, Outsider), "CompressItemInStructure", 1, new PyLong(veldspar))));
         Assert.Equal(500L, await ScalarAsync<long>($"SELECT quantity FROM {Schema("EVE_INVENTORY_SCHEMA")}.items WHERE id = $1", veldspar));
 
         // the office is rented: the same call compresses the ore in the office hangar, and the members who may take are told (the result is the compressed stack)

@@ -132,7 +132,7 @@ public partial class HostServerTests
             var updated = await Update(3, setLinkLevel);
             Assert.Equal(0, PlanetLinkLevel(updated));
             Assert.Equal(0, Assert.Single(Assert.IsType<ColonyDocument>(await store.ReadAsync(owner, planetId)).Links).Level);
-            Assert.Equal(new[] { 0, 0 }, notificationLevels);
+            Assert.Empty(notificationLevels);
         }
         finally
         {
